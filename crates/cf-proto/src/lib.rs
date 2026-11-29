@@ -904,7 +904,12 @@ pub struct ThumbSettings {
 
 impl Default for ThumbSettings {
     fn default() -> Self {
-        Self { grid_px: 360, format: ThumbFormat::Webp, quality: 75, preview_cap_gb: 20 }
+        Self {
+            grid_px: 360,
+            format: ThumbFormat::Webp,
+            quality: 75,
+            preview_cap_gb: 20,
+        }
     }
 }
 
@@ -920,7 +925,11 @@ pub struct BackupSettings {
 
 impl Default for BackupSettings {
     fn default() -> Self {
-        Self { free_space_floor_gb: 20, default_template: "{year}".into(), default_library_id: None }
+        Self {
+            free_space_floor_gb: 20,
+            default_template: "{year}".into(),
+            default_library_id: None,
+        }
     }
 }
 
@@ -961,7 +970,11 @@ pub struct SnapshotSettings {
 
 impl Default for SnapshotSettings {
     fn default() -> Self {
-        Self { dir: None, keep: 14, hour: 2 }
+        Self {
+            dir: None,
+            keep: 14,
+            hour: 2,
+        }
     }
 }
 
@@ -1122,7 +1135,10 @@ mod tests {
 
     #[test]
     fn share_target_is_tagged() {
-        let t = ShareTarget::Folder { library_id: 1, dir: "2026".into() };
+        let t = ShareTarget::Folder {
+            library_id: 1,
+            dir: "2026".into(),
+        };
         let s = serde_json::to_string(&t).unwrap();
         assert_eq!(s, r#"{"type":"folder","library_id":1,"dir":"2026"}"#);
         let back: ShareTarget = serde_json::from_str(&s).unwrap();

@@ -18,8 +18,20 @@ use crate::library::{self, human_bytes};
 
 const DAY: i64 = 24 * 3600 * 1000;
 
-fn check(id: &str, title: &str, level: Level, detail: impl Into<String>, fix: Option<&str>) -> HealthCheck {
-    HealthCheck { id: id.into(), title: title.into(), level, detail: detail.into(), fix: fix.map(str::to_string) }
+fn check(
+    id: &str,
+    title: &str,
+    level: Level,
+    detail: impl Into<String>,
+    fix: Option<&str>,
+) -> HealthCheck {
+    HealthCheck {
+        id: id.into(),
+        title: title.into(),
+        level,
+        detail: detail.into(),
+        fix: fix.map(str::to_string),
+    }
 }
 
 pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
@@ -27,19 +39,49 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     let mut checks = vec![];
     let libs = app.state.read(library::all).await?;
     if libs.is_empty() {
-        checks.push(check("libraries", "Library folders", Level::Error, "No library folders yet.", Some("Add a folder in Settings → Libraries.")));
+        checks.push(check(
+            "libraries",
+            "Library folders",
+            Level::Error,
+            "No library folders yet.",
+            Some("Add a folder in Settings → Libraries."),
+        ));
     }
     let floor = s.backup.free_space_floor_gb as u64 * 1_000_000_000;
     for l in &libs {
         let id = format!("library:{}", l.id);
         if !l.online() {
-            checks.push(check(&id, &l.name, Level::Error, format!("{} is missing.", l.path.display()), Some("Reconnect the drive. Backups to it are paused until it's back.")));
+            checks.push(check(
+                &id,
+                &l.name,
+                Level::Error,
+                format!("{} is missing.", l.path.display()),
+                Some("Reconnect the drive. Backups to it are paused until it's back."),
+            ));
             continue;
         }
         match crate::fsutil::disk_space(&l.path) {
-            Some((free, _)) if l.writable && free < floor => checks.push(check(&id, &l.name, Level::Error, format!("Only {} free; backups are paused.", human_bytes(free)), Some("Free some space on this drive."))),
-            Some((free, _)) if l.writable && free < floor * 2 => checks.push(check(&id, &l.name, Level::Warn, format!("{} free.", human_bytes(free)), Some("Free some space soon; backups stop at the floor."))),
-            Some((free, _)) => checks.push(check(&id, &l.name, Level::Ok, format!("Online · {} free", human_bytes(free)), None)),
+            Some((free, _)) if l.writable && free < floor => checks.push(check(
+                &id,
+                &l.name,
+                Level::Error,
+                format!("Only {} free; backups are paused.", human_bytes(free)),
+                Some("Free some space on this drive."),
+            )),
+            Some((free, _)) if l.writable && free < floor * 2 => checks.push(check(
+                &id,
+                &l.name,
+                Level::Warn,
+                format!("{} free.", human_bytes(free)),
+                Some("Free some space soon; backups stop at the floor."),
+            )),
+            Some((free, _)) => checks.push(check(
+                &id,
+                &l.name,
+                Level::Ok,
+                format!("Online · {} free", human_bytes(free)),
+                None,
+            )),
             None => checks.push(check(&id, &l.name, Level::Ok, "Online", None)),
         }
     }
@@ -68,34 +110,116 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     } else {
         check("ffmpeg", "Video and HEIC support", Level::Warn, "ffmpeg isn't installed, so videos and HEIC photos have no thumbnails.", Some("Install it (winget install Gyan.FFmpeg) or put ffmpeg.exe and ffprobe.exe next to cloudform.exe."))
     });
-    let failed: i64 = app.cache.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM items WHERE work = 2", [], |r| r.get(0))?)).await?;
-    let pending: i64 = app.cache.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM items WHERE work = 1", [], |r| r.get(0))?)).await?;
+    let failed: i64 = app
+        .cache
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT COUNT(*) FROM items WHERE work = 2", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await?;
+    let pending: i64 = app
+        .cache
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT COUNT(*) FROM items WHERE work = 1", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await?;
     checks.push(match (pending, failed) {
-        _ if app.scanner.is_scanning() => check("cache", "Thumbnails", Level::Ok, "Scanning your folders…", None),
-        (p, _) if p > 0 => check("cache", "Thumbnails", Level::Ok, format!("Making thumbnails: {p} to go."), None),
-        (_, f) if f > 0 => check("cache", "Thumbnails", Level::Warn, format!("{f} files couldn't be read (damaged or unsupported)."), Some("Search the server log for \"processing\" to see which ones.")),
+        _ if app.scanner.is_scanning() => check(
+            "cache",
+            "Thumbnails",
+            Level::Ok,
+            "Scanning your folders…",
+            None,
+        ),
+        (p, _) if p > 0 => check(
+            "cache",
+            "Thumbnails",
+            Level::Ok,
+            format!("Making thumbnails: {p} to go."),
+            None,
+        ),
+        (_, f) if f > 0 => check(
+            "cache",
+            "Thumbnails",
+            Level::Warn,
+            format!("{f} files couldn't be read (damaged or unsupported)."),
+            Some("Search the server log for \"processing\" to see which ones."),
+        ),
         _ => check("cache", "Thumbnails", Level::Ok, "Up to date.", None),
     });
     if let Some(e) = app.updater.failed() {
-        checks.push(check("updates", "Updates", Level::Warn, format!("Last check failed: {e}"), Some("Check the internet connection; it retries daily.")));
+        checks.push(check(
+            "updates",
+            "Updates",
+            Level::Warn,
+            format!("Last check failed: {e}"),
+            Some("Check the internet connection; it retries daily."),
+        ));
     } else if let Some(v) = app.updater.ready_version() {
-        checks.push(check("updates", "Updates", Level::Ok, format!("Version {v} is ready and installs at {}:00.", s.updates.quiet_hour), None));
+        checks.push(check(
+            "updates",
+            "Updates",
+            Level::Ok,
+            format!(
+                "Version {v} is ready and installs at {}:00.",
+                s.updates.quiet_hour
+            ),
+            None,
+        ));
     } else {
-        checks.push(check("updates", "Updates", Level::Ok, format!("Version {VERSION} is current."), None));
+        checks.push(check(
+            "updates",
+            "Updates",
+            Level::Ok,
+            format!("Version {VERSION} is current."),
+            None,
+        ));
     }
     if !app.supervised {
         checks.push(check("service", "Service", Level::Warn, "Running outside the Windows service, so updates can't install or roll back by themselves.", Some("Install it with: cloudform install (administrator terminal).")));
     }
-    let last_snap: Option<i64> = app.state.read(|c| kv_get(c, "last_snapshot")).await?.and_then(|v| v.parse().ok());
+    let last_snap: Option<i64> = app
+        .state
+        .read(|c| kv_get(c, "last_snapshot"))
+        .await?
+        .and_then(|v| v.parse().ok());
     checks.push(match last_snap {
-        Some(t) if now_ms() - t < 2 * DAY => check("snapshots", "Nightly state backup", Level::Ok, "Last night's snapshot is in place.", None),
-        Some(_) => check("snapshots", "Nightly state backup", Level::Warn, "The last snapshot is more than a day old.", Some("Check that the snapshot folder exists and has space.")),
-        None => check("snapshots", "Nightly state backup", Level::Ok, format!("First snapshot tonight at {}:00.", s.snapshots.hour), None),
+        Some(t) if now_ms() - t < 2 * DAY => check(
+            "snapshots",
+            "Nightly state backup",
+            Level::Ok,
+            "Last night's snapshot is in place.",
+            None,
+        ),
+        Some(_) => check(
+            "snapshots",
+            "Nightly state backup",
+            Level::Warn,
+            "The last snapshot is more than a day old.",
+            Some("Check that the snapshot folder exists and has space."),
+        ),
+        None => check(
+            "snapshots",
+            "Nightly state backup",
+            Level::Ok,
+            format!("First snapshot tonight at {}:00.", s.snapshots.hour),
+            None,
+        ),
     });
-    if let Some((ip, at)) = *app.untrusted_proxy.lock().unwrap_or_else(|p| p.into_inner()) {
-        if now_ms() - at < DAY {
-            checks.push(check("proxy", "Reverse proxy", Level::Warn, format!("Requests arrive through a proxy at {ip} that isn't trusted, so they're treated as outside your home."), Some(&format!("If {ip} is your reverse proxy, add it under Settings → Network → Trusted proxies."))));
-        }
+    if let Some((ip, at)) = *app
+        .untrusted_proxy
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        && now_ms() - at < DAY
+    {
+        checks.push(check("proxy", "Reverse proxy", Level::Warn, format!("Requests arrive through a proxy at {ip} that isn't trusted, so they're treated as outside your home."), Some(&format!("If {ip} is your reverse proxy, add it under Settings → Network → Trusted proxies."))));
     }
     let admins_without_mfa: Vec<String> = app
         .state
@@ -109,12 +233,24 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
         checks.push(check("mfa", "Two-step sign-in", Level::Warn, format!("Not set up for {}.", admins_without_mfa.join(", ")), Some("Settings → Account → Two-step sign-in. It's required to sign in from outside your home network.")));
     }
     if s.public_url.as_deref().is_none_or(|u| u.trim().is_empty()) {
-        checks.push(check("public_url", "Public address", Level::Warn, "Not set, so share links use whatever address the browser used.", Some("Set it under Settings → Network (e.g. https://photos.example.com).")));
+        checks.push(check(
+            "public_url",
+            "Public address",
+            Level::Warn,
+            "Not set, so share links use whatever address the browser used.",
+            Some("Set it under Settings → Network (e.g. https://photos.example.com)."),
+        ));
     }
-    if let Some((free, _)) = crate::fsutil::disk_space(&app.paths.cache) {
-        if free < 5_000_000_000 {
-            checks.push(check("cache_disk", "Cache drive", Level::Warn, format!("Only {} free for thumbnails.", human_bytes(free)), Some("Free space on the cache drive or lower the preview cache cap.")));
-        }
+    if let Some((free, _)) = crate::fsutil::disk_space(&app.paths.cache)
+        && free < 5_000_000_000
+    {
+        checks.push(check(
+            "cache_disk",
+            "Cache drive",
+            Level::Warn,
+            format!("Only {} free for thumbnails.", human_bytes(free)),
+            Some("Free space on the cache drive or lower the preview cache cap."),
+        ));
     }
     let overall = if checks.iter().any(|c| c.level == Level::Error) {
         Level::Error
@@ -123,7 +259,11 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     } else {
         Level::Ok
     };
-    Ok(HealthReport { overall, checks, generated_at: now_ms() })
+    Ok(HealthReport {
+        overall,
+        checks,
+        generated_at: now_ms(),
+    })
 }
 
 /// Turns red/amber health items that need attention into alerts (shown on phones too), and
@@ -131,7 +271,8 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
 pub async fn raise_alerts(app: &Arc<App>) -> Result<()> {
     let r = report(app).await?;
     for c in &r.checks {
-        let alertable = c.id.starts_with("library:") || c.id.starts_with("device:") || c.id == "snapshots";
+        let alertable =
+            c.id.starts_with("library:") || c.id.starts_with("device:") || c.id == "snapshots";
         if !alertable {
             continue;
         }
@@ -157,7 +298,8 @@ pub async fn diagnostics(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiRe
     let status = crate::updates::status_of(&app);
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         z.start_file("health.json", opts)?;
         z.write_all(serde_json::to_string_pretty(&health)?.as_bytes())?;
         z.start_file("settings.json", opts)?;
@@ -166,11 +308,19 @@ pub async fn diagnostics(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiRe
         z.write_all(serde_json::to_string_pretty(&status)?.as_bytes())?;
         z.start_file("version.txt", opts)?;
         z.write_all(format!("Cloudform {VERSION}\n{}\n", std::env::consts::OS).as_bytes())?;
-        let mut files: Vec<_> = std::fs::read_dir(&logs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let mut files: Vec<_> = std::fs::read_dir(&logs)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         files.sort();
         for f in files.iter().rev().take(3) {
             if let Ok(b) = std::fs::read(f) {
-                z.start_file(format!("logs/{}", f.file_name().unwrap_or_default().to_string_lossy()), opts)?;
+                z.start_file(
+                    format!(
+                        "logs/{}",
+                        f.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    opts,
+                )?;
                 z.write_all(&b)?;
             }
         }
@@ -178,9 +328,12 @@ pub async fn diagnostics(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiRe
     })
     .await
     .map_err(|e| AppError::internal(e.to_string()))??;
-    Ok(Response::builder()
+    Response::builder()
         .header(header::CONTENT_TYPE, "application/zip")
-        .header(header::CONTENT_DISPOSITION, "attachment; filename=\"cloudform-diagnostics.zip\"")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"cloudform-diagnostics.zip\"",
+        )
         .body(Body::from(bytes))
-        .map_err(|e| AppError::internal(e.to_string()))?)
+        .map_err(|e| AppError::internal(e.to_string()))
 }

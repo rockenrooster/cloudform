@@ -16,7 +16,12 @@ pub type ApiResult<T> = Result<T, AppError>;
 
 impl AppError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into(), detail: None }
+        Self {
+            status,
+            code,
+            message: message.into(),
+            detail: None,
+        }
     }
     pub fn with_detail(mut self, d: serde_json::Value) -> Self {
         self.detail = Some(d);
@@ -26,7 +31,11 @@ impl AppError {
         Self::new(StatusCode::BAD_REQUEST, codes::BAD_REQUEST, m)
     }
     pub fn unauthorized() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, codes::UNAUTHORIZED, "Please sign in.")
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            codes::UNAUTHORIZED,
+            "Please sign in.",
+        )
     }
     pub fn forbidden(m: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, codes::FORBIDDEN, m)
@@ -45,7 +54,11 @@ impl AppError {
         )
     }
     pub fn read_only() -> Self {
-        Self::new(StatusCode::FORBIDDEN, codes::READ_ONLY, "That folder is read-only in Cloudform.")
+        Self::new(
+            StatusCode::FORBIDDEN,
+            codes::READ_ONLY,
+            "That folder is read-only in Cloudform.",
+        )
     }
     pub fn rate_limited(secs: u64) -> Self {
         Self::new(
@@ -61,12 +74,20 @@ impl AppError {
 }
 
 fn human_secs(s: u64) -> String {
-    if s < 90 { format!("{s} seconds") } else { format!("{} minutes", s.div_ceil(60)) }
+    if s < 90 {
+        format!("{s} seconds")
+    } else {
+        format!("{} minutes", s.div_ceil(60))
+    }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let body = ApiError { error: self.code.to_string(), message: self.message, detail: self.detail };
+        let body = ApiError {
+            error: self.code.to_string(),
+            message: self.message,
+            detail: self.detail,
+        };
         (self.status, Json(body)).into_response()
     }
 }
@@ -78,7 +99,9 @@ impl From<anyhow::Error> for AppError {
             Ok(a) => a,
             Err(e) => {
                 tracing::error!("internal error: {e:#}");
-                AppError::internal("Something went wrong on the server. Details are in the server log.")
+                AppError::internal(
+                    "Something went wrong on the server. Details are in the server log.",
+                )
             }
         }
     }

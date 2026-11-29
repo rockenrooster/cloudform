@@ -6,7 +6,12 @@ pub enum CoreError {
     NotPaired,
     /// The server answered with an error body.
     #[error("{message}")]
-    Api { status: u16, code: String, message: String, detail: Option<serde_json::Value> },
+    Api {
+        status: u16,
+        code: String,
+        message: String,
+        detail: Option<serde_json::Value>,
+    },
     #[error("Can't reach the server: {0}")]
     Network(String),
     #[error("{0}")]

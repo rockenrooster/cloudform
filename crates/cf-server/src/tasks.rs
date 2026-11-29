@@ -29,11 +29,13 @@ pub fn start(app: &Arc<App>) {
             let now = chrono::Local::now();
             let (hour, day) = (now.hour() as u8, chrono::Datelike::ordinal(&now));
             let s = app.settings();
-            let mut daily = |name: &'static str, at: u8| -> bool { hour == at && done_today.insert((name, day)) };
-            if daily("snapshot", s.snapshots.hour) {
-                if let Err(e) = snapshot(&app).await {
-                    tracing::warn!("snapshot: {e:#}");
-                }
+            let mut daily = |name: &'static str, at: u8| -> bool {
+                hour == at && done_today.insert((name, day))
+            };
+            if daily("snapshot", s.snapshots.hour)
+                && let Err(e) = snapshot(&app).await
+            {
+                tracing::warn!("snapshot: {e:#}");
             }
             if daily("rescan", s.rescan_hour) {
                 rescan_all(&app).await;
@@ -59,7 +61,7 @@ pub fn start(app: &Arc<App>) {
                     tracing::warn!("health alerts: {e:#}");
                 }
             }
-            if now_ms() - last_hourly > 3600_000 {
+            if now_ms() - last_hourly > 3_600_000 {
                 last_hourly = now_ms();
                 if let Err(e) = ingest::gc(&app).await {
                     tracing::warn!("upload cleanup: {e:#}");
@@ -74,7 +76,9 @@ pub fn start(app: &Arc<App>) {
 }
 
 async fn rescan_all(app: &Arc<App>) {
-    let Ok(libs) = app.state.read(library::all).await else { return };
+    let Ok(libs) = app.state.read(library::all).await else {
+        return;
+    };
     for l in libs {
         if let Err(e) = scanner::full_scan(app, &l).await {
             tracing::warn!("nightly rescan of {}: {e:#}", l.name);
@@ -83,14 +87,22 @@ async fn rescan_all(app: &Arc<App>) {
 }
 
 pub fn snapshot_dir(app: &App) -> PathBuf {
-    app.settings().snapshots.dir.filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| app.paths.default_snapshots.clone())
+    app.settings()
+        .snapshots
+        .dir
+        .filter(|d| !d.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.paths.default_snapshots.clone())
 }
 
 /// Writes a consistent copy of the state DB (VACUUM INTO) and keeps the newest N.
 pub async fn snapshot(app: &Arc<App>) -> Result<PathBuf> {
     let dir = snapshot_dir(app);
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let name = format!("cloudform-state-{}.db", chrono::Local::now().format("%Y-%m-%d-%H%M"));
+    let name = format!(
+        "cloudform-state-{}.db",
+        chrono::Local::now().format("%Y-%m-%d-%H%M")
+    );
     let target = dir.join(name);
     let t = target.clone();
     app.state
@@ -103,14 +115,20 @@ pub async fn snapshot(app: &Arc<App>) -> Result<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("cloudform-state-")).unwrap_or(false))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with("cloudform-state-"))
+                .unwrap_or(false)
+        })
         .collect();
     all.sort();
     while all.len() > keep {
         let _ = std::fs::remove_file(all.remove(0));
     }
     let now = now_ms().to_string();
-    app.state.write(move |c| kv_set(c, "last_snapshot", &now)).await?;
+    app.state
+        .write(move |c| kv_set(c, "last_snapshot", &now))
+        .await?;
     app.resolve_alert("health:snapshots").await;
     tracing::info!("state snapshot written to {}", target.display());
     Ok(target)
@@ -119,7 +137,16 @@ pub async fn snapshot(app: &Arc<App>) -> Result<PathBuf> {
 /// Drops the least recently viewed previews once the cache passes its cap.
 async fn evict_previews(app: &Arc<App>) -> Result<()> {
     let cap = app.settings().thumbs.preview_cap_gb as i64 * 1_000_000_000;
-    let total: i64 = app.cache.read(|c| Ok(c.query_row("SELECT COALESCE(SUM(bytes), 0) FROM previews", [], |r| r.get(0))?)).await?;
+    let total: i64 = app
+        .cache
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT COALESCE(SUM(bytes), 0) FROM previews", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await?;
     if total <= cap {
         return Ok(());
     }
@@ -127,7 +154,8 @@ async fn evict_previews(app: &Arc<App>) -> Result<()> {
     let victims: Vec<(String, u32, i64)> = app
         .cache
         .read(|c| {
-            let mut st = c.prepare("SELECT uid, size, bytes FROM previews ORDER BY last_access LIMIT 5000")?;
+            let mut st =
+                c.prepare("SELECT uid, size, bytes FROM previews ORDER BY last_access LIMIT 5000")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
@@ -138,10 +166,17 @@ async fn evict_previews(app: &Arc<App>) -> Result<()> {
         if over <= 0 {
             break;
         }
-        let dir = app.paths.previews().join(size.to_string()).join(&uid[..2.min(uid.len())]);
+        let dir = app
+            .paths
+            .previews()
+            .join(size.to_string())
+            .join(&uid[..2.min(uid.len())]);
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
-                if e.file_name().to_string_lossy().starts_with(&format!("{uid}-")) {
+                if e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{uid}-"))
+                {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -155,7 +190,10 @@ async fn evict_previews(app: &Arc<App>) -> Result<()> {
         .write(move |c| {
             let tx = c.transaction()?;
             for (u, s) in gone {
-                tx.execute("DELETE FROM previews WHERE uid = ?1 AND size = ?2", params![u, s])?;
+                tx.execute(
+                    "DELETE FROM previews WHERE uid = ?1 AND size = ?2",
+                    params![u, s],
+                )?;
             }
             tx.commit()?;
             Ok(())
@@ -170,10 +208,19 @@ async fn housekeeping(app: &Arc<App>) {
         .state
         .write(|c| {
             let now = now_ms();
-            c.execute("DELETE FROM sessions WHERE last_seen_at < ?1", [now - 31 * 24 * 3600 * 1000])?;
+            c.execute(
+                "DELETE FROM sessions WHERE last_seen_at < ?1",
+                [now - 31 * 24 * 3600 * 1000],
+            )?;
             c.execute("DELETE FROM pairing_codes WHERE expires_at < ?1", [now])?;
-            c.execute("DELETE FROM audit WHERE at < ?1", [now - 365 * 24 * 3600 * 1000])?;
-            c.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?1", [now - 30 * 24 * 3600 * 1000])?;
+            c.execute(
+                "DELETE FROM audit WHERE at < ?1",
+                [now - 365 * 24 * 3600 * 1000],
+            )?;
+            c.execute(
+                "DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?1",
+                [now - 30 * 24 * 3600 * 1000],
+            )?;
             Ok(())
         })
         .await;

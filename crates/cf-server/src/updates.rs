@@ -39,13 +39,20 @@ pub struct Updater {
 
 impl Updater {
     pub fn new() -> Self {
-        Self { inner: Mutex::new(Inner::default()), busy: tokio::sync::Mutex::new(()) }
+        Self {
+            inner: Mutex::new(Inner::default()),
+            busy: tokio::sync::Mutex::new(()),
+        }
     }
     fn set(&self, f: impl FnOnce(&mut Inner)) {
         f(&mut self.inner.lock().unwrap_or_else(|p| p.into_inner()))
     }
     pub fn ready_version(&self) -> Option<String> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner()).ready.clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ready
+            .clone()
     }
     pub fn failed(&self) -> Option<String> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -93,12 +100,20 @@ async fn check(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiResult<Json<
 
 async fn install(State(app): State<Arc<App>>, Admin(c): Admin) -> ApiResult<Json<UpdateStatus>> {
     if app.updater.ready_version().is_none() {
-        check_now(&app).await.map_err(|e| AppError::bad(format!("No update is ready: {e:#}")))?;
+        check_now(&app)
+            .await
+            .map_err(|e| AppError::bad(format!("No update is ready: {e:#}")))?;
     }
     if app.updater.ready_version().is_none() {
         return Err(AppError::bad("You're on the newest version."));
     }
-    app.audit(Some(c.user.id), c.client.ip, "update_install", app.updater.ready_version().unwrap_or_default()).await;
+    app.audit(
+        Some(c.user.id),
+        c.client.ip,
+        "update_install",
+        app.updater.ready_version().unwrap_or_default(),
+    )
+    .await;
     install_now(&app).map_err(|e| AppError::bad(format!("{e:#}")))?;
     Ok(Json(status_of(&app)))
 }
@@ -109,9 +124,17 @@ struct TokenBody {
 }
 
 /// Read-only GitHub token for a private release repo, encrypted for this machine (DPAPI).
-async fn set_token(State(app): State<Arc<App>>, Admin(c): Admin, Json(b): Json<TokenBody>) -> ApiResult<Json<UpdateStatus>> {
+async fn set_token(
+    State(app): State<Arc<App>>,
+    Admin(c): Admin,
+    Json(b): Json<TokenBody>,
+) -> ApiResult<Json<UpdateStatus>> {
     let t = b.token.trim().to_string();
-    let stored = if t.is_empty() { None } else { Some(hex::encode(crate::fsutil::protect(t.as_bytes())?)) };
+    let stored = if t.is_empty() {
+        None
+    } else {
+        Some(hex::encode(crate::fsutil::protect(t.as_bytes())?))
+    };
     app.state
         .write(move |db| {
             match stored {
@@ -123,19 +146,35 @@ async fn set_token(State(app): State<Arc<App>>, Admin(c): Admin, Json(b): Json<T
             Ok(())
         })
         .await?;
-    app.audit(Some(c.user.id), c.client.ip, "update_token_set", if t.is_empty() { "cleared" } else { "set" }).await;
+    app.audit(
+        Some(c.user.id),
+        c.client.ip,
+        "update_token_set",
+        if t.is_empty() { "cleared" } else { "set" },
+    )
+    .await;
     Ok(Json(status_of(&app)))
 }
 
 async fn token(app: &App) -> Option<String> {
-    let hexs = app.state.read(|c| kv_get(c, "github_token")).await.ok().flatten()?;
+    let hexs = app
+        .state
+        .read(|c| kv_get(c, "github_token"))
+        .await
+        .ok()
+        .flatten()?;
     let bytes = crate::fsutil::unprotect(&hex::decode(hexs).ok()?).ok()?;
     String::from_utf8(bytes).ok()
 }
 
 fn history(app: &App) -> Vec<UpdateEvent> {
-    let Ok(s) = std::fs::read_to_string(app.paths.update_log()) else { return vec![] };
-    let mut v: Vec<UpdateEvent> = s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let Ok(s) = std::fs::read_to_string(app.paths.update_log()) else {
+        return vec![];
+    };
+    let mut v: Vec<UpdateEvent> = s
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     v.reverse();
     v.truncate(20);
     v
@@ -143,25 +182,43 @@ fn history(app: &App) -> Vec<UpdateEvent> {
 
 pub fn append_history(log: &Path, ev: &UpdateEvent) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
         let _ = writeln!(f, "{}", serde_json::to_string(ev).unwrap_or_default());
     }
 }
 
 pub fn bad_versions(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path).map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .map(|s| {
+            s.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Verifies `sig_b64` over `manifest` with the hex public key and parses the manifest.
-pub fn verify_manifest(manifest: &[u8], sig_b64: &str, pubkey_hex: &str) -> Result<ReleaseManifest> {
+pub fn verify_manifest(
+    manifest: &[u8],
+    sig_b64: &str,
+    pubkey_hex: &str,
+) -> Result<ReleaseManifest> {
     let key_bytes: [u8; 32] = hex::decode(pubkey_hex.trim())
         .context("release key")?
         .try_into()
         .map_err(|_| anyhow::anyhow!("release key must be 32 bytes"))?;
     let key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)?;
-    let sig = base64::engine::general_purpose::STANDARD.decode(sig_b64.trim()).context("signature encoding")?;
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .context("signature encoding")?;
     let sig = ed25519_dalek::Signature::from_slice(&sig)?;
-    key.verify_strict(manifest, &sig).context("release signature doesn't match the built-in key")?;
+    key.verify_strict(manifest, &sig)
+        .context("release signature doesn't match the built-in key")?;
     Ok(serde_json::from_slice(manifest)?)
 }
 
@@ -196,17 +253,33 @@ fn http() -> &'static reqwest::Client {
 }
 
 fn feed_url(s: &UpdateSettings) -> String {
-    s.feed_url.clone().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| format!("https://api.github.com/repos/{}/releases?per_page=20", s.github_repo))
+    s.feed_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "https://api.github.com/repos/{}/releases?per_page=20",
+                s.github_repo
+            )
+        })
 }
 
 async fn get_bytes(app: &App, a: &GhAsset, from_github: bool) -> Result<Vec<u8>> {
-    let mut rb = if from_github { http().get(&a.url).header("accept", "application/octet-stream") } else { http().get(&a.browser_download_url) };
-    if from_github {
-        if let Some(t) = token(app).await {
-            rb = rb.bearer_auth(t);
-        }
+    let mut rb = if from_github {
+        http()
+            .get(&a.url)
+            .header("accept", "application/octet-stream")
+    } else {
+        http().get(&a.browser_download_url)
+    };
+    if from_github && let Some(t) = token(app).await {
+        rb = rb.bearer_auth(t);
     }
-    let r = rb.timeout(std::time::Duration::from_secs(1800)).send().await?.error_for_status()?;
+    let r = rb
+        .timeout(std::time::Duration::from_secs(1800))
+        .send()
+        .await?
+        .error_for_status()?;
     Ok(r.bytes().await?.to_vec())
 }
 
@@ -228,7 +301,11 @@ pub async fn check_now(app: &Arc<App>) -> Result<()> {
         match &r {
             Ok(()) => {
                 g.last_error = None;
-                g.state = Some(if g.ready.is_some() { UpdateState::Ready } else { UpdateState::Idle });
+                g.state = Some(if g.ready.is_some() {
+                    UpdateState::Ready
+                } else {
+                    UpdateState::Idle
+                });
             }
             Err(e) => {
                 g.last_error = Some(format!("{e:#}"));
@@ -238,7 +315,16 @@ pub async fn check_now(app: &Arc<App>) -> Result<()> {
     });
     match &r {
         Ok(()) => app.resolve_alert("update-failed").await,
-        Err(e) => app.raise_alert("update-failed", None, Level::Warn, "Update check failed", &format!("{e:#}")).await,
+        Err(e) => {
+            app.raise_alert(
+                "update-failed",
+                None,
+                Level::Warn,
+                "Update check failed",
+                &format!("{e:#}"),
+            )
+            .await
+        }
     }
     r
 }
@@ -247,19 +333,29 @@ async fn check_inner(app: &Arc<App>) -> Result<()> {
     let s = app.settings().updates;
     let url = feed_url(&s);
     let from_github = s.feed_url.as_deref().is_none_or(|u| u.trim().is_empty());
-    let mut rb = http().get(&url).header("accept", "application/vnd.github+json");
-    if from_github {
-        if let Some(t) = token(app).await {
-            rb = rb.bearer_auth(t);
-        }
+    let mut rb = http()
+        .get(&url)
+        .header("accept", "application/vnd.github+json");
+    if from_github && let Some(t) = token(app).await {
+        rb = rb.bearer_auth(t);
     }
-    let releases: Vec<GhRelease> = rb.timeout(std::time::Duration::from_secs(60)).send().await?.error_for_status()?.json().await?;
+    let releases: Vec<GhRelease> = rb
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     let current = semver::Version::parse(VERSION)?;
     let bad = bad_versions(&app.paths.bad_versions());
     let best = releases
         .into_iter()
         .filter(|r| !r.draft && (s.beta || !r.prerelease))
-        .filter_map(|r| semver::Version::parse(r.tag_name.trim_start_matches('v')).ok().map(|v| (v, r)))
+        .filter_map(|r| {
+            semver::Version::parse(r.tag_name.trim_start_matches('v'))
+                .ok()
+                .map(|v| (v, r))
+        })
         .filter(|(v, _)| *v > current && !bad.contains(&v.to_string()))
         .max_by(|a, b| a.0.cmp(&b.0));
     let Some((version, rel)) = best else {
@@ -278,22 +374,40 @@ async fn check_inner(app: &Arc<App>) -> Result<()> {
     let sig_text = String::from_utf8(get_bytes(app, &sig, from_github).await?)?;
     let manifest = verify_manifest(&manifest_bytes, &sig_text, RELEASE_KEY)?;
     if semver::Version::parse(manifest.version.trim_start_matches('v'))? != version {
-        bail!("manifest version {} doesn't match release {vs}", manifest.version);
+        bail!(
+            "manifest version {} doesn't match release {vs}",
+            manifest.version
+        );
     }
     app.updater.set(|g| {
-        g.latest = Some(ReleaseInfo { version: vs.clone(), notes: manifest.notes.clone(), released_at: manifest.released_at })
+        g.latest = Some(ReleaseInfo {
+            version: vs.clone(),
+            notes: manifest.notes.clone(),
+            released_at: manifest.released_at,
+        })
     });
     let dest = versions_dir(app).join(&vs);
     if dest.join(exe_name()).is_file() {
         app.updater.set(|g| g.ready = Some(vs.clone()));
         return Ok(());
     }
-    let asset = manifest.assets.iter().find(|a| a.kind == "server-windows-x64").context("no Windows server in this release")?;
-    let gh = find(&asset.name).with_context(|| format!("asset {} missing from release", asset.name))?;
-    app.updater.set(|g| g.state = Some(UpdateState::Downloading));
+    let asset = manifest
+        .assets
+        .iter()
+        .find(|a| a.kind == "server-windows-x64")
+        .context("no Windows server in this release")?;
+    let gh =
+        find(&asset.name).with_context(|| format!("asset {} missing from release", asset.name))?;
+    app.updater
+        .set(|g| g.state = Some(UpdateState::Downloading));
     let zip_bytes = get_bytes(app, &gh, from_github).await?;
-    if zip_bytes.len() as u64 != asset.size || blake3::hash(&zip_bytes).to_hex().as_str() != asset.blake3.to_ascii_lowercase() {
-        bail!("download of {} doesn't match the signed manifest", asset.name);
+    if zip_bytes.len() as u64 != asset.size
+        || blake3::hash(&zip_bytes).to_hex().as_str() != asset.blake3.to_ascii_lowercase()
+    {
+        bail!(
+            "download of {} doesn't match the signed manifest",
+            asset.name
+        );
     }
     let staging = versions_dir(app).join(format!("{vs}.staging"));
     let dest2 = dest.clone();
@@ -326,14 +440,20 @@ async fn check_inner(app: &Arc<App>) -> Result<()> {
 }
 
 pub fn exe_name() -> &'static str {
-    if cfg!(windows) { "cloudform.exe" } else { "cloudform" }
+    if cfg!(windows) {
+        "cloudform.exe"
+    } else {
+        "cloudform"
+    }
 }
 
 fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     for i in 0..z.len() {
         let mut f = z.by_index(i)?;
-        let Some(rel) = f.enclosed_name() else { bail!("unsafe path in release zip") };
+        let Some(rel) = f.enclosed_name() else {
+            bail!("unsafe path in release zip")
+        };
         let out = dest.join(rel);
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
@@ -351,15 +471,23 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
 
 /// Hands the downloaded version to the supervisor: write the request and exit with code 42.
 pub fn install_now(app: &App) -> Result<()> {
-    let Some(v) = app.updater.ready_version() else { bail!("no update is ready") };
+    let Some(v) = app.updater.ready_version() else {
+        bail!("no update is ready")
+    };
     let Some(install) = &app.paths.install else {
-        bail!("Cloudform isn't running as the service, so it can't swap versions itself. The new version is in {}.", versions_dir(app).display())
+        bail!(
+            "Cloudform isn't running as the service, so it can't swap versions itself. The new version is in {}.",
+            versions_dir(app).display()
+        )
     };
     if !app.supervised {
         bail!("not supervised");
     }
     let req = serde_json::json!({ "version": v, "from": VERSION, "at": now_ms() });
-    crate::fsutil::write_atomic(&install.join("update-request.json"), req.to_string().as_bytes())?;
+    crate::fsutil::write_atomic(
+        &install.join("update-request.json"),
+        req.to_string().as_bytes(),
+    )?;
     app.updater.set(|g| g.state = Some(UpdateState::Installing));
     tracing::info!("handing over to the supervisor to install {v}");
     app.request_exit(EXIT_UPDATE);
@@ -373,17 +501,25 @@ pub async fn maybe_install_quietly(app: &Arc<App>) {
         return;
     }
     let hour = chrono::Timelike::hour(&chrono::Local::now()) as u8;
-    let idle = now_ms() - app.last_upload_at.load(std::sync::atomic::Ordering::Relaxed) > 10 * 60_000;
-    if hour == s.quiet_hour && idle {
-        if let Err(e) = install_now(app) {
-            tracing::warn!("quiet-hour install: {e:#}");
-        }
+    let idle = now_ms()
+        - app
+            .last_upload_at
+            .load(std::sync::atomic::Ordering::Relaxed)
+        > 10 * 60_000;
+    if hour == s.quiet_hour
+        && idle
+        && let Err(e) = install_now(app)
+    {
+        tracing::warn!("quiet-hour install: {e:#}");
     }
 }
 
 // ---------------------------------------------------------------------------
 // The Android build this server carries
 // ---------------------------------------------------------------------------
+
+/// APK path -> (mtime, size, blake3), so the hash is computed once per file.
+type ApkHashes = Mutex<Option<HashMap<PathBuf, (i64, u64, String)>>>;
 
 #[derive(Deserialize)]
 struct ApkMeta {
@@ -397,15 +533,24 @@ struct ApkMeta {
 /// next to this exe in its version folder, each with a `cloudform.apk.json` sidecar.
 pub fn app_release(app: &App) -> Option<(PathBuf, AppRelease)> {
     let mut candidates = vec![app.paths.data.join("app").join("cloudform.apk")];
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
         candidates.push(dir.join("cloudform.apk"));
     }
     for apk in candidates {
-        let Ok(md) = std::fs::metadata(&apk) else { continue };
-        let Ok(meta) = std::fs::read_to_string(apk.with_extension("apk.json")) else { continue };
-        let Ok(meta) = serde_json::from_str::<ApkMeta>(&meta) else { continue };
+        let Ok(md) = std::fs::metadata(&apk) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::read_to_string(apk.with_extension("apk.json")) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<ApkMeta>(&meta) else {
+            continue;
+        };
         let mtime = crate::fsutil::mtime_ms(&md);
-        static HASHES: Mutex<Option<HashMap<PathBuf, (i64, u64, String)>>> = Mutex::new(None);
+        static HASHES: ApkHashes = Mutex::new(None);
         let cached = HASHES
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -417,14 +562,25 @@ pub fn app_release(app: &App) -> Option<(PathBuf, AppRelease)> {
             Some(h) => h,
             None => {
                 let h = crate::fsutil::hash_file(&apk).ok()?;
-                HASHES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(apk.clone(), (mtime, md.len(), h.clone()));
+                HASHES
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_or_insert_with(HashMap::new)
+                    .insert(apk.clone(), (mtime, md.len(), h.clone()));
                 h
             }
         };
         let url = format!("/app/cloudform-{}.apk", meta.version_name);
         return Some((
             apk,
-            AppRelease { version_code: meta.version_code, version_name: meta.version_name, size: md.len(), blake3: hash, url, notes: meta.notes },
+            AppRelease {
+                version_code: meta.version_code,
+                version_name: meta.version_name,
+                size: md.len(),
+                blake3: hash,
+                url,
+                notes: meta.notes,
+            },
         ));
     }
     None
@@ -448,7 +604,11 @@ mod tests {
         let mut tampered = m.clone();
         tampered[5] ^= 1;
         assert!(verify_manifest(&tampered, &sig, &pk).is_err());
-        let other = hex::encode(ed25519_dalek::SigningKey::from_bytes(&[6u8; 32]).verifying_key().as_bytes());
+        let other = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[6u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
         assert!(verify_manifest(&m, &sig, &other).is_err());
     }
 }

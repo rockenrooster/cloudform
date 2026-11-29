@@ -28,7 +28,10 @@ pub struct Config {
 }
 
 fn read_ptr(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn write_ptr(p: &Path, v: &str) -> Result<()> {
@@ -37,18 +40,22 @@ fn write_ptr(p: &Path, v: &str) -> Result<()> {
 
 /// The version to run: `current`, else the newest folder in `versions\`.
 fn current_version(install: &Path) -> Result<String> {
-    if let Some(v) = read_ptr(&install.join("current")) {
-        if install.join("versions").join(&v).join(exe_name()).is_file() {
-            return Ok(v);
-        }
+    if let Some(v) = read_ptr(&install.join("current"))
+        && install.join("versions").join(&v).join(exe_name()).is_file()
+    {
+        return Ok(v);
     }
     let mut best: Option<(semver::Version, String)> = None;
-    for e in std::fs::read_dir(install.join("versions")).context("no versions folder")?.flatten() {
+    for e in std::fs::read_dir(install.join("versions"))
+        .context("no versions folder")?
+        .flatten()
+    {
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Ok(v) = semver::Version::parse(&name) {
-            if e.path().join(exe_name()).is_file() && best.as_ref().is_none_or(|b| v > b.0) {
-                best = Some((v, name));
-            }
+        if let Ok(v) = semver::Version::parse(&name)
+            && e.path().join(exe_name()).is_file()
+            && best.as_ref().is_none_or(|b| v > b.0)
+        {
+            best = Some((v, name));
         }
     }
     best.map(|b| b.1).context("no installed version found")
@@ -65,8 +72,13 @@ fn spawn(cfg: &Config, version: &str) -> Result<Child> {
         .env("CLOUDFORM_SUPERVISED", "1")
         .env("CLOUDFORM_INSTALL_DIR", &cfg.install)
         .stdin(Stdio::piped());
-    for (var, tool) in [("CLOUDFORM_FFMPEG", "ffmpeg"), ("CLOUDFORM_FFPROBE", "ffprobe")] {
-        let p = cfg.install.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+    for (var, tool) in [
+        ("CLOUDFORM_FFMPEG", "ffmpeg"),
+        ("CLOUDFORM_FFPROBE", "ffprobe"),
+    ] {
+        let p = cfg
+            .install
+            .join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
         if p.is_file() && std::env::var_os(var).is_none() {
             cmd.env(var, p);
         }
@@ -81,7 +93,8 @@ fn spawn(cfg: &Config, version: &str) -> Result<Child> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     tracing::info!("supervisor: starting {version}");
-    cmd.spawn().with_context(|| format!("start {}", exe.display()))
+    cmd.spawn()
+        .with_context(|| format!("start {}", exe.display()))
 }
 
 /// Asks the child to stop (closing its stdin), then kills it if it lingers.
@@ -102,20 +115,30 @@ fn stop(mut child: Child) {
 pub fn healthy(listen: SocketAddr, version: &str) -> bool {
     let addr = SocketAddr::new(
         if listen.ip().is_unspecified() {
-            if listen.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() }
+            if listen.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            }
         } else {
             listen.ip()
         },
         listen.port(),
     );
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else { return false };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
     let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-    if s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").is_err() {
+    if s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
         return false;
     }
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
-    let Some((head, body)) = buf.split_once("\r\n\r\n") else { return false };
+    let Some((head, body)) = buf.split_once("\r\n\r\n") else {
+        return false;
+    };
     if !head.starts_with("HTTP/1.1 200") {
         return false;
     }
@@ -142,11 +165,18 @@ fn wait_healthy(child: &mut Child, listen: SocketAddr, version: &str) -> bool {
 
 fn db_files(state_db: &Path) -> [PathBuf; 3] {
     let s = state_db.display().to_string();
-    [state_db.to_path_buf(), PathBuf::from(format!("{s}-wal")), PathBuf::from(format!("{s}-shm"))]
+    [
+        state_db.to_path_buf(),
+        PathBuf::from(format!("{s}-wal")),
+        PathBuf::from(format!("{s}-shm")),
+    ]
 }
 
 fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
-    let dir = paths.data.join("update-snapshots").join(format!("pre-{target}-{}", now_ms()));
+    let dir = paths
+        .data
+        .join("update-snapshots")
+        .join(format!("pre-{target}-{}", now_ms()));
     std::fs::create_dir_all(&dir)?;
     for f in db_files(&paths.state_db) {
         if f.is_file() {
@@ -155,7 +185,10 @@ fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
     }
     // Keep the last five pre-update snapshots.
     let root = paths.data.join("update-snapshots");
-    let mut all: Vec<_> = std::fs::read_dir(&root)?.flatten().map(|e| e.path()).collect();
+    let mut all: Vec<_> = std::fs::read_dir(&root)?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     all.sort();
     while all.len() > 5 {
         let _ = std::fs::remove_dir_all(all.remove(0));
@@ -178,7 +211,13 @@ fn log(paths: &Paths, from: &str, to: &str, outcome: &str, detail: &str) {
     tracing::info!("supervisor: {from} -> {to}: {outcome} {detail}");
     append_history(
         &paths.update_log(),
-        &UpdateEvent { at: now_ms(), from: from.into(), to: to.into(), outcome: outcome.into(), detail: detail.into() },
+        &UpdateEvent {
+            at: now_ms(),
+            from: from.into(),
+            to: to.into(),
+            outcome: outcome.into(),
+            detail: detail.into(),
+        },
     );
 }
 
@@ -193,8 +232,20 @@ fn mark_bad(paths: &Paths, v: &str) {
 /// Swaps to `target`: snapshot state, start it, wait for health; otherwise roll back to `from`.
 /// Returns the running child and its version.
 fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(Child, String)> {
-    if !cfg.install.join("versions").join(target).join(exe_name()).is_file() {
-        log(paths, from, target, "failed", "the new version's files are missing");
+    if !cfg
+        .install
+        .join("versions")
+        .join(target)
+        .join(exe_name())
+        .is_file()
+    {
+        log(
+            paths,
+            from,
+            target,
+            "failed",
+            "the new version's files are missing",
+        );
         return Ok((spawn(cfg, from)?, from.to_string()));
     }
     let snap = snapshot_state(paths, target)?;
@@ -211,7 +262,13 @@ fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(C
     restore_state(paths, &snap)?;
     write_ptr(&cfg.install.join("current"), from)?;
     mark_bad(paths, target);
-    log(paths, from, target, "rolled_back", "the new version wasn't healthy within a minute; the previous version and its data were restored");
+    log(
+        paths,
+        from,
+        target,
+        "rolled_back",
+        "the new version wasn't healthy within a minute; the previous version and its data were restored",
+    );
     Ok((spawn(cfg, from)?, from.to_string()))
 }
 
@@ -260,17 +317,17 @@ pub fn run(cfg: Config, stop_flag: Arc<AtomicBool>) -> Result<()> {
             }
             Some(status) => {
                 let code = status.code().unwrap_or(-1);
-                if code == EXIT_UPDATE {
-                    if let Some(target) = pending_request(&cfg) {
-                        let from = version.clone();
-                        let (c, v) = do_update(&cfg, &paths, &from, &target)?;
-                        updated_at = (v == target).then(Instant::now);
-                        child = c;
-                        version = v;
-                        started = Instant::now();
-                        crashes.clear();
-                        continue;
-                    }
+                if code == EXIT_UPDATE
+                    && let Some(target) = pending_request(&cfg)
+                {
+                    let from = version.clone();
+                    let (c, v) = do_update(&cfg, &paths, &from, &target)?;
+                    updated_at = (v == target).then(Instant::now);
+                    child = c;
+                    version = v;
+                    started = Instant::now();
+                    crashes.clear();
+                    continue;
                 }
                 if code == 0 && stop_flag.load(Ordering::SeqCst) {
                     return Ok(());
@@ -279,15 +336,22 @@ pub fn run(cfg: Config, stop_flag: Arc<AtomicBool>) -> Result<()> {
                 crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
                 crashes.push(Instant::now());
                 let just_updated = updated_at.is_some_and(|t| t.elapsed() < CRASH_WINDOW);
-                if just_updated && crashes.len() >= 3 {
-                    if let Some(prev) = read_ptr(&cfg.install.join("previous")) {
-                        mark_bad(&paths, &version);
-                        write_ptr(&cfg.install.join("current"), &prev)?;
-                        log(&paths, &version, &prev, "rolled_back", "the new version kept crashing after the update");
-                        version = prev;
-                        updated_at = None;
-                        crashes.clear();
-                    }
+                if just_updated
+                    && crashes.len() >= 3
+                    && let Some(prev) = read_ptr(&cfg.install.join("previous"))
+                {
+                    mark_bad(&paths, &version);
+                    write_ptr(&cfg.install.join("current"), &prev)?;
+                    log(
+                        &paths,
+                        &version,
+                        &prev,
+                        "rolled_back",
+                        "the new version kept crashing after the update",
+                    );
+                    version = prev;
+                    updated_at = None;
+                    crashes.clear();
                 }
                 let backoff = match crashes.len() {
                     0 | 1 => 1,
@@ -311,7 +375,9 @@ fn pending_request(cfg: &Config) -> Option<String> {
     let p = cfg.install.join("update-request.json");
     let s = std::fs::read_to_string(&p).ok()?;
     let _ = std::fs::remove_file(&p);
-    serde_json::from_str::<serde_json::Value>(&s).ok()?["version"].as_str().map(str::to_string)
+    serde_json::from_str::<serde_json::Value>(&s).ok()?["version"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Lays out an install folder for the current exe: `<install>\cloudform.exe` (supervisor) and
@@ -353,5 +419,9 @@ pub fn ensure_not_running_twice(listen: SocketAddr) -> Result<()> {
 }
 
 fn listen_loopback(listen: SocketAddr) -> SocketAddr {
-    if listen.ip().is_unspecified() { SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), listen.port()) } else { listen }
+    if listen.ip().is_unspecified() {
+        SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), listen.port())
+    } else {
+        listen
+    }
 }

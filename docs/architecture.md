@@ -40,9 +40,17 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
 
 ## Item identity
 
-An item's `uid` is derived from the NTFS volume serial + file ID, so it survives renames, moves within a
-drive and cache rebuilds. Favorites and curated albums store uids. Thumbnails are keyed by uid +
-size/mtime + thumbnail settings.
+Favorites and curated albums store item `uid`s, so a uid must survive renames, moves and cache rebuilds.
+
+- On drives with stable file IDs (real NTFS, ReFS), the uid is derived from the volume serial + file ID.
+- Some drives present themselves as NTFS but hand out a new file ID on every rename (drive pools such as
+  StableBit DrivePool). Each library is probed at startup (a rename test in `.cloudform\tmp` plus the
+  volume's capability flags); on such drives the uid is derived from the path the file was first seen at,
+  and renames carry it over: Cloudform's own moves rewrite rows in place, and renames done in Explorer are
+  matched by size + modified time (preferring the same name) when the watcher or a rescan sees an old path
+  vanish and a new one appear.
+
+Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 
 ## Backup rules
 

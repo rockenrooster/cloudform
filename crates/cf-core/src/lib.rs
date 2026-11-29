@@ -21,7 +21,10 @@ pub use store::{FolderView, ListFilter, LocalItem, MonthCount, QueueStats, Store
 /// Outcome of a password sign-in from a device.
 pub enum DeviceLogin {
     Paired(PairResponse),
-    MfaRequired { mfa_token: String, methods: Vec<String> },
+    MfaRequired {
+        mfa_token: String,
+        methods: Vec<String>,
+    },
 }
 
 pub struct Core {
@@ -69,7 +72,11 @@ impl Core {
     }
 
     pub fn client(&self) -> Result<Client> {
-        self.client.read().unwrap_or_else(|p| p.into_inner()).clone().ok_or(CoreError::NotPaired)
+        self.client
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or(CoreError::NotPaired)
     }
 
     pub fn server_url(&self) -> Option<String> {
@@ -78,22 +85,42 @@ impl Core {
 
     /// Pairs using the link from the web app's QR code. Returns the server URL and the pairing;
     /// the caller stores the token securely and then calls [`Core::set_session`].
-    pub async fn pair(&self, pair_url: &str, device: DeviceHello) -> Result<(String, PairResponse)> {
+    pub async fn pair(
+        &self,
+        pair_url: &str,
+        device: DeviceHello,
+    ) -> Result<(String, PairResponse)> {
         let (server, code) = parse_pair_url(pair_url)?;
         let c = Client::new(&server, None)?;
         let resp = c.pair(&code, device).await?;
         Ok((c.base_url(), resp))
     }
 
-    pub async fn login(&self, server_url: &str, username: &str, password: &str, device: DeviceHello) -> Result<DeviceLogin> {
+    pub async fn login(
+        &self,
+        server_url: &str,
+        username: &str,
+        password: &str,
+        device: DeviceHello,
+    ) -> Result<DeviceLogin> {
         let c = Client::new(server_url, None)?;
         let r = c
-            .login(&LoginRequest { username: username.into(), password: password.into(), device: Some(device) })
+            .login(&LoginRequest {
+                username: username.into(),
+                password: password.into(),
+                device: Some(device),
+            })
             .await?;
         Self::device_login(r)
     }
 
-    pub async fn login_mfa(&self, server_url: &str, mfa_token: &str, method: &str, code: &str) -> Result<DeviceLogin> {
+    pub async fn login_mfa(
+        &self,
+        server_url: &str,
+        mfa_token: &str,
+        method: &str,
+        code: &str,
+    ) -> Result<DeviceLogin> {
         let c = Client::new(server_url, None)?;
         let r = c
             .mfa(&MfaRequest {
@@ -113,7 +140,9 @@ impl Core {
                 mfa_token: r.mfa_token.unwrap_or_default(),
                 methods: r.methods,
             }),
-            _ => Err(CoreError::Other("The server didn't return a device token.".into())),
+            _ => Err(CoreError::Other(
+                "The server didn't return a device token.".into(),
+            )),
         }
     }
 
@@ -124,14 +153,29 @@ impl Core {
     }
 
     /// Runs the backup queue to completion (or until cancelled / paused). Only one run at a time.
-    pub async fn run_backup(&self, opener: Arc<dyn FileOpener>, listener: Arc<dyn BackupListener>) -> Result<BackupSummary> {
+    pub async fn run_backup(
+        &self,
+        opener: Arc<dyn FileOpener>,
+        listener: Arc<dyn BackupListener>,
+    ) -> Result<BackupSummary> {
         if self.running.swap(true, Ordering::SeqCst) {
-            return Ok(BackupSummary { stopped_reason: Some("A backup is already running.".into()), ..Default::default() });
+            return Ok(BackupSummary {
+                stopped_reason: Some("A backup is already running.".into()),
+                ..Default::default()
+            });
         }
         self.cancel.store(false, Ordering::SeqCst);
         let result = async {
             let client = self.client()?;
-            backup::Engine { client: &client, store: &self.store, opener, listener, cancel: &self.cancel }.run().await
+            backup::Engine {
+                client: &client,
+                store: &self.store,
+                opener,
+                listener,
+                cancel: &self.cancel,
+            }
+            .run()
+            .await
         }
         .await;
         self.running.store(false, Ordering::SeqCst);
@@ -151,7 +195,10 @@ impl Core {
         let mut items = vec![];
         for id in local_ids {
             if let Some(h) = self.store.done_hash(id)? {
-                items.push(VerifyItem { local_id: id.clone(), hash: h });
+                items.push(VerifyItem {
+                    local_id: id.clone(),
+                    hash: h,
+                });
             }
         }
         if items.is_empty() {
@@ -173,7 +220,11 @@ impl Core {
         let mut changed = 0u64;
         loop {
             let cache_id = self.store.get("listing_cache_id")?.unwrap_or_default();
-            let since: i64 = self.store.get("listing_seq")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+            let since: i64 = self
+                .store
+                .get("listing_seq")?
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
             let ch = client.changes(&cache_id, since, 5000).await?;
             changed += (ch.items.len() + ch.deleted.len()) as u64;
             self.store.apply_changes(&ch)?;
@@ -189,7 +240,11 @@ impl Core {
 
     /// Libraries and user as last seen by [`Core::sync_listing`].
     pub fn cached_me(&self) -> Option<Me> {
-        self.store.get("me").ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
+        self.store
+            .get("me")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
     }
 
     pub async fn set_favorite(&self, uid: &str, on: bool) -> Result<()> {

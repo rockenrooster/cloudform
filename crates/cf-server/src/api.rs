@@ -15,8 +15,13 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::app::{App, MIN_APP_VERSION_CODE, VERSION, hash_token, level_from, random_hex, random_token};
-use crate::auth::{self, Admin, Caller, ClientInfo, Device, Web, check_new_password, hash_password, verify_password};
+use crate::app::{
+    App, MIN_APP_VERSION_CODE, VERSION, hash_token, level_from, random_hex, random_token,
+};
+use crate::auth::{
+    self, Admin, Caller, ClientInfo, Device, Web, check_new_password, hash_password,
+    verify_password,
+};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, Library};
@@ -49,7 +54,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/account/passkeys/{id}", delete(delete_passkey))
         .route("/libraries", get(libraries))
         .route("/admin/libraries", post(add_library))
-        .route("/admin/libraries/{id}", patch(patch_library).delete(delete_library))
+        .route(
+            "/admin/libraries/{id}",
+            patch(patch_library).delete(delete_library),
+        )
         .route("/admin/libraries/{id}/rescan", post(rescan_library))
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{id}", patch(patch_user).delete(delete_user))
@@ -99,11 +107,17 @@ pub fn router(app: Arc<App>) -> Router {
 // ---------------------------------------------------------------------------
 
 async fn health_ping() -> Json<HealthPing> {
-    Json(HealthPing { status: "ok".into(), version: VERSION.into() })
+    Json(HealthPing {
+        status: "ok".into(),
+        version: VERSION.into(),
+    })
 }
 
 async fn needs_setup(app: &Arc<App>) -> ApiResult<bool> {
-    Ok(app.state.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))? == 0)).await?)
+    Ok(app
+        .state
+        .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))? == 0))
+        .await?)
 }
 
 async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<ServerInfo>> {
@@ -138,14 +152,22 @@ async fn library_infos(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<Library
         .cache
         .read(|c| {
             let mut st = c.prepare("SELECT library_id, COUNT(*) FROM items GROUP BY library_id")?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)))?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
+            })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
         .await?;
     Ok(libs
         .iter()
         .filter(|l| caller.can_see(l.id))
-        .map(|l| library_info(l, counts.get(&l.id).copied().unwrap_or(0), caller.user.is_admin))
+        .map(|l| {
+            library_info(
+                l,
+                counts.get(&l.id).copied().unwrap_or(0),
+                caller.user.is_admin,
+            )
+        })
         .collect())
 }
 
@@ -194,10 +216,16 @@ pub async fn user_alerts(app: &Arc<App>, user_id: i64, is_admin: bool) -> ApiRes
 }
 
 async fn alerts(State(app): S, caller: Caller) -> ApiResult<Json<Vec<Alert>>> {
-    Ok(Json(user_alerts(&app, caller.user.id, caller.user.is_admin).await?))
+    Ok(Json(
+        user_alerts(&app, caller.user.id, caller.user.is_admin).await?,
+    ))
 }
 
-async fn dismiss_alert(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn dismiss_alert(
+    State(app): S,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     let (uid, admin) = (caller.user.id, caller.user.is_admin);
     app.state
         .write(move |c| {
@@ -218,7 +246,9 @@ async fn dismiss_alert(State(app): S, caller: Caller, Path(id): Path<i64>) -> Ap
 fn validate_username(u: &str) -> ApiResult<String> {
     let u = u.trim();
     if u.len() < 2 || u.len() > 40 || !u.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) {
-        return Err(AppError::bad("Usernames use 2–40 letters, numbers, dots, dashes or underscores."));
+        return Err(AppError::bad(
+            "Usernames use 2–40 letters, numbers, dots, dashes or underscores.",
+        ));
     }
     Ok(u.to_string())
 }
@@ -233,14 +263,21 @@ async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std:
         return Err(AppError::bad("That folder doesn't exist or can't be read."));
     }
     let p = std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p);
-    let data = std::fs::canonicalize(&app.paths.data).map(strip_verbatim).unwrap_or(app.paths.data.clone());
+    let data = std::fs::canonicalize(&app.paths.data)
+        .map(strip_verbatim)
+        .unwrap_or(app.paths.data.clone());
     if p.starts_with(&data) || data.starts_with(&p) {
-        return Err(AppError::bad("That folder overlaps Cloudform's own data folder. Pick another."));
+        return Err(AppError::bad(
+            "That folder overlaps Cloudform's own data folder. Pick another.",
+        ));
     }
     let libs = app.state.read(library::all).await?;
     for l in libs {
         if p.starts_with(&l.path) || l.path.starts_with(&p) {
-            return Err(AppError::bad(format!("That folder overlaps the library \"{}\". Libraries can't be inside each other.", l.name)));
+            return Err(AppError::bad(format!(
+                "That folder overlaps the library \"{}\". Libraries can't be inside each other.",
+                l.name
+            )));
         }
     }
     if std::fs::read_dir(&p).is_err() {
@@ -266,15 +303,28 @@ fn grant_fix(p: &std::path::Path, writable: bool) -> String {
     )
 }
 
-async fn insert_library(app: &Arc<App>, nl: &NewLibrary, path: std::path::PathBuf) -> ApiResult<Library> {
+async fn insert_library(
+    app: &Arc<App>,
+    nl: &NewLibrary,
+    path: std::path::PathBuf,
+) -> ApiResult<Library> {
     let name = if nl.name.trim().is_empty() {
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
     } else {
         nl.name.trim().to_string()
     };
-    let lib = Library { id: 0, name, path, writable: nl.writable, marker_id: random_hex(12) };
+    let lib = Library {
+        id: 0,
+        name,
+        path,
+        writable: nl.writable,
+        marker_id: random_hex(12),
+    };
     if lib.writable {
-        lib.write_marker(&app.server_id).map_err(|_| AppError::bad(grant_fix(&lib.path, true)))?;
+        lib.write_marker(&app.server_id)
+            .map_err(|_| AppError::bad(grant_fix(&lib.path, true)))?;
     }
     let l2 = lib.clone();
     let id = app
@@ -298,12 +348,19 @@ async fn insert_library(app: &Arc<App>, nl: &NewLibrary, path: std::path::PathBu
     Ok(lib)
 }
 
-async fn setup(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap, Json(req): Json<SetupRequest>) -> ApiResult<Response> {
+async fn setup(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    headers: HeaderMap,
+    Json(req): Json<SetupRequest>,
+) -> ApiResult<Response> {
     if !client.home {
         return Err(AppError::home_only());
     }
     if !needs_setup(&app).await? {
-        return Err(AppError::conflict("Cloudform is already set up. Sign in instead."));
+        return Err(AppError::conflict(
+            "Cloudform is already set up. Sign in instead.",
+        ));
     }
     let username = validate_username(&req.username)?;
     check_new_password(&req.password)?;
@@ -312,7 +369,11 @@ async fn setup(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap
         paths.push(validate_new_library(&app, nl).await?);
     }
     let hash = hash_password(&req.password)?;
-    let display = if req.display_name.trim().is_empty() { username.clone() } else { req.display_name.trim().to_string() };
+    let display = if req.display_name.trim().is_empty() {
+        username.clone()
+    } else {
+        req.display_name.trim().to_string()
+    };
     let user_id = app
         .state
         .write(move |c| {
@@ -340,18 +401,42 @@ async fn setup(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap
     }
     s.backup.default_library_id = first_writable;
     app.save_settings(s).await?;
-    app.audit(Some(user_id), client.ip, "setup", "first-run setup").await;
-    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    app.audit(Some(user_id), client.ip, "setup", "first-run setup")
+        .await;
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let token = auth::create_session(&app, user_id, client.ip, &ua).await?;
-    let u = app.state.read(move |c| auth::load_user(c, user_id)).await?.ok_or_else(|| AppError::internal("user"))?;
-    let libs = app.state.read({
-        let u = u.clone();
-        move |c| auth::granted_libraries(c, &u)
-    })
-    .await?;
-    let caller = Caller { user: u, device_id: None, session_id: None, client, libs };
+    let u = app
+        .state
+        .read(move |c| auth::load_user(c, user_id))
+        .await?
+        .ok_or_else(|| AppError::internal("user"))?;
+    let libs = app
+        .state
+        .read({
+            let u = u.clone();
+            move |c| auth::granted_libraries(c, &u)
+        })
+        .await?;
+    let caller = Caller {
+        user: u,
+        device_id: None,
+        session_id: None,
+        client,
+        libs,
+    };
     let me = me_of(&app, &caller).await?;
-    Ok(([(header::SET_COOKIE, auth::session_cookie(&token, client.https))], Json(me)).into_response())
+    Ok((
+        [(
+            header::SET_COOKIE,
+            auth::session_cookie(&token, client.https),
+        )],
+        Json(me),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -361,7 +446,11 @@ struct BrowseQuery {
 }
 
 /// Folder picker for the setup wizard and the libraries page (admin at home, or during setup).
-async fn browse(State(app): S, parts: axum::http::request::Parts, Query(q): Query<BrowseQuery>) -> ApiResult<Json<BrowseResponse>> {
+async fn browse(
+    State(app): S,
+    parts: axum::http::request::Parts,
+    Query(q): Query<BrowseQuery>,
+) -> ApiResult<Json<BrowseResponse>> {
     let mut parts = parts;
     let allowed = if needs_setup(&app).await? {
         net::client(&app, &parts).home
@@ -377,13 +466,23 @@ async fn browse(State(app): S, parts: axum::http::request::Parts, Query(q): Quer
         for d in b'A'..=b'Z' {
             let root = format!("{}:\\", d as char);
             if std::path::Path::new(&root).is_dir() {
-                entries.push(BrowseEntry { name: root.clone(), path: root });
+                entries.push(BrowseEntry {
+                    name: root.clone(),
+                    path: root,
+                });
             }
         }
         if entries.is_empty() {
-            entries.push(BrowseEntry { name: "/".into(), path: "/".into() });
+            entries.push(BrowseEntry {
+                name: "/".into(),
+                path: "/".into(),
+            });
         }
-        return Ok(Json(BrowseResponse { path: String::new(), parent: None, entries }));
+        return Ok(Json(BrowseResponse {
+            path: String::new(),
+            parent: None,
+            entries,
+        }));
     }
     let p = std::path::PathBuf::from(q.path.trim());
     let rd = std::fs::read_dir(&p).map_err(|_| AppError::bad("That folder can't be read."))?;
@@ -392,39 +491,72 @@ async fn browse(State(app): S, parts: axum::http::request::Parts, Query(q): Quer
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (!name.starts_with('.') && !name.starts_with('$') && name != "System Volume Information")
-                .then(|| BrowseEntry { path: e.path().display().to_string(), name })
+            (!name.starts_with('.')
+                && !name.starts_with('$')
+                && name != "System Volume Information")
+                .then(|| BrowseEntry {
+                    path: e.path().display().to_string(),
+                    name,
+                })
         })
         .collect();
     entries.sort_by_key(|e| e.name.to_lowercase());
-    let parent = p.parent().map(|x| x.display().to_string()).or(Some(String::new()));
-    Ok(Json(BrowseResponse { path: p.display().to_string(), parent, entries }))
+    let parent = p
+        .parent()
+        .map(|x| x.display().to_string())
+        .or(Some(String::new()));
+    Ok(Json(BrowseResponse {
+        path: p.display().to_string(),
+        parent,
+        entries,
+    }))
 }
 
 // ---------------------------------------------------------------------------
 // Sign-in
 // ---------------------------------------------------------------------------
 
-async fn login(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap, Json(req): Json<LoginRequest>) -> ApiResult<Response> {
+async fn login(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> ApiResult<Response> {
     let ip_key = format!("login-ip:{}", client.ip);
     let user_key = format!("login-user:{}", req.username.trim().to_lowercase());
     app.limiter.check(&ip_key)?;
     app.limiter.check(&user_key)?;
     let name = req.username.clone();
-    let user = app.state.read(move |c| auth::load_user_by_name(c, &name)).await?;
+    let user = app
+        .state
+        .read(move |c| auth::load_user_by_name(c, &name))
+        .await?;
     let pw_ok = match &user {
         Some(u) => verify_password(&u.password_hash, &req.password),
         None => {
             // Same cost as a real check, so timing doesn't reveal which usernames exist.
-            let _ = verify_password("$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG", &req.password);
+            let _ = verify_password(
+                "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
+                &req.password,
+            );
             false
         }
     };
     let Some(user) = user.filter(|u| pw_ok && !u.disabled) else {
         app.limiter.fail(&ip_key);
         app.limiter.fail(&user_key);
-        app.audit(None, client.ip, "login_failed", req.username.chars().take(60).collect::<String>()).await;
-        return Err(AppError::new(StatusCode::UNAUTHORIZED, codes::UNAUTHORIZED, "Wrong username or password."));
+        app.audit(
+            None,
+            client.ip,
+            "login_failed",
+            req.username.chars().take(60).collect::<String>(),
+        )
+        .await;
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            codes::UNAUTHORIZED,
+            "Wrong username or password.",
+        ));
     };
     let u2 = user.clone();
     let has_mfa = app.state.read(move |c| auth::has_mfa(c, &u2)).await?;
@@ -442,7 +574,16 @@ async fn login(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap
             methods.push("totp".to_string());
         }
         let uid = user.id;
-        let pk: i64 = app.state.read(move |c| Ok(c.query_row("SELECT COUNT(*) FROM passkeys WHERE user_id = ?1", [uid], |r| r.get(0))?)).await?;
+        let pk: i64 = app
+            .state
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
+                    [uid],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?;
         if pk > 0 {
             methods.push("passkey".into());
         }
@@ -452,17 +593,35 @@ async fn login(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap
         pending.retain(|_, p| now - p.created_at < 5 * 60_000);
         pending.insert(
             token.clone(),
-            crate::app::PendingMfa { user_id: user.id, device: req.device, created_at: now, attempts: 0, webauthn_challenge: None },
+            crate::app::PendingMfa {
+                user_id: user.id,
+                device: req.device,
+                created_at: now,
+                attempts: 0,
+                webauthn_challenge: None,
+            },
         );
-        return Ok(Json(LoginResponse { status: LoginStatus::MfaRequired, user: None, mfa_token: Some(token), methods, device: None })
-            .into_response());
+        return Ok(Json(LoginResponse {
+            status: LoginStatus::MfaRequired,
+            user: None,
+            mfa_token: Some(token),
+            methods,
+            device: None,
+        })
+        .into_response());
     }
     app.limiter.ok(&user_key);
     finish_login(&app, user.id, req.device, client, &headers).await
 }
 
 /// Final step of a sign-in: a session cookie for browsers, a device token for phones.
-async fn finish_login(app: &Arc<App>, user_id: i64, device: Option<DeviceHello>, client: net::Client, headers: &HeaderMap) -> ApiResult<Response> {
+async fn finish_login(
+    app: &Arc<App>,
+    user_id: i64,
+    device: Option<DeviceHello>,
+    client: net::Client,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
     let info = app
         .state
         .read(move |c| {
@@ -472,35 +631,70 @@ async fn finish_login(app: &Arc<App>, user_id: i64, device: Option<DeviceHello>,
         .await?;
     if let Some(d) = device {
         let pr = create_device(app, user_id, d, client.ip).await?;
-        return Ok(Json(LoginResponse { status: LoginStatus::Ok, user: Some(info), mfa_token: None, methods: vec![], device: Some(pr) })
-            .into_response());
+        return Ok(Json(LoginResponse {
+            status: LoginStatus::Ok,
+            user: Some(info),
+            mfa_token: None,
+            methods: vec![],
+            device: Some(pr),
+        })
+        .into_response());
     }
-    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let token = auth::create_session(app, user_id, client.ip, &ua).await?;
     Ok((
-        [(header::SET_COOKIE, auth::session_cookie(&token, client.https))],
-        Json(LoginResponse { status: LoginStatus::Ok, user: Some(info), mfa_token: None, methods: vec![], device: None }),
+        [(
+            header::SET_COOKIE,
+            auth::session_cookie(&token, client.https),
+        )],
+        Json(LoginResponse {
+            status: LoginStatus::Ok,
+            user: Some(info),
+            mfa_token: None,
+            methods: vec![],
+            device: None,
+        }),
     )
         .into_response())
 }
 
 fn rp_and_origin(app: &Arc<App>, headers: &HeaderMap, client: &net::Client) -> (String, String) {
     let origin = net::base_url(app, headers, client);
-    let rp = url::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "localhost".into());
+    let rp = url::Url::parse(&origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "localhost".into());
     (rp, origin)
 }
 
-async fn mfa_step(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap, Json(req): Json<MfaRequest>) -> ApiResult<Response> {
+async fn mfa_step(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    headers: HeaderMap,
+    Json(req): Json<MfaRequest>,
+) -> ApiResult<Response> {
     let ip_key = format!("mfa-ip:{}", client.ip);
     app.limiter.check(&ip_key)?;
     let (user_id, device, challenge) = {
         let mut pending = app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner());
         let Some(p) = pending.get_mut(&req.mfa_token) else {
-            return Err(AppError::new(StatusCode::UNAUTHORIZED, codes::EXPIRED, "That sign-in took too long. Start again."));
+            return Err(AppError::new(
+                StatusCode::UNAUTHORIZED,
+                codes::EXPIRED,
+                "That sign-in took too long. Start again.",
+            ));
         };
         if now_ms() - p.created_at > 5 * 60_000 || p.attempts >= 5 {
             pending.remove(&req.mfa_token);
-            return Err(AppError::new(StatusCode::UNAUTHORIZED, codes::EXPIRED, "That sign-in took too long. Start again."));
+            return Err(AppError::new(
+                StatusCode::UNAUTHORIZED,
+                codes::EXPIRED,
+                "That sign-in took too long. Start again.",
+            ));
         }
         p.attempts += 1;
         (p.user_id, p.device.clone(), p.webauthn_challenge.clone())
@@ -510,13 +704,21 @@ async fn mfa_step(State(app): S, ClientInfo(client): ClientInfo, headers: Header
         "totp" => {
             app.state
                 .read(move |c| {
-                    let s: Option<String> =
-                        c.query_row("SELECT totp_secret FROM users WHERE id = ?1 AND totp_enabled = 1", [user_id], |r| r.get(0))?;
-                    Ok(s.map(|s| mfa::check_code(user_id, &s, &code)).unwrap_or(false))
+                    let s: Option<String> = c.query_row(
+                        "SELECT totp_secret FROM users WHERE id = ?1 AND totp_enabled = 1",
+                        [user_id],
+                        |r| r.get(0),
+                    )?;
+                    Ok(s.map(|s| mfa::check_code(user_id, &s, &code))
+                        .unwrap_or(false))
                 })
                 .await?
         }
-        "recovery" => app.state.write(move |c| mfa::use_recovery_code(c, user_id, &code)).await?,
+        "recovery" => {
+            app.state
+                .write(move |c| mfa::use_recovery_code(c, user_id, &code))
+                .await?
+        }
         "passkey" => {
             let (Some(cred), Some(ch)) = (req.passkey.clone(), challenge) else {
                 return Err(AppError::bad("Passkey response missing."));
@@ -528,16 +730,33 @@ async fn mfa_step(State(app): S, ClientInfo(client): ClientInfo, headers: Header
     };
     if !ok {
         app.limiter.fail(&ip_key);
-        app.audit(Some(user_id), client.ip, "mfa_failed", req.method.clone()).await;
-        return Err(AppError::new(StatusCode::UNAUTHORIZED, codes::UNAUTHORIZED, "That code didn't work. Check it and try again."));
+        app.audit(Some(user_id), client.ip, "mfa_failed", req.method.clone())
+            .await;
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            codes::UNAUTHORIZED,
+            "That code didn't work. Check it and try again.",
+        ));
     }
-    app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner()).remove(&req.mfa_token);
+    app.pending_mfa
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&req.mfa_token);
     app.limiter.ok(&ip_key);
     finish_login(&app, user_id, device, client, &headers).await
 }
 
-async fn verify_passkey(app: &Arc<App>, user_id: i64, cred: &serde_json::Value, ch: &[u8], origin: &str, rp: &str) -> bool {
-    let Some(cid) = webauthn::credential_id(cred) else { return false };
+async fn verify_passkey(
+    app: &Arc<App>,
+    user_id: i64,
+    cred: &serde_json::Value,
+    ch: &[u8],
+    origin: &str,
+    rp: &str,
+) -> bool {
+    let Some(cid) = webauthn::credential_id(cred) else {
+        return false;
+    };
     let row: Option<(i64, Vec<u8>, i64, i64)> = app
         .state
         .read(move |c| {
@@ -551,13 +770,18 @@ async fn verify_passkey(app: &Arc<App>, user_id: i64, cred: &serde_json::Value, 
         .await
         .ok()
         .flatten();
-    let Some((id, key, alg, count)) = row else { return false };
+    let Some((id, key, alg, count)) = row else {
+        return false;
+    };
     match webauthn::verify_assertion(cred, ch, origin, rp, &key, alg, count as u32) {
         Ok(n) => {
             let _ = app
                 .state
                 .write(move |c| {
-                    c.execute("UPDATE passkeys SET sign_count = ?2, last_used_at = ?3 WHERE id = ?1", params![id, n, now_ms()])?;
+                    c.execute(
+                        "UPDATE passkeys SET sign_count = ?2, last_used_at = ?3 WHERE id = ?1",
+                        params![id, n, now_ms()],
+                    )?;
                     Ok(())
                 })
                 .await;
@@ -570,10 +794,21 @@ async fn verify_passkey(app: &Arc<App>, user_id: i64, cred: &serde_json::Value, 
     }
 }
 
-async fn passkey_login_options(State(app): S, ClientInfo(client): ClientInfo, headers: HeaderMap, Json(req): Json<PasskeyOptionsRequest>) -> ApiResult<Json<serde_json::Value>> {
+async fn passkey_login_options(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    headers: HeaderMap,
+    Json(req): Json<PasskeyOptionsRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
     let user_id = {
         let p = app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner());
-        p.get(&req.mfa_token).map(|p| p.user_id).ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, codes::EXPIRED, "Start the sign-in again."))?
+        p.get(&req.mfa_token).map(|p| p.user_id).ok_or_else(|| {
+            AppError::new(
+                StatusCode::UNAUTHORIZED,
+                codes::EXPIRED,
+                "Start the sign-in again.",
+            )
+        })?
     };
     let ids: Vec<String> = app
         .state
@@ -585,7 +820,12 @@ async fn passkey_login_options(State(app): S, ClientInfo(client): ClientInfo, he
         .await?;
     let mut ch = vec![0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut ch);
-    if let Some(p) = app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&req.mfa_token) {
+    if let Some(p) = app
+        .pending_mfa
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_mut(&req.mfa_token)
+    {
         p.webauthn_challenge = Some(ch.clone());
     }
     let (rp, _) = rp_and_origin(&app, &headers, &client);
@@ -594,31 +834,51 @@ async fn passkey_login_options(State(app): S, ClientInfo(client): ClientInfo, he
 
 async fn logout(State(app): S, Web(caller): Web) -> ApiResult<Response> {
     if let Some(sid) = caller.session_id {
-        app.state.write(move |c| Ok(c.execute("DELETE FROM sessions WHERE id = ?1", [sid])?)).await?;
+        app.state
+            .write(move |c| Ok(c.execute("DELETE FROM sessions WHERE id = ?1", [sid])?))
+            .await?;
     }
-    Ok(([(header::SET_COOKIE, auth::clear_session_cookie())], StatusCode::NO_CONTENT).into_response())
+    Ok((
+        [(header::SET_COOKIE, auth::clear_session_cookie())],
+        StatusCode::NO_CONTENT,
+    )
+        .into_response())
 }
 
 // ---------------------------------------------------------------------------
 // Account
 // ---------------------------------------------------------------------------
 
-async fn change_password(State(app): S, Web(caller): Web, Json(req): Json<PasswordChange>) -> ApiResult<StatusCode> {
+async fn change_password(
+    State(app): S,
+    Web(caller): Web,
+    Json(req): Json<PasswordChange>,
+) -> ApiResult<StatusCode> {
     if !verify_password(&caller.user.password_hash, &req.current) {
         return Err(AppError::bad("The current password isn't right."));
     }
     check_new_password(&req.new)?;
     let h = hash_password(&req.new)?;
-    let (uid, sid) = (caller.user.id, caller.session_id.clone().unwrap_or_default());
+    let (uid, sid) = (
+        caller.user.id,
+        caller.session_id.clone().unwrap_or_default(),
+    );
     app.state
         .write(move |c| {
-            c.execute("UPDATE users SET password_hash = ?2 WHERE id = ?1", params![uid, h])?;
+            c.execute(
+                "UPDATE users SET password_hash = ?2 WHERE id = ?1",
+                params![uid, h],
+            )?;
             // Sign out everywhere else.
-            c.execute("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2", params![uid, sid])?;
+            c.execute(
+                "DELETE FROM sessions WHERE user_id = ?1 AND id != ?2",
+                params![uid, sid],
+            )?;
             Ok(())
         })
         .await?;
-    app.audit(Some(uid), caller.client.ip, "password_changed", "").await;
+    app.audit(Some(uid), caller.client.ip, "password_changed", "")
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -631,61 +891,101 @@ async fn totp_begin(State(app): S, Web(caller): Web) -> ApiResult<Json<TotpBegin
     // Stored but not enabled until a code is confirmed.
     app.state
         .write(move |c| {
-            c.execute("UPDATE users SET totp_secret = ?2 WHERE id = ?1 AND totp_enabled = 0", params![uid, hexs])?;
+            c.execute(
+                "UPDATE users SET totp_secret = ?2 WHERE id = ?1 AND totp_enabled = 0",
+                params![uid, hexs],
+            )?;
             Ok(())
         })
         .await?;
     if caller.user.has_totp {
-        return Err(AppError::conflict("Authenticator codes are already on. Turn them off first to set up a new app."));
+        return Err(AppError::conflict(
+            "Authenticator codes are already on. Turn them off first to set up a new app.",
+        ));
     }
-    Ok(Json(TotpBegin { secret: t.get_secret_base32(), qr_svg: mfa::qr_svg(&url), otpauth_url: url }))
+    Ok(Json(TotpBegin {
+        secret: t.get_secret_base32(),
+        qr_svg: mfa::qr_svg(&url),
+        otpauth_url: url,
+    }))
 }
 
-async fn totp_confirm(State(app): S, Web(caller): Web, Json(req): Json<CodeRequest>) -> ApiResult<Json<RecoveryCodes>> {
+async fn totp_confirm(
+    State(app): S,
+    Web(caller): Web,
+    Json(req): Json<CodeRequest>,
+) -> ApiResult<Json<RecoveryCodes>> {
     let uid = caller.user.id;
     let codes = app
         .state
         .write(move |c| {
-            let s: Option<String> = c.query_row("SELECT totp_secret FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
-            let Some(s) = s else { return Err(AppError::bad("Start the authenticator setup first.").into()) };
+            let s: Option<String> =
+                c.query_row("SELECT totp_secret FROM users WHERE id = ?1", [uid], |r| {
+                    r.get(0)
+                })?;
+            let Some(s) = s else {
+                return Err(AppError::bad("Start the authenticator setup first.").into());
+            };
             if !mfa::check_code(uid, &s, &req.code) {
-                return Err(AppError::bad("That code didn't match. Check the time on your phone and try again.").into());
+                return Err(AppError::bad(
+                    "That code didn't match. Check the time on your phone and try again.",
+                )
+                .into());
             }
             c.execute("UPDATE users SET totp_enabled = 1 WHERE id = ?1", [uid])?;
             mfa::regenerate_recovery_codes(c, uid)
         })
         .await?;
-    app.audit(Some(uid), caller.client.ip, "totp_enabled", "").await;
+    app.audit(Some(uid), caller.client.ip, "totp_enabled", "")
+        .await;
     app.resolve_alert(&format!("mfa-missing:{uid}")).await;
     Ok(Json(RecoveryCodes { codes }))
 }
 
-async fn totp_disable(State(app): S, Web(caller): Web, Json(req): Json<PasswordConfirm>) -> ApiResult<StatusCode> {
+async fn totp_disable(
+    State(app): S,
+    Web(caller): Web,
+    Json(req): Json<PasswordConfirm>,
+) -> ApiResult<StatusCode> {
     if !verify_password(&caller.user.password_hash, &req.password) {
         return Err(AppError::bad("The password isn't right."));
     }
     let uid = caller.user.id;
     app.state
         .write(move |c| {
-            c.execute("UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1", [uid])?;
+            c.execute(
+                "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1",
+                [uid],
+            )?;
             Ok(())
         })
         .await?;
-    app.audit(Some(uid), caller.client.ip, "totp_disabled", "").await;
+    app.audit(Some(uid), caller.client.ip, "totp_disabled", "")
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn recovery_codes(State(app): S, Web(caller): Web, Json(req): Json<PasswordConfirm>) -> ApiResult<Json<RecoveryCodes>> {
+async fn recovery_codes(
+    State(app): S,
+    Web(caller): Web,
+    Json(req): Json<PasswordConfirm>,
+) -> ApiResult<Json<RecoveryCodes>> {
     if !verify_password(&caller.user.password_hash, &req.password) {
         return Err(AppError::bad("The password isn't right."));
     }
     let uid = caller.user.id;
-    let codes = app.state.write(move |c| mfa::regenerate_recovery_codes(c, uid)).await?;
+    let codes = app
+        .state
+        .write(move |c| mfa::regenerate_recovery_codes(c, uid))
+        .await?;
     Ok(Json(RecoveryCodes { codes }))
 }
 
 async fn sessions(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<SessionInfo>>> {
-    let (uid, cur) = (caller.user.id, caller.session_id.clone().unwrap_or_default());
+    let (uid, cur) = (
+        caller.user.id,
+        caller.session_id.clone().unwrap_or_default(),
+    );
     Ok(Json(
         app.state
             .read(move |c| {
@@ -709,14 +1009,21 @@ async fn sessions(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<Session
     ))
 }
 
-async fn revoke_session(State(app): S, Web(caller): Web, Path(id): Path<String>) -> ApiResult<StatusCode> {
+async fn revoke_session(
+    State(app): S,
+    Web(caller): Web,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
     if id.len() < 8 {
         return Err(AppError::bad("Unknown session."));
     }
     let uid = caller.user.id;
     app.state
         .write(move |c| {
-            c.execute("DELETE FROM sessions WHERE user_id = ?1 AND substr(id, 1, ?3) = ?2", params![uid, id, id.len() as i64])?;
+            c.execute(
+                "DELETE FROM sessions WHERE user_id = ?1 AND substr(id, 1, ?3) = ?2",
+                params![uid, id, id.len() as i64],
+            )?;
             Ok(())
         })
         .await?;
@@ -738,7 +1045,11 @@ async fn passkeys(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<Passkey
     ))
 }
 
-async fn passkey_reg_options(State(app): S, Web(caller): Web, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
+async fn passkey_reg_options(
+    State(app): S,
+    Web(caller): Web,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
     let uid = caller.user.id;
     let ids: Vec<String> = app
         .state
@@ -750,12 +1061,27 @@ async fn passkey_reg_options(State(app): S, Web(caller): Web, headers: HeaderMap
         .await?;
     let mut ch = vec![0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut ch);
-    app.passkey_challenges.lock().unwrap_or_else(|p| p.into_inner()).insert(uid, (ch.clone(), now_ms()));
+    app.passkey_challenges
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(uid, (ch.clone(), now_ms()));
     let (rp, _) = rp_and_origin(&app, &headers, &caller.client);
-    Ok(Json(webauthn::creation_options(&ch, &rp, uid, &caller.user.username, &caller.user.display_name, &ids)))
+    Ok(Json(webauthn::creation_options(
+        &ch,
+        &rp,
+        uid,
+        &caller.user.username,
+        &caller.user.display_name,
+        &ids,
+    )))
 }
 
-async fn passkey_reg_finish(State(app): S, Web(caller): Web, headers: HeaderMap, Json(req): Json<PasskeyRegister>) -> ApiResult<Json<PasskeyInfo>> {
+async fn passkey_reg_finish(
+    State(app): S,
+    Web(caller): Web,
+    headers: HeaderMap,
+    Json(req): Json<PasskeyRegister>,
+) -> ApiResult<Json<PasskeyInfo>> {
     let uid = caller.user.id;
     let (ch, at) = app
         .passkey_challenges
@@ -764,14 +1090,20 @@ async fn passkey_reg_finish(State(app): S, Web(caller): Web, headers: HeaderMap,
         .remove(&uid)
         .ok_or_else(|| AppError::bad("Start adding the passkey again."))?;
     if now_ms() - at > 5 * 60_000 {
-        return Err(AppError::bad("That took too long. Start adding the passkey again."));
+        return Err(AppError::bad(
+            "That took too long. Start adding the passkey again.",
+        ));
     }
     let (rp, origin) = rp_and_origin(&app, &headers, &caller.client);
     let nc = webauthn::finish_registration(&req.credential, &ch, &origin, &rp).map_err(|e| {
         tracing::info!("passkey registration rejected: {e:#}");
         AppError::bad("That passkey couldn't be added. Try again.")
     })?;
-    let name = if req.name.trim().is_empty() { "Passkey".to_string() } else { req.name.trim().chars().take(60).collect() };
+    let name = if req.name.trim().is_empty() {
+        "Passkey".to_string()
+    } else {
+        req.name.trim().chars().take(60).collect()
+    };
     let now = now_ms();
     let n2 = name.clone();
     let id = app
@@ -784,14 +1116,31 @@ async fn passkey_reg_finish(State(app): S, Web(caller): Web, headers: HeaderMap,
             Ok(c.last_insert_rowid())
         })
         .await?;
-    app.audit(Some(uid), caller.client.ip, "passkey_added", name.clone()).await;
+    app.audit(Some(uid), caller.client.ip, "passkey_added", name.clone())
+        .await;
     app.resolve_alert(&format!("mfa-missing:{uid}")).await;
-    Ok(Json(PasskeyInfo { id, name, created_at: now, last_used_at: None }))
+    Ok(Json(PasskeyInfo {
+        id,
+        name,
+        created_at: now,
+        last_used_at: None,
+    }))
 }
 
-async fn delete_passkey(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn delete_passkey(
+    State(app): S,
+    Web(caller): Web,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     let uid = caller.user.id;
-    app.state.write(move |c| Ok(c.execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, uid])?)).await?;
+    app.state
+        .write(move |c| {
+            Ok(c.execute(
+                "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+                params![id, uid],
+            )?)
+        })
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -799,10 +1148,20 @@ async fn delete_passkey(State(app): S, Web(caller): Web, Path(id): Path<i64>) ->
 // Admin: libraries, users, settings, health, audit
 // ---------------------------------------------------------------------------
 
-async fn add_library(State(app): S, Admin(caller): Admin, Json(nl): Json<NewLibrary>) -> ApiResult<Json<LibraryInfo>> {
+async fn add_library(
+    State(app): S,
+    Admin(caller): Admin,
+    Json(nl): Json<NewLibrary>,
+) -> ApiResult<Json<LibraryInfo>> {
     let p = validate_new_library(&app, &nl).await?;
     let lib = insert_library(&app, &nl, p).await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "library_added", lib.path.display().to_string()).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "library_added",
+        lib.path.display().to_string(),
+    )
+    .await;
     if lib.writable && app.settings().backup.default_library_id.is_none() {
         let mut s = app.settings();
         s.backup.default_library_id = Some(lib.id);
@@ -811,30 +1170,53 @@ async fn add_library(State(app): S, Admin(caller): Admin, Json(nl): Json<NewLibr
     Ok(Json(library_info(&lib, 0, true)))
 }
 
-async fn patch_library(State(app): S, Admin(caller): Admin, Path(id): Path<i64>, Json(p): Json<LibraryPatch>) -> ApiResult<Json<LibraryInfo>> {
-    let mut lib = app.state.read(move |c| library::load(c, id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+async fn patch_library(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+    Json(p): Json<LibraryPatch>,
+) -> ApiResult<Json<LibraryInfo>> {
+    let mut lib = app
+        .state
+        .read(move |c| library::load(c, id))
+        .await?
+        .ok_or_else(|| AppError::not_found("No such library."))?;
     if let Some(n) = p.name.filter(|n| !n.trim().is_empty()) {
         lib.name = n.trim().to_string();
     }
     if let Some(w) = p.writable {
         if w && !lib.writable {
             lib.writable = true;
-            lib.write_marker(&app.server_id).map_err(|_| AppError::bad(grant_fix(&lib.path, true)))?;
+            lib.write_marker(&app.server_id)
+                .map_err(|_| AppError::bad(grant_fix(&lib.path, true)))?;
         }
         lib.writable = w;
     }
     let l2 = lib.clone();
     app.state
         .write(move |c| {
-            c.execute("UPDATE libraries SET name = ?2, writable = ?3 WHERE id = ?1", params![l2.id, l2.name, l2.writable])?;
+            c.execute(
+                "UPDATE libraries SET name = ?2, writable = ?3 WHERE id = ?1",
+                params![l2.id, l2.name, l2.writable],
+            )?;
             Ok(())
         })
         .await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "library_changed", lib.name.clone()).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "library_changed",
+        lib.name.clone(),
+    )
+    .await;
     Ok(Json(library_info(&lib, 0, true)))
 }
 
-async fn delete_library(State(app): S, Admin(caller): Admin, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn delete_library(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     scanner::unwatch(&app, id);
     let app2 = app.clone();
     app.cache
@@ -857,18 +1239,34 @@ async fn delete_library(State(app): S, Admin(caller): Admin, Path(id): Path<i64>
             Ok(())
         })
         .await?;
-    app.state.write(move |c| Ok(c.execute("DELETE FROM libraries WHERE id = ?1", [id])?)).await?;
+    app.state
+        .write(move |c| Ok(c.execute("DELETE FROM libraries WHERE id = ?1", [id])?))
+        .await?;
     let mut s = app.settings();
     if s.backup.default_library_id == Some(id) {
         s.backup.default_library_id = None;
         app.save_settings(s).await?;
     }
-    app.audit(Some(caller.user.id), caller.client.ip, "library_removed", id.to_string()).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "library_removed",
+        id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn rescan_library(State(app): S, Admin(_c): Admin, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    let lib = app.state.read(move |c| library::load(c, id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+async fn rescan_library(
+    State(app): S,
+    Admin(_c): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let lib = app
+        .state
+        .read(move |c| library::load(c, id))
+        .await?
+        .ok_or_else(|| AppError::not_found("No such library."))?;
     let a = app.clone();
     tokio::spawn(async move {
         if let Err(e) = scanner::full_scan(&a, &lib).await {
@@ -879,17 +1277,31 @@ async fn rescan_library(State(app): S, Admin(_c): Admin, Path(id): Path<i64>) ->
 }
 
 fn admin_user(c: &rusqlite::Connection, u: &auth::UserRow) -> anyhow::Result<AdminUser> {
-    let created_at: i64 = c.query_row("SELECT created_at FROM users WHERE id = ?1", [u.id], |r| r.get(0))?;
-    let mut st = c.prepare("SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id")?;
-    let library_ids = st.query_map([u.id], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
-    Ok(AdminUser { user: auth::user_info(c, u)?, library_ids, disabled: u.disabled, created_at })
+    let created_at: i64 =
+        c.query_row("SELECT created_at FROM users WHERE id = ?1", [u.id], |r| {
+            r.get(0)
+        })?;
+    let mut st =
+        c.prepare("SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id")?;
+    let library_ids = st
+        .query_map([u.id], |r| r.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(AdminUser {
+        user: auth::user_info(c, u)?,
+        library_ids,
+        disabled: u.disabled,
+        created_at,
+    })
 }
 
 async fn users(State(app): S, Admin(_c): Admin) -> ApiResult<Json<Vec<AdminUser>>> {
     Ok(Json(
         app.state
             .read(|c| {
-                let ids: Vec<i64> = c.prepare("SELECT id FROM users ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                let ids: Vec<i64> = c
+                    .prepare("SELECT id FROM users ORDER BY id")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
                 let mut out = vec![];
                 for id in ids {
                     if let Some(u) = auth::load_user(c, id)? {
@@ -902,11 +1314,19 @@ async fn users(State(app): S, Admin(_c): Admin) -> ApiResult<Json<Vec<AdminUser>
     ))
 }
 
-async fn add_user(State(app): S, Admin(caller): Admin, Json(n): Json<NewUser>) -> ApiResult<Json<AdminUser>> {
+async fn add_user(
+    State(app): S,
+    Admin(caller): Admin,
+    Json(n): Json<NewUser>,
+) -> ApiResult<Json<AdminUser>> {
     let username = validate_username(&n.username)?;
     check_new_password(&n.password)?;
     let h = hash_password(&n.password)?;
-    let display = if n.display_name.trim().is_empty() { username.clone() } else { n.display_name.trim().to_string() };
+    let display = if n.display_name.trim().is_empty() {
+        username.clone()
+    } else {
+        n.display_name.trim().to_string()
+    };
     let uname = username.clone();
     let au = app
         .state
@@ -926,13 +1346,26 @@ async fn add_user(State(app): S, Admin(caller): Admin, Json(n): Json<NewUser>) -
             admin_user(c, &u)
         })
         .await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "user_added", username).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "user_added",
+        username,
+    )
+    .await;
     Ok(Json(au))
 }
 
-async fn patch_user(State(app): S, Admin(caller): Admin, Path(id): Path<i64>, Json(p): Json<UserPatch>) -> ApiResult<Json<AdminUser>> {
+async fn patch_user(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+    Json(p): Json<UserPatch>,
+) -> ApiResult<Json<AdminUser>> {
     if id == caller.user.id && (p.is_admin == Some(false) || p.disabled == Some(true)) {
-        return Err(AppError::bad("You can't remove your own admin rights or disable yourself."));
+        return Err(AppError::bad(
+            "You can't remove your own admin rights or disable yourself.",
+        ));
     }
     let hash = match &p.password {
         Some(pw) => {
@@ -946,17 +1379,29 @@ async fn patch_user(State(app): S, Admin(caller): Admin, Path(id): Path<i64>, Js
         .write(move |c| {
             let tx = c.transaction()?;
             if let Some(d) = p.display_name.filter(|d| !d.trim().is_empty()) {
-                tx.execute("UPDATE users SET display_name = ?2 WHERE id = ?1", params![id, d.trim()])?;
+                tx.execute(
+                    "UPDATE users SET display_name = ?2 WHERE id = ?1",
+                    params![id, d.trim()],
+                )?;
             }
             if let Some(h) = hash {
-                tx.execute("UPDATE users SET password_hash = ?2 WHERE id = ?1", params![id, h])?;
+                tx.execute(
+                    "UPDATE users SET password_hash = ?2 WHERE id = ?1",
+                    params![id, h],
+                )?;
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
             }
             if let Some(a) = p.is_admin {
-                tx.execute("UPDATE users SET is_admin = ?2 WHERE id = ?1", params![id, a])?;
+                tx.execute(
+                    "UPDATE users SET is_admin = ?2 WHERE id = ?1",
+                    params![id, a],
+                )?;
             }
             if let Some(d) = p.disabled {
-                tx.execute("UPDATE users SET disabled = ?2 WHERE id = ?1", params![id, d])?;
+                tx.execute(
+                    "UPDATE users SET disabled = ?2 WHERE id = ?1",
+                    params![id, d],
+                )?;
                 if d {
                     tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
                 }
@@ -964,11 +1409,17 @@ async fn patch_user(State(app): S, Admin(caller): Admin, Path(id): Path<i64>, Js
             if let Some(libs) = p.library_ids {
                 tx.execute("DELETE FROM library_grants WHERE user_id = ?1", [id])?;
                 for l in libs {
-                    tx.execute("INSERT OR IGNORE INTO library_grants(user_id, library_id) VALUES (?1, ?2)", params![id, l])?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO library_grants(user_id, library_id) VALUES (?1, ?2)",
+                        params![id, l],
+                    )?;
                 }
             }
             if p.reset_mfa {
-                tx.execute("UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1",
+                    [id],
+                )?;
                 tx.execute("DELETE FROM passkeys WHERE user_id = ?1", [id])?;
                 tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", [id])?;
             }
@@ -977,22 +1428,41 @@ async fn patch_user(State(app): S, Admin(caller): Admin, Path(id): Path<i64>, Js
             admin_user(c, &u)
         })
         .await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "user_changed", au.user.username.clone()).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "user_changed",
+        au.user.username.clone(),
+    )
+    .await;
     Ok(Json(au))
 }
 
-async fn delete_user(State(app): S, Admin(caller): Admin, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn delete_user(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     if id == caller.user.id {
         return Err(AppError::bad("You can't delete your own account."));
     }
     app.state
         .write(move |c| {
-            c.execute("UPDATE devices SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL", params![id, now_ms()])?;
+            c.execute(
+                "UPDATE devices SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
+                params![id, now_ms()],
+            )?;
             c.execute("DELETE FROM users WHERE id = ?1", [id])?;
             Ok(())
         })
         .await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "user_removed", id.to_string()).await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "user_removed",
+        id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1000,10 +1470,16 @@ async fn get_settings(State(app): S, Admin(_c): Admin) -> Json<Settings> {
     Json(app.settings())
 }
 
-async fn put_settings(State(app): S, Admin(caller): Admin, Json(s): Json<Settings>) -> ApiResult<Json<Settings>> {
+async fn put_settings(
+    State(app): S,
+    Admin(caller): Admin,
+    Json(s): Json<Settings>,
+) -> ApiResult<Json<Settings>> {
     let t = &s.thumbs;
     if !(160..=720).contains(&t.grid_px) {
-        return Err(AppError::bad("Grid thumbnail size must be between 160 and 720 px."));
+        return Err(AppError::bad(
+            "Grid thumbnail size must be between 160 and 720 px.",
+        ));
     }
     if !(1..=100).contains(&t.quality) {
         return Err(AppError::bad("Quality must be between 1 and 100."));
@@ -1013,24 +1489,39 @@ async fn put_settings(State(app): S, Admin(caller): Admin, Json(s): Json<Setting
     }
     for n in s.home_networks.iter().chain(s.trusted_proxies.iter()) {
         if n.parse::<ipnet::IpNet>().is_err() && n.parse::<std::net::IpAddr>().is_err() {
-            return Err(AppError::bad(format!("\"{n}\" isn't an IP address or range like 192.168.1.0/24.")));
+            return Err(AppError::bad(format!(
+                "\"{n}\" isn't an IP address or range like 192.168.1.0/24."
+            )));
         }
     }
-    if let Some(u) = &s.public_url {
-        if !u.trim().is_empty() && url::Url::parse(u.trim()).map(|x| !matches!(x.scheme(), "http" | "https")).unwrap_or(true) {
-            return Err(AppError::bad("The public address must look like https://photos.example.com"));
-        }
+    if let Some(u) = &s.public_url
+        && !u.trim().is_empty()
+        && url::Url::parse(u.trim())
+            .map(|x| !matches!(x.scheme(), "http" | "https"))
+            .unwrap_or(true)
+    {
+        return Err(AppError::bad(
+            "The public address must look like https://photos.example.com",
+        ));
     }
     if s.server_name.trim().is_empty() {
         return Err(AppError::bad("Give the server a name."));
     }
     let old = app.settings();
-    let thumbs_changed = old.thumbs.grid_px != s.thumbs.grid_px || old.thumbs.format != s.thumbs.format || old.thumbs.quality != s.thumbs.quality;
+    let thumbs_changed = old.thumbs.grid_px != s.thumbs.grid_px
+        || old.thumbs.format != s.thumbs.format
+        || old.thumbs.quality != s.thumbs.quality;
     app.save_settings(s.clone()).await?;
     if thumbs_changed {
         scanner::bump_thumb_gen(&app).await?;
     }
-    app.audit(Some(caller.user.id), caller.client.ip, "settings_changed", "").await;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "settings_changed",
+        "",
+    )
+    .await;
     Ok(Json(s))
 }
 
@@ -1043,7 +1534,11 @@ struct Limit {
     limit: Option<u32>,
 }
 
-async fn audit(State(app): S, Admin(_c): Admin, Query(q): Query<Limit>) -> ApiResult<Json<Vec<AuditEntry>>> {
+async fn audit(
+    State(app): S,
+    Admin(_c): Admin,
+    Query(q): Query<Limit>,
+) -> ApiResult<Json<Vec<AuditEntry>>> {
     let limit = q.limit.unwrap_or(200).min(2000);
     Ok(Json(
         app.state
@@ -1068,11 +1563,17 @@ async fn audit(State(app): S, Admin(_c): Admin, Query(q): Query<Limit>) -> ApiRe
 fn pair_code_text() -> String {
     const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = rand::thread_rng();
-    let s: String = (0..8).map(|_| A[rand::Rng::gen_range(&mut rng, 0..A.len())] as char).collect();
+    let s: String = (0..8)
+        .map(|_| A[rand::Rng::gen_range(&mut rng, 0..A.len())] as char)
+        .collect();
     format!("{}-{}", &s[..4], &s[4..])
 }
 
-async fn pair_code(State(app): S, Web(caller): Web, headers: HeaderMap) -> ApiResult<Json<PairCode>> {
+async fn pair_code(
+    State(app): S,
+    Web(caller): Web,
+    headers: HeaderMap,
+) -> ApiResult<Json<PairCode>> {
     let code = pair_code_text();
     let expires_at = now_ms() + 5 * 60_000;
     let (h, uid) = (hash_token(&code.replace('-', "")), caller.user.id);
@@ -1088,17 +1589,43 @@ async fn pair_code(State(app): S, Web(caller): Web, headers: HeaderMap) -> ApiRe
         .await?;
     let server_url = net::base_url(&app, &headers, &caller.client);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    let pair_url = format!("cloudform://pair?server={}&code={}", enc(&server_url), enc(&code));
-    Ok(Json(PairCode { qr_svg: mfa::qr_svg(&pair_url), app_url: format!("{server_url}/app"), code, expires_at, pair_url, server_url }))
+    let pair_url = format!(
+        "cloudform://pair?server={}&code={}",
+        enc(&server_url),
+        enc(&code)
+    );
+    Ok(Json(PairCode {
+        qr_svg: mfa::qr_svg(&pair_url),
+        app_url: format!("{server_url}/app"),
+        code,
+        expires_at,
+        pair_url,
+        server_url,
+    }))
 }
 
-async fn create_device(app: &Arc<App>, user_id: i64, d: DeviceHello, ip: std::net::IpAddr) -> ApiResult<PairResponse> {
+async fn create_device(
+    app: &Arc<App>,
+    user_id: i64,
+    d: DeviceHello,
+    ip: std::net::IpAddr,
+) -> ApiResult<PairResponse> {
     let token = random_token(32);
     let th = hash_token(&token);
     let s = app.settings();
-    let (template, lib) = (s.backup.default_template.clone(), s.backup.default_library_id);
-    let name: String = if d.name.trim().is_empty() { "Phone".into() } else { d.name.trim().chars().take(60).collect() };
-    let (n2, platform) = (name.clone(), d.platform.chars().take(20).collect::<String>());
+    let (template, lib) = (
+        s.backup.default_template.clone(),
+        s.backup.default_library_id,
+    );
+    let name: String = if d.name.trim().is_empty() {
+        "Phone".into()
+    } else {
+        d.name.trim().chars().take(60).collect()
+    };
+    let (n2, platform) = (
+        name.clone(),
+        d.platform.chars().take(20).collect::<String>(),
+    );
     let (device_id, user) = app
         .state
         .write(move |c| {
@@ -1113,25 +1640,45 @@ async fn create_device(app: &Arc<App>, user_id: i64, d: DeviceHello, ip: std::ne
         })
         .await?;
     app.audit(Some(user_id), ip, "device_paired", name).await;
-    Ok(PairResponse { device_id, token, server_id: app.server_id.clone(), server_name: app.settings().server_name, user })
+    Ok(PairResponse {
+        device_id,
+        token,
+        server_id: app.server_id.clone(),
+        server_name: app.settings().server_name,
+        user,
+    })
 }
 
-async fn pair(State(app): S, ClientInfo(client): ClientInfo, Json(req): Json<PairRequest>) -> ApiResult<Json<PairResponse>> {
+async fn pair(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    Json(req): Json<PairRequest>,
+) -> ApiResult<Json<PairResponse>> {
     let key = format!("pair:{}", client.ip);
     app.limiter.check(&key)?;
-    let normalized: String = req.code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    let normalized: String = req
+        .code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
     let h = hash_token(&normalized);
     let user_id = app
         .state
         .write(move |c| {
             let row: Option<(i64, i64, Option<i64>)> = c
-                .query_row("SELECT user_id, expires_at, used_at FROM pairing_codes WHERE code_hash = ?1", [&h], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
+                .query_row(
+                    "SELECT user_id, expires_at, used_at FROM pairing_codes WHERE code_hash = ?1",
+                    [&h],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .optional()?;
             match row {
                 Some((uid, exp, None)) if exp > now_ms() => {
-                    c.execute("UPDATE pairing_codes SET used_at = ?2 WHERE code_hash = ?1", params![h, now_ms()])?;
+                    c.execute(
+                        "UPDATE pairing_codes SET used_at = ?2 WHERE code_hash = ?1",
+                        params![h, now_ms()],
+                    )?;
                     Ok(Some(uid))
                 }
                 _ => Ok(None),
@@ -1147,7 +1694,9 @@ async fn pair(State(app): S, ClientInfo(client): ClientInfo, Json(req): Json<Pai
         ));
     };
     app.limiter.ok(&key);
-    Ok(Json(create_device(&app, user_id, req.device, client.ip).await?))
+    Ok(Json(
+        create_device(&app, user_id, req.device, client.ip).await?,
+    ))
 }
 
 fn device_info(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceInfo> {
@@ -1201,13 +1750,22 @@ async fn load_device(app: &Arc<App>, id: i64) -> ApiResult<(DeviceInfo, i64)> {
         .ok_or_else(|| AppError::not_found("No such device."))
 }
 
-async fn patch_device(State(app): S, Web(caller): Web, Path(id): Path<i64>, Json(p): Json<DevicePatch>) -> ApiResult<Json<DeviceInfo>> {
+async fn patch_device(
+    State(app): S,
+    Web(caller): Web,
+    Path(id): Path<i64>,
+    Json(p): Json<DevicePatch>,
+) -> ApiResult<Json<DeviceInfo>> {
     let (_, owner) = load_device(&app, id).await?;
     if owner != caller.user.id && !caller.user.is_admin {
         return Err(AppError::not_found("No such device."));
     }
     if let Some(l) = p.dest_library_id {
-        let lib = app.state.read(move |c| library::load(c, l)).await?.ok_or_else(|| AppError::bad("No such library."))?;
+        let lib = app
+            .state
+            .read(move |c| library::load(c, l))
+            .await?
+            .ok_or_else(|| AppError::bad("No such library."))?;
         if !lib.writable {
             return Err(AppError::bad("Backups need a writable library."));
         }
@@ -1215,13 +1773,22 @@ async fn patch_device(State(app): S, Web(caller): Web, Path(id): Path<i64>, Json
     app.state
         .write(move |c| {
             if let Some(n) = p.name.filter(|n| !n.trim().is_empty()) {
-                c.execute("UPDATE devices SET name = ?2 WHERE id = ?1", params![id, n.trim()])?;
+                c.execute(
+                    "UPDATE devices SET name = ?2 WHERE id = ?1",
+                    params![id, n.trim()],
+                )?;
             }
             if let Some(l) = p.dest_library_id {
-                c.execute("UPDATE devices SET dest_library_id = ?2 WHERE id = ?1", params![id, l])?;
+                c.execute(
+                    "UPDATE devices SET dest_library_id = ?2 WHERE id = ?1",
+                    params![id, l],
+                )?;
             }
             if let Some(t) = p.dest_template.filter(|t| !t.trim().is_empty()) {
-                c.execute("UPDATE devices SET dest_template = ?2 WHERE id = ?1", params![id, t.trim()])?;
+                c.execute(
+                    "UPDATE devices SET dest_template = ?2 WHERE id = ?1",
+                    params![id, t.trim()],
+                )?;
             }
             Ok(())
         })
@@ -1229,30 +1796,64 @@ async fn patch_device(State(app): S, Web(caller): Web, Path(id): Path<i64>, Json
     Ok(Json(load_device(&app, id).await?.0))
 }
 
-async fn revoke_device(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn revoke_device(
+    State(app): S,
+    Web(caller): Web,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     let (d, owner) = load_device(&app, id).await?;
     if owner != caller.user.id && !caller.user.is_admin {
         return Err(AppError::not_found("No such device."));
     }
-    app.state.write(move |c| Ok(c.execute("UPDATE devices SET revoked_at = ?2 WHERE id = ?1", params![id, now_ms()])?)).await?;
-    app.audit(Some(caller.user.id), caller.client.ip, "device_revoked", d.name).await;
+    app.state
+        .write(move |c| {
+            Ok(c.execute(
+                "UPDATE devices SET revoked_at = ?2 WHERE id = ?1",
+                params![id, now_ms()],
+            )?)
+        })
+        .await?;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "device_revoked",
+        d.name,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn device_me(State(app): S, Device(caller): Device, headers: HeaderMap) -> ApiResult<Json<DeviceStatus>> {
+async fn device_me(
+    State(app): S,
+    Device(caller): Device,
+    headers: HeaderMap,
+) -> ApiResult<Json<DeviceStatus>> {
     let id = caller.device_id.unwrap_or_default();
     // The app reports its version on every heartbeat.
     if let (Some(v), Some(code)) = (
-        headers.get("x-cloudform-app-version").and_then(|v| v.to_str().ok()).map(str::to_string),
-        headers.get("x-cloudform-app-code").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()),
+        headers
+            .get("x-cloudform-app-version")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        headers
+            .get("x-cloudform-app-code")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok()),
     ) {
         app.state
-            .write(move |c| Ok(c.execute("UPDATE devices SET app_version = ?2, app_version_code = ?3 WHERE id = ?1", params![id, v, code])?))
+            .write(move |c| {
+                Ok(c.execute(
+                    "UPDATE devices SET app_version = ?2, app_version_code = ?3 WHERE id = ?1",
+                    params![id, v, code],
+                )?)
+            })
             .await?;
     }
     let (device, _) = load_device(&app, id).await?;
     let alerts = user_alerts(&app, caller.user.id, caller.user.is_admin).await?;
-    let app_update = crate::updates::app_release(&app).map(|(_, r)| r).filter(|r| r.version_code > device.app_version_code);
+    let app_update = crate::updates::app_release(&app)
+        .map(|(_, r)| r)
+        .filter(|r| r.version_code > device.app_version_code);
     let floor = app.settings().backup.free_space_floor_gb;
     let default_lib = app.settings().backup.default_library_id;
     let dest_id = device.dest_library_id.or(default_lib);
@@ -1260,17 +1861,29 @@ async fn device_me(State(app): S, Device(caller): Device, headers: HeaderMap) ->
         .state
         .read(move |c| {
             let libs = library::all(c)?;
-            Ok(dest_id.and_then(|i| libs.iter().find(|l| l.id == i).cloned()).or_else(|| libs.into_iter().find(|l| l.writable)))
+            Ok(dest_id
+                .and_then(|i| libs.iter().find(|l| l.id == i).cloned())
+                .or_else(|| libs.into_iter().find(|l| l.writable)))
         })
         .await?;
     let (backup_ready, backup_blocked_reason) = match lib {
-        None => (false, Some("No writable library is set up on the PC yet.".to_string())),
+        None => (
+            false,
+            Some("No writable library is set up on the PC yet.".to_string()),
+        ),
         Some(l) => match l.check_writable(0, floor) {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e.message)),
         },
     };
-    Ok(Json(DeviceStatus { device, server_version: VERSION.into(), alerts, app_update, backup_ready, backup_blocked_reason }))
+    Ok(Json(DeviceStatus {
+        device,
+        server_version: VERSION.into(),
+        alerts,
+        app_update,
+        backup_ready,
+        backup_blocked_reason,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1278,21 +1891,38 @@ async fn device_me(State(app): S, Device(caller): Device, headers: HeaderMap) ->
 // ---------------------------------------------------------------------------
 
 async fn app_latest(State(app): S) -> ApiResult<Json<AppRelease>> {
-    crate::updates::app_release(&app).map(|(_, r)| Json(r)).ok_or_else(|| AppError::not_found("This server doesn't carry the phone app yet."))
+    crate::updates::app_release(&app)
+        .map(|(_, r)| Json(r))
+        .ok_or_else(|| AppError::not_found("This server doesn't carry the phone app yet."))
 }
 
 async fn app_page(State(app): S) -> Html<String> {
     let rel = crate::updates::app_release(&app).map(|(_, r)| r);
-    Html(crate::templates::app_page(&app.settings().server_name, rel.as_ref()))
+    Html(crate::templates::app_page(
+        &app.settings().server_name,
+        rel.as_ref(),
+    ))
 }
 
 async fn apk(State(app): S, Path(file): Path<String>, headers: HeaderMap) -> Response {
-    let Some((path, rel)) = crate::updates::app_release(&app) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some((path, rel)) = crate::updates::app_release(&app) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if !file.ends_with(".apk") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let mut r = crate::media::serve_original(&path, &headers, true, &format!("cloudform-{}.apk", rel.version_name)).await;
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.android.package-archive"));
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    let mut r = crate::media::serve_original(
+        &path,
+        &headers,
+        true,
+        &format!("cloudform-{}.apk", rel.version_name),
+    )
+    .await;
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.android.package-archive"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r
 }

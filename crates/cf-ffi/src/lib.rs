@@ -37,7 +37,10 @@ impl From<CoreError> for FfiError {
             return FfiError::Unauthorized { reason };
         }
         if e.pauses_backup() {
-            return FfiError::Paused { code: e.code().unwrap_or_default().to_string(), reason };
+            return FfiError::Paused {
+                code: e.code().unwrap_or_default().to_string(),
+                reason,
+            };
         }
         match e {
             CoreError::NotPaired => FfiError::NotPaired { reason },
@@ -64,7 +67,12 @@ pub struct DeviceHello {
 
 impl From<DeviceHello> for p::DeviceHello {
     fn from(d: DeviceHello) -> Self {
-        p::DeviceHello { name: d.name, platform: d.platform, app_version: d.app_version, app_version_code: d.app_version_code }
+        p::DeviceHello {
+            name: d.name,
+            platform: d.platform,
+            app_version: d.app_version,
+            app_version_code: d.app_version_code,
+        }
     }
 }
 
@@ -104,8 +112,13 @@ fn pairing(server_url: String, r: p::PairResponse) -> Pairing {
 
 #[derive(uniffi::Enum)]
 pub enum LoginResult {
-    Paired { pairing: Pairing },
-    MfaRequired { mfa_token: String, methods: Vec<String> },
+    Paired {
+        pairing: Pairing,
+    },
+    MfaRequired {
+        mfa_token: String,
+        methods: Vec<String>,
+    },
 }
 
 #[derive(uniffi::Record)]
@@ -128,7 +141,13 @@ fn level(l: p::Level) -> String {
 
 impl From<p::Alert> for ServerAlert {
     fn from(a: p::Alert) -> Self {
-        ServerAlert { id: a.id, level: level(a.level), title: a.title, detail: a.detail, created_at: a.created_at }
+        ServerAlert {
+            id: a.id,
+            level: level(a.level),
+            title: a.title,
+            detail: a.detail,
+            created_at: a.created_at,
+        }
     }
 }
 
@@ -432,7 +451,9 @@ fn fd_to_file(fd: i32) -> cf_core::Result<std::fs::File> {
 
 #[cfg(not(unix))]
 fn fd_to_file(_fd: i32) -> cf_core::Result<std::fs::File> {
-    Err(CoreError::Io("file descriptors are only supported on Android".into()))
+    Err(CoreError::Io(
+        "file descriptors are only supported on Android".into(),
+    ))
 }
 
 struct ListenerAdapter(Arc<dyn BackupListener>);
@@ -469,7 +490,9 @@ impl CloudformCore {
     /// Opens the core's database inside `data_dir` (use `context.filesDir`).
     #[uniffi::constructor]
     pub fn new(data_dir: String) -> R<Arc<Self>> {
-        Ok(Arc::new(Self { core: Core::open(std::path::Path::new(&data_dir))? }))
+        Ok(Arc::new(Self {
+            core: Core::open(std::path::Path::new(&data_dir))?,
+        }))
     }
 
     /// Call once at start with BuildConfig.VERSION_NAME / VERSION_CODE.
@@ -508,14 +531,32 @@ impl CloudformCore {
         Ok(pairing(server, r))
     }
 
-    pub async fn login(&self, server_url: String, username: String, password: String, device: DeviceHello) -> R<LoginResult> {
-        let r = self.core.login(&server_url, &username, &password, device.into()).await?;
+    pub async fn login(
+        &self,
+        server_url: String,
+        username: String,
+        password: String,
+        device: DeviceHello,
+    ) -> R<LoginResult> {
+        let r = self
+            .core
+            .login(&server_url, &username, &password, device.into())
+            .await?;
         Ok(login_result(&server_url, r))
     }
 
     /// Second step of a password sign-in. `method` is "totp" or "recovery".
-    pub async fn login_mfa(&self, server_url: String, mfa_token: String, method: String, code: String) -> R<LoginResult> {
-        let r = self.core.login_mfa(&server_url, &mfa_token, &method, &code).await?;
+    pub async fn login_mfa(
+        &self,
+        server_url: String,
+        mfa_token: String,
+        method: String,
+        code: String,
+    ) -> R<LoginResult> {
+        let r = self
+            .core
+            .login_mfa(&server_url, &mfa_token, &method, &code)
+            .await?;
         Ok(login_result(&server_url, r))
     }
 
@@ -571,8 +612,18 @@ impl CloudformCore {
     }
 
     /// Backs up everything queued. Cancelling the coroutine stops it; progress is kept.
-    pub async fn run_backup(&self, opener: Arc<dyn FileOpener>, listener: Arc<dyn BackupListener>) -> R<BackupResult> {
-        let s = self.core.run_backup(Arc::new(OpenerAdapter(opener)), Arc::new(ListenerAdapter(listener))).await?;
+    pub async fn run_backup(
+        &self,
+        opener: Arc<dyn FileOpener>,
+        listener: Arc<dyn BackupListener>,
+    ) -> R<BackupResult> {
+        let s = self
+            .core
+            .run_backup(
+                Arc::new(OpenerAdapter(opener)),
+                Arc::new(ListenerAdapter(listener)),
+            )
+            .await?;
         Ok(BackupResult {
             uploaded: s.uploaded,
             already_there: s.already_there,
@@ -618,13 +669,22 @@ impl CloudformCore {
             .store
             .month_counts(&filter.into())?
             .into_iter()
-            .map(|m| MonthCount { key: m.key, count: m.count })
+            .map(|m| MonthCount {
+                key: m.key,
+                count: m.count,
+            })
             .collect())
     }
 
     /// A page of the timeline, newest first.
     pub fn items(&self, filter: ListFilter, offset: u64, limit: u32) -> R<Vec<MediaItem>> {
-        Ok(self.core.store.items(&filter.into(), offset, limit)?.into_iter().map(Into::into).collect())
+        Ok(self
+            .core
+            .store
+            .items(&filter.into(), offset, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub fn item(&self, uid: String) -> R<Option<MediaItem>> {
@@ -637,7 +697,12 @@ impl CloudformCore {
             dirs: f
                 .dirs
                 .into_iter()
-                .map(|d| FolderEntry { name: d.name, dir: d.dir, count: d.count, cover: d.cover.map(Into::into) })
+                .map(|d| FolderEntry {
+                    name: d.name,
+                    dir: d.dir,
+                    count: d.count,
+                    cover: d.cover.map(Into::into),
+                })
                 .collect(),
             items: f.items.into_iter().map(Into::into).collect(),
         })
@@ -650,7 +715,13 @@ impl CloudformCore {
             .map(|m| {
                 m.libraries
                     .into_iter()
-                    .map(|l| Library { id: l.id, name: l.name, writable: l.writable, online: l.online, item_count: l.item_count })
+                    .map(|l| Library {
+                        id: l.id,
+                        name: l.name,
+                        writable: l.writable,
+                        online: l.online,
+                        item_count: l.item_count,
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -679,22 +750,54 @@ impl CloudformCore {
     }
 
     pub async fn search(&self, query: String) -> R<Vec<MediaItem>> {
-        Ok(self.core.client()?.search(&query).await?.items.into_iter().map(Into::into).collect())
+        Ok(self
+            .core
+            .client()?
+            .search(&query)
+            .await?
+            .items
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub async fn albums(&self) -> R<Vec<Album>> {
-        Ok(self.core.client()?.albums().await?.into_iter().map(Into::into).collect())
+        Ok(self
+            .core
+            .client()?
+            .albums()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub async fn album_items(&self, album_id: String) -> R<Vec<MediaItem>> {
-        Ok(self.core.client()?.album(&album_id).await?.items.into_iter().map(Into::into).collect())
+        Ok(self
+            .core
+            .client()?
+            .album(&album_id)
+            .await?
+            .items
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
-    pub async fn create_album(&self, name: String, uids: Vec<String>, move_into_folder: bool) -> R<Album> {
+    pub async fn create_album(
+        &self,
+        name: String,
+        uids: Vec<String>,
+        move_into_folder: bool,
+    ) -> R<Album> {
         let a = self
             .core
             .client()?
-            .create_album(&p::AlbumCreate { name, items: uids, move_into_folder })
+            .create_album(&p::AlbumCreate {
+                name,
+                items: uids,
+                move_into_folder,
+            })
             .await?;
         Ok(a.into())
     }
@@ -703,7 +806,13 @@ impl CloudformCore {
         let a = self
             .core
             .client()?
-            .change_album_items(&album_id, &p::AlbumItemsChange { add: uids, remove: vec![] })
+            .change_album_items(
+                &album_id,
+                &p::AlbumItemsChange {
+                    add: uids,
+                    remove: vec![],
+                },
+            )
             .await?;
         Ok(a.into())
     }
@@ -732,11 +841,24 @@ impl CloudformCore {
                 show_location: false,
             })
             .await?;
-        Ok(ShareLink { id: s.id, url: s.url, title: s.title, expires_at: s.expires_at, has_password: s.has_password })
+        Ok(ShareLink {
+            id: s.id,
+            url: s.url,
+            title: s.title,
+            expires_at: s.expires_at,
+            has_password: s.has_password,
+        })
     }
 
     pub async fn alerts(&self) -> R<Vec<ServerAlert>> {
-        Ok(self.core.client()?.alerts().await?.into_iter().map(Into::into).collect())
+        Ok(self
+            .core
+            .client()?
+            .alerts()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub async fn dismiss_alert(&self, id: i64) -> R<()> {
@@ -758,7 +880,12 @@ impl CloudformCore {
     ) -> R<()> {
         let client = self.core.client()?;
         client
-            .download_verified(&url_path, std::path::Path::new(&dest_path), &blake3, |d, t| listener.on_progress(d, t))
+            .download_verified(
+                &url_path,
+                std::path::Path::new(&dest_path),
+                &blake3,
+                |d, t| listener.on_progress(d, t),
+            )
             .await?;
         Ok(())
     }
@@ -766,8 +893,12 @@ impl CloudformCore {
 
 fn login_result(server_url: &str, r: DeviceLogin) -> LoginResult {
     match r {
-        DeviceLogin::Paired(p) => LoginResult::Paired { pairing: pairing(server_url.trim_end_matches('/').to_string(), p) },
-        DeviceLogin::MfaRequired { mfa_token, methods } => LoginResult::MfaRequired { mfa_token, methods },
+        DeviceLogin::Paired(p) => LoginResult::Paired {
+            pairing: pairing(server_url.trim_end_matches('/').to_string(), p),
+        },
+        DeviceLogin::MfaRequired { mfa_token, methods } => {
+            LoginResult::MfaRequired { mfa_token, methods }
+        }
     }
 }
 

@@ -1,0 +1,105 @@
+# Cloudform
+
+One self-hosted app for a family's photos: phones back up into ordinary folders on a Windows PC,
+everyone browses the whole library on the phone or the web, and friends open share links in any
+browser. It replaces a photo server, a sync tool and a file server with one service.
+
+- **Backup:** QR-code pairing, automatic background backup of chosen phone folders into year folders
+  (`2026\`, `2027\`, … created on their own), chunked resumable uploads, every file hash-verified,
+  nothing ever overwritten or deleted by a phone.
+- **Gallery:** your folders exactly as Explorer shows them, a date timeline across all of them,
+  curated albums and folder albums (real subfolders), favorites, search, full-quality video.
+- **Sharing:** links for photos, albums, folders and files with expiry, password and "Download all";
+  locations are stripped unless you allow them; chat apps show a preview.
+- **Low admin:** one Windows service with SQLite built in, a health page and phone alerts, nightly
+  state snapshots, and seamless signed updates for the server, web app and phone app with
+  automatic rollback.
+
+Status: early development (0.1). Expect rough edges; never point an early build at the only copy of anything.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `crates/cf-server` | `cloudform.exe`: HTTP API, backup ingest, folder scanner, auth/MFA/passkeys, sharing, updates, Windows service and supervisor |
+| `crates/cf-media` | Decoding, thumbnails, thumbhash, metadata and GPS stripping, run in isolated worker processes |
+| `crates/cf-core`, `crates/cf-ffi` | The phone's backup engine and listing cache in Rust, with UniFFI bindings for Kotlin |
+| `crates/cf-cli` | Test client (same engine as the phone) and release signing |
+| `crates/cf-proto` | API types; routes in [`docs/api.md`](docs/api.md) |
+| `web/` | SvelteKit web app, embedded into `cloudform.exe` |
+| `android/` | Kotlin + Jetpack Compose app |
+| `design/` | Design tokens shared by the web app and the Compose theme |
+
+See [`docs/architecture.md`](docs/architecture.md) for the data layout, backup rules and update design.
+
+## Build
+
+Requirements: Rust (stable), Node 24, JDK 17 and the Android SDK/NDK 29 for the phone app, and
+`ffmpeg`/`ffprobe` on PATH (video posters and HEIC).
+
+```powershell
+cd web; npm ci; npm run build; cd ..          # web app (embedded at compile time)
+cargo build --release -p cf-server -p cf-cli  # target\release\cloudform.exe and cf-cli.exe
+cd android; .\gradlew assembleDebug           # builds the Rust core with cargo-ndk, then the APK
+```
+
+Android also needs `rustup target add aarch64-linux-android x86_64-linux-android` and
+`cargo install cargo-ndk`. Add `-PskipRust` to reuse the last Rust build.
+
+## Run
+
+```powershell
+target\release\cloudform.exe serve --data-dir .\data --listen 0.0.0.0:8420
+```
+
+Open `http://localhost:8420` on the PC for the first-run wizard (library folders, account, two-step
+sign-in, phone pairing). To run it as a service that starts at boot, from an administrator terminal:
+
+```powershell
+target\release\cloudform.exe install
+```
+
+The service runs as the low-privilege `NT SERVICE\Cloudform` account. Give it access to each library
+folder with `cloudform grant "D:\Photos" --write` (or without `--write` for read-only folders).
+
+Behind a reverse proxy, add the proxy's address under Settings → Network → Trusted proxies, allow
+8 MB request bodies and long timeouts. Requests that carry forwarding headers from an untrusted peer
+are always treated as coming from outside your home (so they need two-step sign-in).
+
+## Releases and updates
+
+Releases are signed: `manifest.json` lists every asset with its BLAKE3 hash and is signed with an
+Ed25519 key whose public half is compiled into the server (`crates/cf-server/release-key.pub`).
+Servers check GitHub Releases daily, verify, install at a quiet hour under the supervisor, health-check
+the new version, and roll back (restoring a state snapshot) if it isn't healthy. Phones update from
+their own server after it updates.
+
+To publish: push a tag `vX.Y.Z`; `.github/workflows/release.yml` builds and signs everything. It needs
+these repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `CLOUDFORM_RELEASE_KEY` | Hex secret from `cf-cli keygen --out <file>` (keep a backup offline) |
+| `CLOUDFORM_KEYSTORE_BASE64` | `base64` of the Android release keystore |
+| `CLOUDFORM_KEYSTORE_PASSWORD`, `CLOUDFORM_KEY_ALIAS`, `CLOUDFORM_KEY_PASSWORD` | Keystore credentials |
+
+Losing the Android signing key means every phone must uninstall and reinstall; losing the release key
+means shipping a new public key by hand. Keys never go in the repository.
+
+## Tests
+
+```bash
+cargo test --workspace                 # unit tests
+bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, shares, trash, security,
+                                       # renames, and killing client/server mid-upload
+bash scripts/update-drill.sh           # supervisor: signed update, broken update rolls back
+```
+
+`scripts/make-test-media.py` builds a fake camera roll; `scripts/adb-ui.sh` has small helpers for
+driving the app on an emulator. The `android/benchmark` module holds the Baseline Profile generator
+and the 120 Hz scroll benchmark (`gradlew :benchmark:connectedBenchmarkReleaseAndroidTest
+:benchmark:verifyFrameGate`, on a paired physical device).
+
+## License
+
+All rights reserved. No license is granted to use, copy or distribute this code.

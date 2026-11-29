@@ -89,4 +89,63 @@ pass "delete to trash and restore"
 
 [[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$S/api/v1/files/delete" -H "content-type: application/json" -b "$WORK/cookies.txt" -d '{}') == 403 ]] || fail "CSRF guard"
 pass "CSRF header required"
+
+# A rename in Explorer (outside Cloudform) keeps the photo's albums and identity.
+OLD=IMG_20260824_211100.jpg   # one of the two photos in the curated album "Picks"
+UIDBEFORE=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$OLD')][0])")
+mv "$WORK/lib/Media/2026/$OLD" "$WORK/lib/Media/2026/renamed-$OLD"
+sleep 4
+UIDAFTER=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/renamed-$OLD')][0])")
+[[ "$UIDBEFORE" == "$UIDAFTER" ]] || fail "rename changed the item id ($UIDBEFORE -> $UIDAFTER)"
+CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Picks'][0])")
+[[ "$CNT" == "2" ]] || fail "album lost a renamed photo ($CNT)"
+pass "rename outside Cloudform keeps identity and albums"
+
+# Behind a trusted proxy, an internet client needs MFA and never reaches admin pages.
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['trusted_proxies']=['127.0.0.1']; print(json.dumps(d))" >"$WORK/settings.json"
+curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
+OUTSIDE=(-H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1")
+CODE=$(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" -H "content-type: application/json" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}')
+[[ "$CODE" == 403 ]] && grep -q mfa_setup_required "$WORK/out.json" || fail "outside login without MFA must be refused ($CODE)"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/cookies.txt" "${OUTSIDE[@]}" "$S/api/v1/admin/settings") == 403 ]] || fail "admin page reachable from outside"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 192.168.1.20" -b "$WORK/cookies.txt" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
+pass "outside: MFA required, admin pages home-only"
+
+# --- Fault injection: kill the phone side, then the server, in the middle of an upload. ---
+sha() { python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }
+mkdir -p "$WORK/big1/DCIM" "$WORK/big2/DCIM"
+python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(400*1024*1024))" "$WORK/big1/DCIM/VID_20261001_101010.mp4"
+# Waits until the server holds part of an upload, then echoes its size in MB.
+wait_partial() {
+  for _ in $(seq 1 600); do
+    local f; f=$(find "$WORK/lib/Media/.cloudform/tmp" -name "*.mp4" -size +16M 2>/dev/null | head -1)
+    if [[ -n "$f" ]]; then echo $(($(stat -c %s "$f") / 1048576)); return 0; fi
+    sleep 0.02
+  done
+  return 1
+}
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/big1" >/dev/null 2>&1 &
+CLI=$!
+MB=$(wait_partial) || fail "upload never started"
+kill $CLI 2>/dev/null || true; wait $CLI 2>/dev/null || true
+echo "      client killed with ${MB} MB of 400 on the server"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/big1" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 1," || fail "resume after client kill: $OUT"
+[[ $(sha "$WORK/big1/DCIM/VID_20261001_101010.mp4") == $(sha "$WORK/lib/Media/2026/VID_20261001_101010.mp4") ]] || fail "resumed file differs"
+pass "client killed mid-upload: resumed, file identical"
+
+python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(400*1024*1024))" "$WORK/big2/DCIM/VID_20261002_101010.mp4"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/big2" >"$WORK/cli-during-crash.log" 2>&1 &
+CLI=$!
+MB=$(wait_partial) || fail "upload never started"
+kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true; wait $CLI 2>/dev/null || true
+echo "      server killed with ${MB} MB of 400 received"
+"$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
+SERVER=$!
+for _ in $(seq 1 30); do curl -sf "$S/health" >/dev/null && break; sleep 0.5; done
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/big2" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 1," || fail "resume after server kill: $OUT"
+[[ $(sha "$WORK/big2/DCIM/VID_20261002_101010.mp4") == $(sha "$WORK/lib/Media/2026/VID_20261002_101010.mp4") ]] || fail "file differs after server crash"
+[[ -z $(find "$WORK/lib/Media/2026" -name "*.part" -o -name "*(2)*" | head -1) ]] || fail "stray partial or duplicate files"
+pass "server killed mid-upload: resumed after restart, file identical, no duplicates"
 echo "All e2e checks passed."

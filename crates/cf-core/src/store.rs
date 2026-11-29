@@ -108,7 +108,11 @@ fn kind_code(k: MediaKind) -> i64 {
 }
 
 fn kind_from(c: i64) -> MediaKind {
-    if c == 2 { MediaKind::Video } else { MediaKind::Image }
+    if c == 2 {
+        MediaKind::Video
+    } else {
+        MediaKind::Image
+    }
 }
 
 impl Store {
@@ -120,13 +124,17 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -136,7 +144,10 @@ impl Store {
     // --- key/value ----------------------------------------------------------
 
     pub fn get(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.c().query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+        Ok(self
+            .c()
+            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
@@ -154,7 +165,12 @@ impl Store {
 
     // --- hash cache ---------------------------------------------------------
 
-    pub fn cached_hash(&self, local_id: &str, size: u64, modified_at: i64) -> Result<Option<String>> {
+    pub fn cached_hash(
+        &self,
+        local_id: &str,
+        size: u64,
+        modified_at: i64,
+    ) -> Result<Option<String>> {
         Ok(self
             .c()
             .query_row(
@@ -175,7 +191,8 @@ impl Store {
     }
 
     pub fn forget_hash(&self, local_id: &str) -> Result<()> {
-        self.c().execute("DELETE FROM hash_cache WHERE local_id = ?1", [local_id])?;
+        self.c()
+            .execute("DELETE FROM hash_cache WHERE local_id = ?1", [local_id])?;
         Ok(())
     }
 
@@ -203,8 +220,11 @@ impl Store {
             )?;
             let now = now_ms();
             for it in items {
-                let done: Option<i64> =
-                    already.query_row(params![it.local_id, it.size as i64, it.modified_at], |r| r.get(0)).optional()?;
+                let done: Option<i64> = already
+                    .query_row(params![it.local_id, it.size as i64, it.modified_at], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
                 if done.is_some() {
                     continue;
                 }
@@ -273,13 +293,17 @@ impl Store {
 
     /// The file disappeared from the phone before it was backed up: nothing left to do.
     pub fn drop_queued(&self, local_id: &str) -> Result<()> {
-        self.c().execute("DELETE FROM queue WHERE local_id = ?1", [local_id])?;
+        self.c()
+            .execute("DELETE FROM queue WHERE local_id = ?1", [local_id])?;
         Ok(())
     }
 
     /// Gives parked items another chance (the "Retry" button).
     pub fn retry_failed(&self) -> Result<u64> {
-        Ok(self.c().execute("UPDATE queue SET attempts = 0, last_error = NULL WHERE attempts > 0", [])? as u64)
+        Ok(self.c().execute(
+            "UPDATE queue SET attempts = 0, last_error = NULL WHERE attempts > 0",
+            [],
+        )? as u64)
     }
 
     pub fn queue_stats(&self) -> Result<QueueStats> {
@@ -289,9 +313,14 @@ impl Store {
             [MAX_ATTEMPTS],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let failed: i64 =
-            conn.query_row("SELECT COUNT(*) FROM queue WHERE attempts >= ?1", [MAX_ATTEMPTS], |r| r.get(0))?;
-        let done: i64 = conn.query_row("SELECT COUNT(DISTINCT local_id) FROM done", [], |r| r.get(0))?;
+        let failed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM queue WHERE attempts >= ?1",
+            [MAX_ATTEMPTS],
+            |r| r.get(0),
+        )?;
+        let done: i64 = conn.query_row("SELECT COUNT(DISTINCT local_id) FROM done", [], |r| {
+            r.get(0)
+        })?;
         let last_error: Option<String> = conn
             .query_row(
                 "SELECT last_error FROM queue WHERE last_error IS NOT NULL ORDER BY attempts DESC LIMIT 1",
@@ -309,7 +338,14 @@ impl Store {
     }
 
     pub fn upload_id(&self, hash: &str) -> Result<Option<String>> {
-        Ok(self.c().query_row("SELECT upload_id FROM uploads WHERE hash = ?1", [hash], |r| r.get(0)).optional()?)
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT upload_id FROM uploads WHERE hash = ?1",
+                [hash],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn set_upload_id(&self, hash: &str, upload_id: &str) -> Result<()> {
@@ -327,7 +363,10 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM done d JOIN hash_cache h ON h.local_id = d.local_id AND h.hash = d.hash
                            WHERE d.local_id = ?1)",
         )?;
-        local_ids.iter().map(|id| Ok(st.query_row([id], |r| r.get::<_, bool>(0))?)).collect()
+        local_ids
+            .iter()
+            .map(|id| Ok(st.query_row([id], |r| r.get::<_, bool>(0))?))
+            .collect()
     }
 
     /// Hash of the backed-up version of an item, for "Free up space".
@@ -399,7 +438,10 @@ impl Store {
     }
 
     pub fn set_favorite_local(&self, uid: &str, on: bool) -> Result<()> {
-        self.c().execute("UPDATE items SET favorite = ?2 WHERE uid = ?1", params![uid, on])?;
+        self.c().execute(
+            "UPDATE items SET favorite = ?2 WHERE uid = ?1",
+            params![uid, on],
+        )?;
         Ok(())
     }
 
@@ -444,7 +486,10 @@ impl Store {
              FROM items WHERE {w} GROUP BY m ORDER BY m DESC"
         ))?;
         let rows = st.query_map(rusqlite::params_from_iter(p), |r| {
-            Ok(MonthCount { key: r.get::<_, Option<String>>(0)?.unwrap_or_default(), count: r.get::<_, i64>(1)? as u64 })
+            Ok(MonthCount {
+                key: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                count: r.get::<_, i64>(1)? as u64,
+            })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -465,18 +510,32 @@ impl Store {
     }
 
     pub fn item(&self, uid: &str) -> Result<Option<ItemSummary>> {
-        Ok(self.c().query_row(&format!("SELECT {COLS} FROM items WHERE uid = ?1"), [uid], row_to_item).optional()?)
+        Ok(self
+            .c()
+            .query_row(
+                &format!("SELECT {COLS} FROM items WHERE uid = ?1"),
+                [uid],
+                row_to_item,
+            )
+            .optional()?)
     }
 
     /// Folder view from the local copy: works offline.
     pub fn folder(&self, library_id: i64, dir: &str) -> Result<FolderView> {
         let dir = dir.trim_matches('/');
-        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
         let conn = self.c();
         let mut st = conn.prepare(&format!(
             "SELECT {COLS} FROM items WHERE library_id = ?1 AND substr(path, 1, ?2) = ?3 ORDER BY taken_at DESC, uid"
         ))?;
-        let rows = st.query_map(params![library_id, prefix.len() as i64, prefix], row_to_item)?;
+        let rows = st.query_map(
+            params![library_id, prefix.len() as i64, prefix],
+            row_to_item,
+        )?;
         let mut dirs: Vec<FolderDir> = vec![];
         let mut index = std::collections::HashMap::<String, usize>::new();
         let mut items = vec![];
@@ -517,7 +576,10 @@ impl Store {
     pub fn reset_listing(&self) -> Result<()> {
         let conn = self.c();
         conn.execute("DELETE FROM items", [])?;
-        conn.execute("DELETE FROM kv WHERE key IN ('listing_cache_id', 'listing_seq')", [])?;
+        conn.execute(
+            "DELETE FROM kv WHERE key IN ('listing_cache_id', 'listing_seq')",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -570,7 +632,10 @@ mod tests {
         assert_eq!(s.enqueue(&[item("a", 10)]).unwrap(), 0);
         // Edited (new size): queued again.
         assert_eq!(s.enqueue(&[item("a", 11)]).unwrap(), 1);
-        assert_eq!(s.backed_up(&["a".into(), "b".into()]).unwrap(), vec![true, false]);
+        assert_eq!(
+            s.backed_up(&["a".into(), "b".into()]).unwrap(),
+            vec![true, false]
+        );
         let st = s.queue_stats().unwrap();
         assert_eq!((st.pending, st.done), (2, 1));
     }
@@ -623,10 +688,19 @@ mod tests {
         })
         .unwrap();
         let root = s.folder(1, "").unwrap();
-        assert_eq!(root.dirs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["2025", "2026"]);
+        assert_eq!(
+            root.dirs
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2025", "2026"]
+        );
         let y = s.folder(1, "2026").unwrap();
         assert_eq!(y.items.len(), 1);
         assert_eq!(y.dirs[0].count, 2);
-        assert_eq!(s.month_counts(&ListFilter::default()).unwrap()[0].key, "1970-01");
+        assert_eq!(
+            s.month_counts(&ListFilter::default()).unwrap()[0].key,
+            "1970-01"
+        );
     }
 }

@@ -87,7 +87,9 @@ impl Engine<'_> {
         run.summary.remaining = self.store.queue_stats().map(|s| s.pending).unwrap_or(0);
         match result {
             Ok(()) => {}
-            Err(CoreError::Cancelled) => run.summary.stopped_reason = Some("Stopped before finishing.".into()),
+            Err(CoreError::Cancelled) => {
+                run.summary.stopped_reason = Some("Stopped before finishing.".into())
+            }
             Err(e) if e.pauses_backup() => run.summary.stopped_reason = Some(e.to_string()),
             Err(e) => return Err(e),
         }
@@ -102,7 +104,11 @@ impl Engine<'_> {
     }
 
     fn check_cancel(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Relaxed) { Err(CoreError::Cancelled) } else { Ok(()) }
+        if self.cancel.load(Ordering::Relaxed) {
+            Err(CoreError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     async fn run_inner(&self, run: &mut Run) -> Result<()> {
@@ -127,7 +133,10 @@ impl Engine<'_> {
             for q in batch {
                 self.check_cancel()?;
                 let it = &q.item;
-                if let Some(h) = self.store.cached_hash(&it.local_id, it.size, it.modified_at)? {
+                if let Some(h) = self
+                    .store
+                    .cached_hash(&it.local_id, it.size, it.modified_at)?
+                {
                     hashed.push((q, h));
                     continue;
                 }
@@ -135,7 +144,8 @@ impl Engine<'_> {
                 self.emit(run);
                 match self.hash_item(&it.local_id).await {
                     Ok((h, size)) => {
-                        self.store.put_hash(&it.local_id, it.size, it.modified_at, &h)?;
+                        self.store
+                            .put_hash(&it.local_id, it.size, it.modified_at, &h)?;
                         let mut q = q;
                         q.item.size = size;
                         hashed.push((q, h));
@@ -169,7 +179,10 @@ impl Engine<'_> {
             let resp = self.retrying(|| self.client.check(items.clone())).await?;
             let mut need = vec![];
             for (q, h) in hashed {
-                let r = resp.results.iter().find(|r| r.local_id == q.item.local_id && r.hash == h);
+                let r = resp
+                    .results
+                    .iter()
+                    .find(|r| r.local_id == q.item.local_id && r.hash == h);
                 match r.map(|r| (r.status, r.rel_path.clone())) {
                     Some((CheckStatus::Have, rel)) => {
                         self.store.mark_done(&q.item.local_id, &h, rel.as_deref())?;
@@ -193,7 +206,11 @@ impl Engine<'_> {
                         self.store.mark_done(&q.item.local_id, &h, Some(&rel))?;
                         run.summary.uploaded += 1;
                     }
-                    Err(e) if e.pauses_backup() || matches!(e, CoreError::Cancelled) || e.is_unauthorized() => {
+                    Err(e)
+                        if e.pauses_backup()
+                            || matches!(e, CoreError::Cancelled)
+                            || e.is_unauthorized() =>
+                    {
                         return Err(e);
                     }
                     Err(CoreError::Network(m)) => return Err(CoreError::Network(m)),
@@ -246,7 +263,11 @@ impl Engine<'_> {
             file = f;
             let mut attempt = 0;
             let next = loop {
-                match self.client.upload_chunk(&state.upload_id, offset, buf.clone()).await {
+                match self
+                    .client
+                    .upload_chunk(&state.upload_id, offset, buf.clone())
+                    .await
+                {
                     Ok(s) => break s.offset,
                     Err(e) if e.is(codes::OFFSET_MISMATCH) => {
                         let server = e_offset(&e).ok_or(e)?;
@@ -264,7 +285,9 @@ impl Engine<'_> {
             run.progress.bytes_done = base_bytes + offset;
             self.emit(run);
         }
-        let commit = self.retrying(|| self.client.upload_commit(&state.upload_id)).await?;
+        let commit = self
+            .retrying(|| self.client.upload_commit(&state.upload_id))
+            .await?;
         run.progress.bytes_done = base_bytes + it.size;
         run.summary.bytes_uploaded += it.size - state.offset.min(it.size);
         Ok(commit.rel_path)
@@ -297,12 +320,18 @@ fn backoff(attempt: u32) -> Duration {
 
 fn e_offset(e: &CoreError) -> Option<u64> {
     match e {
-        CoreError::Api { detail: Some(d), .. } => d.get("offset").and_then(|v| v.as_u64()),
+        CoreError::Api {
+            detail: Some(d), ..
+        } => d.get("offset").and_then(|v| v.as_u64()),
         _ => None,
     }
 }
 
-async fn read_at(mut file: std::fs::File, offset: u64, len: usize) -> Result<(std::fs::File, Vec<u8>)> {
+async fn read_at(
+    mut file: std::fs::File,
+    offset: u64,
+    len: usize,
+) -> Result<(std::fs::File, Vec<u8>)> {
     tokio::task::spawn_blocking(move || -> Result<(std::fs::File, Vec<u8>)> {
         file.seek(SeekFrom::Start(offset))?;
         let mut buf = vec![0u8; len];

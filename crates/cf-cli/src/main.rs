@@ -13,7 +13,11 @@ use clap::{Parser, Subcommand};
 use ed25519_dalek::Signer;
 
 #[derive(Parser)]
-#[command(name = "cf-cli", version, about = "Cloudform test client and release tool")]
+#[command(
+    name = "cf-cli",
+    version,
+    about = "Cloudform test client and release tool"
+)]
 struct Cli {
     /// Folder holding this client's pairing and local database.
     #[arg(long, global = true)]
@@ -83,23 +87,40 @@ struct Profile {
 
 fn profile_dir(p: &Option<PathBuf>) -> PathBuf {
     p.clone().unwrap_or_else(|| {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("cloudform-cli")
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cloudform-cli")
     })
 }
 
 fn hello(name: &str) -> DeviceHello {
-    DeviceHello { name: name.into(), platform: "cli".into(), app_version: env!("CARGO_PKG_VERSION").into(), app_version_code: 0 }
+    DeviceHello {
+        name: name.into(),
+        platform: "cli".into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        app_version_code: 0,
+    }
 }
 
 fn save(dir: &Path, server_url: &str, token: &str) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("profile.json"), serde_json::to_vec_pretty(&Profile { server_url: server_url.into(), token: token.into() })?)?;
+    std::fs::write(
+        dir.join("profile.json"),
+        serde_json::to_vec_pretty(&Profile {
+            server_url: server_url.into(),
+            token: token.into(),
+        })?,
+    )?;
     Ok(())
 }
 
 fn open(dir: &Path) -> Result<Core> {
     let core = Core::open(dir)?;
-    let p: Profile = serde_json::from_slice(&std::fs::read(dir.join("profile.json")).context("not paired yet: run `cf-cli pair <link>`")?)?;
+    let p: Profile = serde_json::from_slice(
+        &std::fs::read(dir.join("profile.json"))
+            .context("not paired yet: run `cf-cli pair <link>`")?,
+    )?;
     core.set_session(&p.server_url, &p.token)?;
     Ok(core)
 }
@@ -126,27 +147,52 @@ impl BackupListener for Printer {
     }
 }
 
-const MEDIA: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "mp4", "mov", "m4v", "3gp", "mkv", "webm"];
+const MEDIA: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "mp4", "mov", "m4v", "3gp", "mkv",
+    "webm",
+];
 
 fn scan(dirs: &[PathBuf]) -> Vec<LocalItem> {
     let mut out = vec![];
     for d in dirs {
-        for e in walkdir::WalkDir::new(d).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+        for e in walkdir::WalkDir::new(d)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+        {
             let p = e.path();
-            let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
             if !MEDIA.contains(&ext.as_str()) {
                 continue;
             }
             let Ok(md) = e.metadata() else { continue };
-            let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
+            let modified = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
             out.push(LocalItem {
-                local_id: std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string(),
-                name: p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                local_id: std::fs::canonicalize(p)
+                    .unwrap_or_else(|_| p.to_path_buf())
+                    .display()
+                    .to_string(),
+                name: p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
                 size: md.len(),
                 modified_at: modified,
                 taken_at: None,
                 mime: None,
-                source_dir: p.parent().and_then(|x| x.file_name()).map(|x| x.to_string_lossy().into_owned()),
+                source_dir: p
+                    .parent()
+                    .and_then(|x| x.file_name())
+                    .map(|x| x.to_string_lossy().into_owned()),
             });
         }
     }
@@ -163,25 +209,43 @@ async fn main() -> Result<()> {
             let core = Core::open(&dir)?;
             let (server, r) = core.pair(&link, hello(&name)).await?;
             save(&dir, &server, &r.token)?;
-            println!("Paired with {} as device {} ({}).", r.server_name, r.device_id, r.user.display_name);
+            println!(
+                "Paired with {} as device {} ({}).",
+                r.server_name, r.device_id, r.user.display_name
+            );
         }
-        Cmd::Login { server, username, password, name } => {
+        Cmd::Login {
+            server,
+            username,
+            password,
+            name,
+        } => {
             std::fs::create_dir_all(&dir)?;
             let core = Core::open(&dir)?;
-            match core.login(&server, &username, &password, hello(&name)).await? {
+            match core
+                .login(&server, &username, &password, hello(&name))
+                .await?
+            {
                 cf_core::DeviceLogin::Paired(r) => {
                     save(&dir, server.trim_end_matches('/'), &r.token)?;
                     println!("Signed in to {} as device {}.", r.server_name, r.device_id);
                 }
-                cf_core::DeviceLogin::MfaRequired { .. } => bail!("this server wants a second factor; pair with a QR link instead"),
+                cf_core::DeviceLogin::MfaRequired { .. } => {
+                    bail!("this server wants a second factor; pair with a QR link instead")
+                }
             }
         }
         Cmd::Backup { dirs } => {
             let core = open(&dir)?;
             let items = scan(&dirs);
             let queued = core.enqueue(&items)?;
-            println!("Found {} media files, {queued} new or changed.", items.len());
-            let s = core.run_backup(Arc::new(PathOpener), Arc::new(Printer)).await?;
+            println!(
+                "Found {} media files, {queued} new or changed.",
+                items.len()
+            );
+            let s = core
+                .run_backup(Arc::new(PathOpener), Arc::new(Printer))
+                .await?;
             eprintln!();
             println!(
                 "Uploaded {}, already there {}, failed {}, {:.1} MB sent, {} left{}",
@@ -190,7 +254,9 @@ async fn main() -> Result<()> {
                 s.failed,
                 s.bytes_uploaded as f64 / 1e6,
                 s.remaining,
-                s.stopped_reason.map(|r| format!(" — stopped: {r}")).unwrap_or_default()
+                s.stopped_reason
+                    .map(|r| format!(" — stopped: {r}"))
+                    .unwrap_or_default()
             );
             if s.failed > 0 {
                 if let Some(e) = core.store.queue_stats()?.last_error {
@@ -202,7 +268,13 @@ async fn main() -> Result<()> {
         Cmd::Status => {
             let core = open(&dir)?;
             let q = core.store.queue_stats()?;
-            println!("Local queue: {} pending ({:.1} MB), {} failed, {} backed up", q.pending, q.pending_bytes as f64 / 1e6, q.failed, q.done);
+            println!(
+                "Local queue: {} pending ({:.1} MB), {} failed, {} backed up",
+                q.pending,
+                q.pending_bytes as f64 / 1e6,
+                q.failed,
+                q.done
+            );
             let st = core.client()?.device_status().await?;
             println!("{}", serde_json::to_string_pretty(&st)?);
         }
@@ -210,15 +282,25 @@ async fn main() -> Result<()> {
             let core = open(&dir)?;
             let n = core.sync_listing().await?;
             let f = cf_core::ListFilter::default();
-            println!("{n} changes; listing has {} items", core.store.item_count(&f)?);
+            println!(
+                "{n} changes; listing has {} items",
+                core.store.item_count(&f)?
+            );
             for m in core.store.month_counts(&f)?.iter().take(12) {
                 println!("  {}  {}", m.key, m.count);
             }
         }
         Cmd::Verify { files } => {
             let core = open(&dir)?;
-            let ids: Vec<String> =
-                files.iter().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()).display().to_string()).collect();
+            let ids: Vec<String> = files
+                .iter()
+                .map(|p| {
+                    std::fs::canonicalize(p)
+                        .unwrap_or_else(|_| p.clone())
+                        .display()
+                        .to_string()
+                })
+                .collect();
             for v in core.verify_for_free_up(&ids).await? {
                 println!("safe to delete: {v}");
             }
@@ -227,13 +309,41 @@ async fn main() -> Result<()> {
             let mut seed = [0u8; 32];
             rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
             let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).context("key file exists; refusing to overwrite it")?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&out)
+                .context("key file exists; refusing to overwrite it")?;
             f.write_all(hex::encode(seed).as_bytes())?;
-            println!("Secret key written to {} — back it up and keep it out of the repo.", out.display());
-            println!("Public key (put in crates/cf-server/release-key.pub):\n{}", hex::encode(sk.verifying_key().as_bytes()));
+            println!(
+                "Secret key written to {} — back it up and keep it out of the repo.",
+                out.display()
+            );
+            println!(
+                "Public key (put in crates/cf-server/release-key.pub):\n{}",
+                hex::encode(sk.verifying_key().as_bytes())
+            );
         }
-        Cmd::Release { version, exe, apk, apk_code, key, out, notes, feed_base } => {
-            release(&version, &exe, apk.as_deref(), apk_code, key.as_deref(), &out, &notes, feed_base.as_deref())?;
+        Cmd::Release {
+            version,
+            exe,
+            apk,
+            apk_code,
+            key,
+            out,
+            notes,
+            feed_base,
+        } => {
+            release(
+                &version,
+                &exe,
+                apk.as_deref(),
+                apk_code,
+                key.as_deref(),
+                &out,
+                &notes,
+                feed_base.as_deref(),
+            )?;
         }
     }
     Ok(())
@@ -242,16 +352,23 @@ async fn main() -> Result<()> {
 fn signing_key(key: Option<&Path>) -> Result<ed25519_dalek::SigningKey> {
     let hexs = match key {
         Some(p) => std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
-        None => std::env::var("CLOUDFORM_RELEASE_KEY").context("pass --key or set CLOUDFORM_RELEASE_KEY")?,
+        None => std::env::var("CLOUDFORM_RELEASE_KEY")
+            .context("pass --key or set CLOUDFORM_RELEASE_KEY")?,
     };
-    let seed: [u8; 32] = hex::decode(hexs.trim())?.try_into().map_err(|_| anyhow::anyhow!("key must be 32 bytes of hex"))?;
+    let seed: [u8; 32] = hex::decode(hexs.trim())?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("key must be 32 bytes of hex"))?;
     Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
 fn asset(path: &Path, kind: &str) -> Result<ReleaseAsset> {
     let bytes = std::fs::read(path)?;
     Ok(ReleaseAsset {
-        name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         kind: kind.into(),
         size: bytes.len() as u64,
         blake3: blake3::hash(&bytes).to_hex().to_string(),
@@ -259,26 +376,45 @@ fn asset(path: &Path, kind: &str) -> Result<ReleaseAsset> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn release(version: &str, exe: &Path, apk: Option<&Path>, apk_code: Option<i64>, key: Option<&Path>, out: &Path, notes: &str, feed_base: Option<&str>) -> Result<()> {
+fn release(
+    version: &str,
+    exe: &Path,
+    apk: Option<&Path>,
+    apk_code: Option<i64>,
+    key: Option<&Path>,
+    out: &Path,
+    notes: &str,
+    feed_base: Option<&str>,
+) -> Result<()> {
     let v = version.trim_start_matches('v');
     let sk = signing_key(key)?;
     std::fs::create_dir_all(out)?;
     let code = apk_code.unwrap_or_else(|| {
-        let p: Vec<i64> = v.split('.').map(|x| x.split('-').next().unwrap_or("0").parse().unwrap_or(0)).collect();
-        p.first().copied().unwrap_or(0) * 10000 + p.get(1).copied().unwrap_or(0) * 100 + p.get(2).copied().unwrap_or(0)
+        let p: Vec<i64> = v
+            .split('.')
+            .map(|x| x.split('-').next().unwrap_or("0").parse().unwrap_or(0))
+            .collect();
+        p.first().copied().unwrap_or(0) * 10000
+            + p.get(1).copied().unwrap_or(0) * 100
+            + p.get(2).copied().unwrap_or(0)
     });
     // Server bundle: the exe plus the matching APK, so phones update after the server does.
     let zip_path = out.join(format!("cloudform-{v}-windows-x64.zip"));
     {
         let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path)?);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         z.start_file("cloudform.exe", opts)?;
         z.write_all(&std::fs::read(exe)?)?;
         if let Some(a) = apk {
             z.start_file("cloudform.apk", zip::write::SimpleFileOptions::default())?;
             z.write_all(&std::fs::read(a)?)?;
             z.start_file("cloudform.apk.json", opts)?;
-            z.write_all(serde_json::json!({ "version_code": code, "version_name": v, "notes": notes }).to_string().as_bytes())?;
+            z.write_all(
+                serde_json::json!({ "version_code": code, "version_name": v, "notes": notes })
+                    .to_string()
+                    .as_bytes(),
+            )?;
         }
         z.finish()?;
     }
@@ -290,23 +426,39 @@ fn release(version: &str, exe: &Path, apk: Option<&Path>, apk_code: Option<i64>,
     }
     let manifest = ReleaseManifest {
         version: v.into(),
-        released_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64,
+        released_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as i64,
         notes: notes.into(),
         assets,
-        android: apk.map(|_| AndroidBuild { version_code: code, version_name: v.into(), min_sdk: 30 }),
+        android: apk.map(|_| AndroidBuild {
+            version_code: code,
+            version_name: v.into(),
+            min_sdk: 30,
+        }),
     };
     let bytes = serde_json::to_vec_pretty(&manifest)?;
     std::fs::write(out.join("manifest.json"), &bytes)?;
     let sig = base64::engine::general_purpose::STANDARD.encode(sk.sign(&bytes).to_bytes());
     std::fs::write(out.join("manifest.json.sig"), &sig)?;
-    println!("Release {v} written to {} (public key {}).", out.display(), hex::encode(sk.verifying_key().as_bytes()));
+    println!(
+        "Release {v} written to {} (public key {}).",
+        out.display(),
+        hex::encode(sk.verifying_key().as_bytes())
+    );
     if let Some(base) = feed_base {
         // A GitHub-API-shaped feed for local update drills (assets under <base>/<version>/).
         let feed_path = out.parent().unwrap_or(out).join("releases.json");
-        let mut feed: Vec<serde_json::Value> =
-            std::fs::read(&feed_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut feed: Vec<serde_json::Value> = std::fs::read(&feed_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         feed.retain(|r| r["tag_name"] != format!("v{v}"));
-        let dir_name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let dir_name = out
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let mut names: Vec<String> = manifest.assets.iter().map(|a| a.name.clone()).collect();
         names.extend(["manifest.json".to_string(), "manifest.json.sig".to_string()]);
         let assets: Vec<serde_json::Value> = names

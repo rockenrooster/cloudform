@@ -1,0 +1,115 @@
+# Signed release for the seamless updater. Push a tag like v0.2.0.
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   CLOUDFORM_RELEASE_KEY        hex Ed25519 seed from `cf-cli keygen` (signs manifest.json)
+#   CLOUDFORM_KEYSTORE_BASE64    base64 of the Android release keystore (.jks)
+#   CLOUDFORM_KEYSTORE_PASSWORD, CLOUDFORM_KEY_ALIAS, CLOUDFORM_KEY_PASSWORD
+# Without the keystore secrets the APK is signed with a throwaway debug key, which can't update
+# phones that run a release-signed build, so set them before the first family install.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: web/build
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release
+      - run: cargo install cargo-ndk --locked
+      - name: Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
+      - name: Keystore
+        env:
+          KEYSTORE: ${{ secrets.CLOUDFORM_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "CLOUDFORM_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No release keystore secret; the APK is signed with a debug key."
+          fi
+      - name: Build release APK
+        working-directory: android
+        env:
+          CLOUDFORM_KEYSTORE_PASSWORD: ${{ secrets.CLOUDFORM_KEYSTORE_PASSWORD }}
+          CLOUDFORM_KEY_ALIAS: ${{ secrets.CLOUDFORM_KEY_ALIAS }}
+          CLOUDFORM_KEY_PASSWORD: ${{ secrets.CLOUDFORM_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${GITHUB_REF_NAME#v}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+  server:
+    needs: [web, android]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-build
+          path: web/build
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: apk
+      - name: Build server and CLI
+        shell: bash
+        run: CLOUDFORM_VERSION=${GITHUB_REF_NAME#v} cargo build --release -p cf-server -p cf-cli
+      - name: Sign release
+        shell: bash
+        env:
+          CLOUDFORM_RELEASE_KEY: ${{ secrets.CLOUDFORM_RELEASE_KEY }}
+        run: |
+          if [ -z "$CLOUDFORM_RELEASE_KEY" ]; then
+            echo "::error::CLOUDFORM_RELEASE_KEY isn't set; servers refuse unsigned updates."; exit 1
+          fi
+          V=${GITHUB_REF_NAME#v}
+          NOTES=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+          target/release/cf-cli.exe release --version "$V" --exe target/release/cloudform.exe \
+            --apk apk/app-release.apk --out dist --notes "${NOTES:-Cloudform $V}"
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Cloudform ${GITHUB_REF_NAME#v}" \
+            --notes-file <(git tag -l --format='%(contents)' "$GITHUB_REF_NAME") \
+            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)

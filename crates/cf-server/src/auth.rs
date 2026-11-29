@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng};
 use argon2::Argon2;
+use argon2::password_hash::{
+    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
+};
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
@@ -36,13 +38,17 @@ pub fn hash_password(pw: &str) -> Result<String> {
 }
 
 pub fn verify_password(hash: &str, pw: &str) -> bool {
-    PasswordHash::new(hash).map(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok()).unwrap_or(false)
+    PasswordHash::new(hash)
+        .map(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
+        .unwrap_or(false)
 }
 
 /// Rejects passwords too weak to face the internet.
 pub fn check_new_password(pw: &str) -> ApiResult<()> {
     if pw.chars().count() < 10 {
-        return Err(AppError::bad("Use at least 10 characters for the password."));
+        return Err(AppError::bad(
+            "Use at least 10 characters for the password.",
+        ));
     }
     Ok(())
 }
@@ -60,10 +66,10 @@ impl Limiter {
     pub fn check(&self, key: &str) -> ApiResult<()> {
         let now = now_ms();
         let m = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(&(_, until, _)) = m.get(key) {
-            if until > now {
-                return Err(AppError::rate_limited(((until - now) / 1000).max(1) as u64));
-            }
+        if let Some(&(_, until, _)) = m.get(key)
+            && until > now
+        {
+            return Err(AppError::rate_limited(((until - now) / 1000).max(1) as u64));
         }
         Ok(())
     }
@@ -72,10 +78,10 @@ impl Limiter {
         let now = now_ms();
         let mut m = self.map.lock().unwrap_or_else(|p| p.into_inner());
         if m.len() > 10_000 {
-            m.retain(|_, v| v.1 > now || now - v.2 < 3600_000);
+            m.retain(|_, v| v.1 > now || now - v.2 < 3_600_000);
         }
         let e = m.entry(key.to_string()).or_insert((0, 0, now));
-        if now - e.2 > 3600_000 {
+        if now - e.2 > 3_600_000 {
             e.0 = 0;
         }
         e.0 += 1;
@@ -87,7 +93,10 @@ impl Limiter {
     }
 
     pub fn ok(&self, key: &str) {
-        self.map.lock().unwrap_or_else(|p| p.into_inner()).remove(key);
+        self.map
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
     }
 }
 
@@ -137,9 +146,16 @@ fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
 }
 
 pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
-    let passkeys: i64 = c.query_row("SELECT COUNT(*) FROM passkeys WHERE user_id = ?1", [u.id], |r| r.get(0))?;
-    let codes: i64 =
-        c.query_row("SELECT COUNT(*) FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL", [u.id], |r| r.get(0))?;
+    let passkeys: i64 = c.query_row(
+        "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
+        [u.id],
+        |r| r.get(0),
+    )?;
+    let codes: i64 = c.query_row(
+        "SELECT COUNT(*) FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+        [u.id],
+        |r| r.get(0),
+    )?;
     Ok(UserInfo {
         id: u.id,
         username: u.username.clone(),
@@ -155,7 +171,11 @@ pub fn has_mfa(c: &Connection, u: &UserRow) -> Result<bool> {
     if u.has_totp {
         return Ok(true);
     }
-    let n: i64 = c.query_row("SELECT COUNT(*) FROM passkeys WHERE user_id = ?1", [u.id], |r| r.get(0))?;
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
+        [u.id],
+        |r| r.get(0),
+    )?;
     Ok(n > 0)
 }
 
@@ -164,7 +184,10 @@ pub fn granted_libraries(c: &Connection, u: &UserRow) -> Result<Vec<i64>> {
     let (sql, uid) = if u.is_admin {
         ("SELECT id FROM libraries WHERE ?1 = ?1 ORDER BY id", 0)
     } else {
-        ("SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id", u.id)
+        (
+            "SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id",
+            u.id,
+        )
     };
     let mut st = c.prepare(sql)?;
     let rows = st.query_map([uid], |r| r.get(0))?;
@@ -176,7 +199,12 @@ pub fn granted_libraries(c: &Connection, u: &UserRow) -> Result<Vec<i64>> {
 // ---------------------------------------------------------------------------
 
 /// Creates a session and returns the cookie value. Raises a "new sign-in" alert for unfamiliar browsers.
-pub async fn create_session(app: &Arc<App>, user_id: i64, ip: std::net::IpAddr, ua: &str) -> Result<String> {
+pub async fn create_session(
+    app: &Arc<App>,
+    user_id: i64,
+    ip: std::net::IpAddr,
+    ua: &str,
+) -> Result<String> {
     let token = random_token(32);
     let id = hash_token(&token);
     let ua = ua.chars().take(300).collect::<String>();
@@ -209,13 +237,19 @@ pub async fn create_session(app: &Arc<App>, user_id: i64, ip: std::net::IpAddr, 
         )
         .await;
     }
-    app.audit(Some(user_id), ip, "login", short_agent(&ua)).await;
+    app.audit(Some(user_id), ip, "login", short_agent(&ua))
+        .await;
     Ok(token)
 }
 
 fn short_agent(ua: &str) -> String {
-    let b = ["Edg/", "Firefox/", "Chrome/", "Safari/"].iter().find(|b| ua.contains(**b)).map(|b| b.trim_end_matches('/'));
-    let os = ["Windows", "Android", "iPhone", "Mac OS", "Linux"].iter().find(|o| ua.contains(**o));
+    let b = ["Edg/", "Firefox/", "Chrome/", "Safari/"]
+        .iter()
+        .find(|b| ua.contains(**b))
+        .map(|b| b.trim_end_matches('/'));
+    let os = ["Windows", "Android", "iPhone", "Mac OS", "Linux"]
+        .iter()
+        .find(|o| ua.contains(**o));
     match (b, os) {
         (Some(b), Some(o)) => format!("{b} on {o}"),
         (Some(b), None) => b.to_string(),
@@ -236,12 +270,17 @@ pub fn clear_session_cookie() -> String {
 }
 
 pub fn cookie<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
-    parts.headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(|v| {
-        v.split(';').find_map(|kv| {
-            let (k, val) = kv.trim().split_once('=')?;
-            (k == name).then_some(val)
+    parts
+        .headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| {
+            v.split(';').find_map(|kv| {
+                let (k, val) = kv.trim().split_once('=')?;
+                (k == name).then_some(val)
+            })
         })
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -269,14 +308,21 @@ impl Caller {
         self.libs.contains(&library_id)
     }
     pub fn check_lib(&self, library_id: i64) -> ApiResult<()> {
-        if self.can_see(library_id) { Ok(()) } else { Err(AppError::not_found("That folder doesn't exist.")) }
+        if self.can_see(library_id) {
+            Ok(())
+        } else {
+            Err(AppError::not_found("That folder doesn't exist."))
+        }
     }
 }
 
 impl FromRequestParts<Arc<App>> for Caller {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
         let client = net::client(app, parts);
         let bearer = parts
             .headers
@@ -306,30 +352,49 @@ impl FromRequestParts<Arc<App>> for Caller {
                     Ok(Some((device_id, user, libs)))
                 })
                 .await?;
-            let Some((device_id, user, libs)) = found else { return Err(AppError::unauthorized()) };
-            return Ok(Caller { user, device_id: Some(device_id), session_id: None, client, libs });
+            let Some((device_id, user, libs)) = found else {
+                return Err(AppError::unauthorized());
+            };
+            return Ok(Caller {
+                user,
+                device_id: Some(device_id),
+                session_id: None,
+                client,
+                libs,
+            });
         }
-        let Some(tok) = cookie(parts, SESSION_COOKIE) else { return Err(AppError::unauthorized()) };
+        let Some(tok) = cookie(parts, SESSION_COOKIE) else {
+            return Err(AppError::unauthorized());
+        };
         let sid = hash_token(tok);
         let sid2 = sid.clone();
         let found = app
             .state
             .write(move |c| {
                 let row: Option<(i64, i64)> = c
-                    .query_row("SELECT user_id, last_seen_at FROM sessions WHERE id = ?1", [&sid2], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })
+                    .query_row(
+                        "SELECT user_id, last_seen_at FROM sessions WHERE id = ?1",
+                        [&sid2],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
                     .optional()?;
-                let Some((user_id, seen)) = row else { return Ok(None) };
+                let Some((user_id, seen)) = row else {
+                    return Ok(None);
+                };
                 let now = now_ms();
                 if now - seen > SESSION_IDLE_MS {
                     c.execute("DELETE FROM sessions WHERE id = ?1", [&sid2])?;
                     return Ok(None);
                 }
                 if now - seen > TOUCH_EVERY_MS {
-                    c.execute("UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1", params![sid2, now])?;
+                    c.execute(
+                        "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",
+                        params![sid2, now],
+                    )?;
                 }
-                let Some(user) = load_user(c, user_id)? else { return Ok(None) };
+                let Some(user) = load_user(c, user_id)? else {
+                    return Ok(None);
+                };
                 if user.disabled {
                     return Ok(None);
                 }
@@ -337,8 +402,16 @@ impl FromRequestParts<Arc<App>> for Caller {
                 Ok(Some((user, libs)))
             })
             .await?;
-        let Some((user, libs)) = found else { return Err(AppError::unauthorized()) };
-        Ok(Caller { user, device_id: None, session_id: Some(sid), client, libs })
+        let Some((user, libs)) = found else {
+            return Err(AppError::unauthorized());
+        };
+        Ok(Caller {
+            user,
+            device_id: None,
+            session_id: Some(sid),
+            client,
+            libs,
+        })
     }
 }
 
@@ -347,10 +420,15 @@ pub struct Web(pub Caller);
 
 impl FromRequestParts<Arc<App>> for Web {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
         let c = Caller::from_request_parts(parts, app).await?;
         if c.is_device() {
-            return Err(AppError::forbidden("Phones can't do that. Use the web app."));
+            return Err(AppError::forbidden(
+                "Phones can't do that. Use the web app.",
+            ));
         }
         Ok(Web(c))
     }
@@ -361,7 +439,10 @@ pub struct Device(pub Caller);
 
 impl FromRequestParts<Arc<App>> for Device {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
         let c = Caller::from_request_parts(parts, app).await?;
         if !c.is_device() {
             return Err(AppError::forbidden("Only paired phones can do that."));
@@ -375,7 +456,10 @@ pub struct Admin(pub Caller);
 
 impl FromRequestParts<Arc<App>> for Admin {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
         let Web(c) = Web::from_request_parts(parts, app).await?;
         if !c.user.is_admin {
             return Err(AppError::forbidden("Only the server owner can do that."));
@@ -392,7 +476,10 @@ pub struct ClientInfo(pub net::Client);
 
 impl FromRequestParts<Arc<App>> for ClientInfo {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
         Ok(ClientInfo(net::client(app, parts)))
     }
 }
@@ -404,13 +491,24 @@ impl FromRequestParts<Arc<App>> for ClientInfo {
 /// CSRF guard: mutating API calls without a bearer token must carry `X-Cloudform: 1`
 /// (a header cross-site forms can't add).
 pub async fn csrf(req: Request, next: Next) -> Response {
-    let mutating = matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH | Method::DELETE);
+    let mutating = matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
     if mutating && req.uri().path().starts_with("/api/") {
         let bearer = req.headers().get(header::AUTHORIZATION).is_some();
-        let marked = req.headers().get("x-cloudform").map(|v| v == "1").unwrap_or(false);
+        let marked = req
+            .headers()
+            .get("x-cloudform")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         if !bearer && !marked {
-            return AppError::new(StatusCode::FORBIDDEN, cf_proto::codes::FORBIDDEN, "Missing X-Cloudform header.")
-                .into_response();
+            return AppError::new(
+                StatusCode::FORBIDDEN,
+                cf_proto::codes::FORBIDDEN,
+                "Missing X-Cloudform header.",
+            )
+            .into_response();
         }
     }
     next.run(req).await

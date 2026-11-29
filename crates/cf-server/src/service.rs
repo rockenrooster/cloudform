@@ -25,8 +25,9 @@ mod imp {
 
     use anyhow::{Context, Result};
     use windows_service::service::{
-        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
+        ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
+        ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -48,7 +49,8 @@ mod imp {
     /// Entry point when the Service Control Manager starts `cloudform.exe service ...`.
     pub fn run_service_with(args: ServiceArgs) -> Result<()> {
         let _ = ARGS.set(args);
-        service_dispatcher::start(SERVICE_NAME, ffi_service_main).context("not started by the Service Control Manager")?;
+        service_dispatcher::start(SERVICE_NAME, ffi_service_main)
+            .context("not started by the Service Control Manager")?;
         Ok(())
     }
 
@@ -79,9 +81,17 @@ mod imp {
             wait_hint: Duration::from_secs(30),
             process_id: None,
         };
-        handle.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN))?;
+        handle.set_service_status(status(
+            ServiceState::Running,
+            ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        ))?;
         let r = supervisor::run(
-            supervisor::Config { install: args.install.clone(), data: args.data.clone(), listen: args.listen, console: false },
+            supervisor::Config {
+                install: args.install.clone(),
+                data: args.data.clone(),
+                listen: args.listen,
+                console: false,
+            },
             stop,
         );
         handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
@@ -107,7 +117,11 @@ mod imp {
     /// Lets the service account read (or modify) a library folder.
     pub fn grant(path: &Path, write: bool) -> Result<()> {
         icacls(path, if write { "(OI)(CI)M" } else { "(OI)(CI)RX" })?;
-        println!("Cloudform can now {} {}", if write { "read and write" } else { "read" }, path.display());
+        println!(
+            "Cloudform can now {} {}",
+            if write { "read and write" } else { "read" },
+            path.display()
+        );
         Ok(())
     }
 
@@ -118,13 +132,20 @@ mod imp {
         // Bundle ffmpeg/ffprobe next to the supervisor if they're on PATH now (the service account's PATH may lack them).
         for tool in ["ffmpeg", "ffprobe"] {
             let file = format!("{tool}.exe");
-            if let Some(found) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(&file)).find(|p| p.is_file()) {
+            if let Some(found) =
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .map(|d| d.join(&file))
+                    .find(|p| p.is_file())
+            {
                 let _ = std::fs::copy(found, install.join(&file));
             }
         }
         std::fs::create_dir_all(data)?;
-        let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
-            .context("open the service manager (run this in an administrator terminal)")?;
+        let mgr = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .context("open the service manager (run this in an administrator terminal)")?;
         let info = ServiceInfo {
             name: SERVICE_NAME.into(),
             display_name: "Cloudform".into(),
@@ -145,7 +166,8 @@ mod imp {
             account_name: Some(SERVICE_ACCOUNT.into()),
             account_password: None,
         };
-        let access = ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
+        let access =
+            ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
         let service = match mgr.open_service(SERVICE_NAME, access) {
             Ok(s) => {
                 s.change_config(&info)?;
@@ -153,15 +175,26 @@ mod imp {
             }
             Err(_) => mgr.create_service(&info, access)?,
         };
-        service.set_description("Photo backup, gallery and sharing for your family. Keeps your folders as the library.")?;
+        service.set_description(
+            "Photo backup, gallery and sharing for your family. Keeps your folders as the library.",
+        )?;
         service.update_failure_actions(ServiceFailureActions {
             reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86400)),
             reboot_msg: None,
             command: None,
             actions: Some(vec![
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(10) },
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(30) },
-                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(120) },
+                ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(10),
+                },
+                ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(30),
+                },
+                ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(120),
+                },
             ]),
         })?;
         // The virtual account exists once the service does: give it its folders.
@@ -169,15 +202,23 @@ mod imp {
         icacls(install, "(OI)(CI)M")?;
         let started = service.start::<&str>(&[]);
         match started {
-            Ok(()) => println!("Cloudform is installed and running. Open http://localhost:{}/ to finish setup.", listen.port()),
-            Err(e) => println!("Cloudform is installed but didn't start yet ({e}). Start it from Services or reboot."),
+            Ok(()) => println!(
+                "Cloudform is installed and running. Open http://localhost:{}/ to finish setup.",
+                listen.port()
+            ),
+            Err(e) => println!(
+                "Cloudform is installed but didn't start yet ({e}). Start it from Services or reboot."
+            ),
         }
         Ok(())
     }
 
     pub fn uninstall() -> Result<()> {
         let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-        let svc = mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)?;
+        let svc = mgr.open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
+        )?;
         if svc.query_status()?.current_state != ServiceState::Stopped {
             let _ = svc.stop();
             for _ in 0..60 {
@@ -188,7 +229,9 @@ mod imp {
             }
         }
         svc.delete()?;
-        println!("Cloudform service removed. Your folders and its data folder were left untouched.");
+        println!(
+            "Cloudform service removed. Your folders and its data folder were left untouched."
+        );
         Ok(())
     }
 }

@@ -38,7 +38,9 @@ pub struct Paths {
 
 impl Paths {
     pub fn new(data: &Path, cache: Option<&Path>, install: Option<PathBuf>) -> Self {
-        let cache = cache.map(Path::to_path_buf).unwrap_or_else(|| data.join("cache"));
+        let cache = cache
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| data.join("cache"));
         Self {
             data: data.to_path_buf(),
             state_db: data.join("state").join("cloudform.db"),
@@ -109,7 +111,11 @@ pub struct AppConfig {
 impl App {
     pub async fn open(cfg: AppConfig) -> Result<Arc<App>> {
         let data_dir = std::path::absolute(&cfg.data_dir)?;
-        let cache_dir = cfg.cache_dir.as_deref().map(std::path::absolute).transpose()?;
+        let cache_dir = cfg
+            .cache_dir
+            .as_deref()
+            .map(std::path::absolute)
+            .transpose()?;
         let paths = Paths::new(&data_dir, cache_dir.as_deref(), cfg.install_dir.clone());
         let state = Db::open(&paths.state_db, schema::STATE, 3, true, None)?;
         let state_path = paths.state_db.clone();
@@ -132,7 +138,7 @@ impl App {
         let mut sec = [0u8; 32];
         sec.copy_from_slice(&secret);
 
-        let settings = state.read_blocking(|c| load_settings(c))?;
+        let settings = state.read_blocking(load_settings)?;
         let (cache_id, seq) = cache.write_blocking(|c| {
             let id = match c.query_row("SELECT value FROM meta WHERE key='cache_id'", [], |r| r.get::<_, String>(0)).optional()? {
                 Some(v) => v,
@@ -176,12 +182,17 @@ impl App {
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.settings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub async fn save_settings(&self, s: Settings) -> Result<()> {
         let json = serde_json::to_string(&s)?;
-        self.state.write(move |c| kv_set(c, "settings", &json)).await?;
+        self.state
+            .write(move |c| kv_set(c, "settings", &json))
+            .await?;
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = s;
         Ok(())
     }
@@ -190,7 +201,13 @@ impl App {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    pub async fn audit(&self, user_id: Option<i64>, ip: IpAddr, action: &str, detail: impl Into<String>) {
+    pub async fn audit(
+        &self,
+        user_id: Option<i64>,
+        ip: IpAddr,
+        action: &str,
+        detail: impl Into<String>,
+    ) {
         let (action, detail, ip) = (action.to_string(), detail.into(), ip.to_string());
         let r = self
             .state
@@ -208,7 +225,14 @@ impl App {
     }
 
     /// Raises (or refreshes) an alert. `user_id = None` means a server alert for admins.
-    pub async fn raise_alert(&self, key: &str, user_id: Option<i64>, level: Level, title: &str, detail: &str) {
+    pub async fn raise_alert(
+        &self,
+        key: &str,
+        user_id: Option<i64>,
+        level: Level,
+        title: &str,
+        detail: &str,
+    ) {
         let (key, title, detail) = (key.to_string(), title.to_string(), detail.to_string());
         let level = level_str(level).to_string();
         let r = self
@@ -245,7 +269,10 @@ impl App {
         let _ = self
             .state
             .write(move |c| {
-                c.execute("UPDATE alerts SET resolved_at = ?2 WHERE key = ?1 AND resolved_at IS NULL", params![key, now_ms()])?;
+                c.execute(
+                    "UPDATE alerts SET resolved_at = ?2 WHERE key = ?1 AND resolved_at IS NULL",
+                    params![key, now_ms()],
+                )?;
                 Ok(())
             })
             .await;
@@ -274,15 +301,25 @@ fn open_cache(paths: &Paths, state_path: &Path) -> Result<Arc<Db>> {
             for ext in ["", "-wal", "-shm"] {
                 let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
             }
-            Db::open(&path, schema::CACHE, 4, false, Some(&attach)).context("open fresh metadata cache")
+            Db::open(&path, schema::CACHE, 4, false, Some(&attach))
+                .context("open fresh metadata cache")
         }
     }
 }
 
 fn state_uri(p: &Path) -> String {
     let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = p.to_string_lossy().replace('\\', "/").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
-    let s = if s.starts_with('/') { s } else { format!("/{s}") };
+    let s = p
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('?', "%3f")
+        .replace('#', "%23")
+        .replace(' ', "%20");
+    let s = if s.starts_with('/') {
+        s
+    } else {
+        format!("/{s}")
+    };
     format!("file:{s}?mode=ro")
 }
 
@@ -303,7 +340,10 @@ pub fn level_from(s: &str) -> Level {
 }
 
 pub fn kv_get(c: &rusqlite::Connection, key: &str) -> Result<Option<String>> {
-    Ok(c.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    Ok(
+        c.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?,
+    )
 }
 
 pub fn kv_set(c: &rusqlite::Connection, key: &str, value: &str) -> Result<()> {

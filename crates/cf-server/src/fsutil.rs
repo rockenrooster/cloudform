@@ -9,7 +9,11 @@ use anyhow::{Context, Result};
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("no parent dir")?;
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.tmp-{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let tmp = dir.join(format!(
+        ".{}.tmp-{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -28,13 +32,20 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     let t: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
     // No MOVEFILE_REPLACE_EXISTING and no MOVEFILE_COPY_ALLOWED: same drive only, never overwrite.
     let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) };
-    if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "target exists"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "target exists",
+        ));
     }
     std::fs::rename(from, to)
 }
@@ -61,7 +72,9 @@ pub fn keep_awake() {
     std::thread::Builder::new()
         .name("keep-awake".into())
         .spawn(|| {
-            use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+            use windows_sys::Win32::System::Power::{
+                ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+            };
             unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
             // The request lasts as long as this thread lives.
             loop {
@@ -77,14 +90,33 @@ pub fn keep_awake() {}
 /// Encrypts a secret for this machine (Windows DPAPI). Elsewhere it is stored as-is.
 #[cfg(windows)]
 pub fn protect(data: &[u8]) -> Result<Vec<u8>> {
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CryptProtectData};
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CryptProtectData,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
-        CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_LOCAL_MACHINE, &mut out)
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_LOCAL_MACHINE,
+            &mut out,
+        )
     };
     if ok == 0 {
-        anyhow::bail!("CryptProtectData failed: {}", std::io::Error::last_os_error());
+        anyhow::bail!(
+            "CryptProtectData failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
     let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
     unsafe { windows_sys::Win32::Foundation::LocalFree(out.pbData as _) };
@@ -94,13 +126,30 @@ pub fn protect(data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(windows)]
 pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
     use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
-        CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, &mut out)
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut out,
+        )
     };
     if ok == 0 {
-        anyhow::bail!("CryptUnprotectData failed: {}", std::io::Error::last_os_error());
+        anyhow::bail!(
+            "CryptUnprotectData failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
     let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
     unsafe { windows_sys::Win32::Foundation::LocalFree(out.pbData as _) };

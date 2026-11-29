@@ -30,11 +30,19 @@ const CHECK_HASH_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 static HASHERS: Mutex<Option<HashMap<String, (u64, blake3::Hasher)>>> = Mutex::new(None);
 
 fn take_hasher(id: &str) -> Option<(u64, blake3::Hasher)> {
-    HASHERS.lock().unwrap_or_else(|p| p.into_inner()).as_mut()?.remove(id)
+    HASHERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_mut()?
+        .remove(id)
 }
 
 fn put_hasher(id: &str, h: (u64, blake3::Hasher)) {
-    HASHERS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(id.to_string(), h);
+    HASHERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id.to_string(), h);
 }
 
 #[derive(Debug, Clone)]
@@ -125,46 +133,79 @@ async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<DeviceDest> {
 
 /// Picks the date that decides the folder: EXIF/video date, then a date in the file name,
 /// then when the phone saved it. Returns (utc ms, tz offset minutes).
-pub fn pick_date(meta: Option<&cf_media::MediaMeta>, name: &str, taken_hint: Option<i64>, modified: Option<i64>) -> (i64, i32) {
-    if let Some(m) = meta {
-        if matches!(m.date_source.as_str(), "exif" | "video") {
-            if let Some(t) = m.taken_at {
-                return (t, m.tz_offset_min.unwrap_or_else(|| local_offset(t)));
-            }
-        }
+pub fn pick_date(
+    meta: Option<&cf_media::MediaMeta>,
+    name: &str,
+    taken_hint: Option<i64>,
+    modified: Option<i64>,
+) -> (i64, i32) {
+    if let Some(m) = meta
+        && matches!(m.date_source.as_str(), "exif" | "video")
+        && let Some(t) = m.taken_at
+    {
+        return (t, m.tz_offset_min.unwrap_or_else(|| local_offset(t)));
     }
-    if let Some(naive) = cf_media::date_from_filename(name) {
-        if let Some(t) = local_naive_to_utc(naive) {
-            return (t, local_offset(t));
-        }
+    if let Some(naive) = cf_media::date_from_filename(name)
+        && let Some(t) = local_naive_to_utc(naive)
+    {
+        return (t, local_offset(t));
     }
-    let t = taken_hint.filter(|t| *t > 0).or(modified.filter(|t| *t > 0)).unwrap_or_else(now_ms);
+    let t = taken_hint
+        .filter(|t| *t > 0)
+        .or(modified.filter(|t| *t > 0))
+        .unwrap_or_else(now_ms);
     (t, local_offset(t))
 }
 
+/// Date in a file name like `IMG_20261129_123456.jpg`, as UTC ms (assuming this PC's time zone).
+pub fn name_date(name: &str) -> Option<i64> {
+    cf_media::date_from_filename(name).and_then(local_naive_to_utc)
+}
+
 fn local_naive_to_utc(n: NaiveDateTime) -> Option<i64> {
-    Local.from_local_datetime(&n).earliest().map(|d| d.timestamp_millis())
+    Local
+        .from_local_datetime(&n)
+        .earliest()
+        .map(|d| d.timestamp_millis())
 }
 
 pub fn local_offset(utc_ms: i64) -> i32 {
-    Local.timestamp_millis_opt(utc_ms).single().map(|d| d.offset().local_minus_utc() / 60).unwrap_or(0)
+    Local
+        .timestamp_millis_opt(utc_ms)
+        .single()
+        .map(|d| d.offset().local_minus_utc() / 60)
+        .unwrap_or(0)
 }
 
 /// Expands a folder template: `{year}`, `{month}`, `{device}`, `{source}`.
-pub fn expand_template(template: &str, utc_ms: i64, tz: i32, device: &str, source_dir: Option<&str>) -> String {
+pub fn expand_template(
+    template: &str,
+    utc_ms: i64,
+    tz: i32,
+    device: &str,
+    source_dir: Option<&str>,
+) -> String {
     let local = chrono::DateTime::from_timestamp_millis(utc_ms + tz as i64 * 60_000)
         .map(|d| d.naive_utc())
         .unwrap_or_default();
     let source = source_dir
-        .and_then(|s| s.split(['/', '\\']).filter(|x| !x.is_empty()).next_back())
+        .and_then(|s| s.split(['/', '\\']).rfind(|x| !x.is_empty()))
         .unwrap_or("Phone");
-    let t = if template.trim().is_empty() { "{year}" } else { template };
+    let t = if template.trim().is_empty() {
+        "{year}"
+    } else {
+        template
+    };
     let expanded = t
         .replace("{year}", &format!("{:04}", local.year()))
         .replace("{month}", &format!("{:02}", local.month()))
         .replace("{device}", &sanitize_name(device))
         .replace("{source}", &sanitize_name(source));
-    norm_rel(&expanded).split('/').map(sanitize_name).collect::<Vec<_>>().join("/")
+    norm_rel(&expanded)
+        .split('/')
+        .map(sanitize_name)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn tmp_path(lib: &Library, tmp_name: &str) -> PathBuf {
@@ -180,7 +221,9 @@ fn file_len(p: &Path) -> u64 {
 // ---------------------------------------------------------------------------
 
 pub async fn check(app: &Arc<App>, caller: &Caller, req: CheckRequest) -> ApiResult<CheckResponse> {
-    let device_id = caller.device_id.ok_or_else(|| AppError::forbidden("Only paired phones can back up."))?;
+    let device_id = caller
+        .device_id
+        .ok_or_else(|| AppError::forbidden("Only paired phones can back up."))?;
     if req.items.len() > 500 {
         return Err(AppError::bad("Send at most 500 items per check."));
     }
@@ -193,8 +236,18 @@ pub async fn check(app: &Arc<App>, caller: &Caller, req: CheckRequest) -> ApiRes
             let hash = it.hash.to_ascii_lowercase();
             let found = find_existing(&app2, device_id, &dest, &it, &hash, &mut budget)?;
             out.push(match found {
-                Some(rel) => CheckResult { local_id: it.local_id, hash, status: CheckStatus::Have, rel_path: Some(rel) },
-                None => CheckResult { local_id: it.local_id, hash, status: CheckStatus::Need, rel_path: None },
+                Some(rel) => CheckResult {
+                    local_id: it.local_id,
+                    hash,
+                    status: CheckStatus::Have,
+                    rel_path: Some(rel),
+                },
+                None => CheckResult {
+                    local_id: it.local_id,
+                    hash,
+                    status: CheckStatus::Need,
+                    rel_path: None,
+                },
             });
         }
         Ok(out)
@@ -205,34 +258,59 @@ pub async fn check(app: &Arc<App>, caller: &Caller, req: CheckRequest) -> ApiRes
 }
 
 /// Does the server already hold this file? Records a ledger row for this phone when it does.
-fn find_existing(app: &Arc<App>, device_id: i64, dest: &DeviceDest, it: &CheckItem, hash: &str, budget: &mut u64) -> anyhow::Result<Option<String>> {
+fn find_existing(
+    app: &Arc<App>,
+    device_id: i64,
+    dest: &DeviceDest,
+    it: &CheckItem,
+    hash: &str,
+    budget: &mut u64,
+) -> anyhow::Result<Option<String>> {
     // 1. This phone sent it before (even if it was moved or deleted in Explorer since).
     let mine: Option<String> = app.state.read_blocking(|c| {
-        Ok(c.query_row("SELECT rel_path FROM ledger WHERE device_id = ?1 AND hash = ?2", params![device_id, hash], |r| r.get(0))
-            .optional()?)
+        Ok(c.query_row(
+            "SELECT rel_path FROM ledger WHERE device_id = ?1 AND hash = ?2",
+            params![device_id, hash],
+            |r| r.get(0),
+        )
+        .optional()?)
     })?;
     if mine.is_some() {
         return Ok(mine);
     }
     let lib = &dest.library;
     let present = |rel: &str| -> bool {
-        safe_join(&lib.path, rel).ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len() == it.size).unwrap_or(false)
+        safe_join(&lib.path, rel)
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len() == it.size)
+            .unwrap_or(false)
     };
     // 2. Another phone sent the same file into this library.
     let others: Vec<String> = app.state.read_blocking(|c| {
-        let mut st = c.prepare("SELECT rel_path FROM ledger WHERE hash = ?1 AND library_id = ?2")?;
+        let mut st =
+            c.prepare("SELECT rel_path FROM ledger WHERE hash = ?1 AND library_id = ?2")?;
         let rows = st.query_map(params![hash, lib.id], |r| r.get(0))?;
         Ok(rows.collect::<Result<Vec<String>, _>>()?)
     })?;
     // 3. A file in this library is already known to have this hash.
     let known: Vec<String> = app.cache.read_blocking(|c| {
-        let mut st = c.prepare("SELECT path FROM hashes WHERE hash = ?1 AND library_id = ?2 AND size = ?3")?;
+        let mut st =
+            c.prepare("SELECT path FROM hashes WHERE hash = ?1 AND library_id = ?2 AND size = ?3")?;
         let rows = st.query_map(params![hash, lib.id, it.size as i64], |r| r.get(0))?;
         Ok(rows.collect::<Result<Vec<String>, _>>()?)
     })?;
     for rel in others.iter().chain(known.iter()) {
         if present(rel) {
-            record_ledger(app, device_id, hash, it.size, lib.id, rel, Some(&it.local_id))?;
+            record_ledger(
+                app,
+                device_id,
+                hash,
+                it.size,
+                lib.id,
+                rel,
+                Some(&it.local_id),
+            )?;
             return Ok(Some(rel.clone()));
         }
     }
@@ -241,14 +319,26 @@ fn find_existing(app: &Arc<App>, device_id: i64, dest: &DeviceDest, it: &CheckIt
     if it.size <= *budget {
         let (t, tz) = pick_date(None, &it.name, it.taken_at, None);
         let dir = expand_template(&dest.template, t, tz, &dest.name, None);
-        let rel = if dir.is_empty() { sanitize_name(&it.name) } else { format!("{dir}/{}", sanitize_name(&it.name)) };
+        let rel = if dir.is_empty() {
+            sanitize_name(&it.name)
+        } else {
+            format!("{dir}/{}", sanitize_name(&it.name))
+        };
         if present(&rel) {
             *budget -= it.size;
-            if let Some(h) = hash_library_file(app, lib, &rel)? {
-                if h == hash {
-                    record_ledger(app, device_id, hash, it.size, lib.id, &rel, Some(&it.local_id))?;
-                    return Ok(Some(rel));
-                }
+            if let Some(h) = hash_library_file(app, lib, &rel)?
+                && h == hash
+            {
+                record_ledger(
+                    app,
+                    device_id,
+                    hash,
+                    it.size,
+                    lib.id,
+                    &rel,
+                    Some(&it.local_id),
+                )?;
+                return Ok(Some(rel));
             }
         }
     }
@@ -256,9 +346,17 @@ fn find_existing(app: &Arc<App>, device_id: i64, dest: &DeviceDest, it: &CheckIt
 }
 
 /// Hashes a library file, caching the result in the metadata cache.
-pub fn hash_library_file(app: &Arc<App>, lib: &Library, rel: &str) -> anyhow::Result<Option<String>> {
-    let Ok(path) = safe_join(&lib.path, rel) else { return Ok(None) };
-    let Ok(md) = std::fs::metadata(&path) else { return Ok(None) };
+pub fn hash_library_file(
+    app: &Arc<App>,
+    lib: &Library,
+    rel: &str,
+) -> anyhow::Result<Option<String>> {
+    let Ok(path) = safe_join(&lib.path, rel) else {
+        return Ok(None);
+    };
+    let Ok(md) = std::fs::metadata(&path) else {
+        return Ok(None);
+    };
     let (size, mtime) = (md.len() as i64, fsutil::mtime_ms(&md));
     let (lib_id, rel_s) = (lib.id, rel.to_string());
     let cached: Option<String> = app.cache.read_blocking(|c| {
@@ -285,13 +383,33 @@ pub fn hash_library_file(app: &Arc<App>, lib: &Library, rel: &str) -> anyhow::Re
     Ok(Some(h))
 }
 
-fn record_ledger(app: &Arc<App>, device_id: i64, hash: &str, size: u64, library_id: i64, rel: &str, local_id: Option<&str>) -> anyhow::Result<()> {
-    let (hash, rel, local_id) = (hash.to_string(), rel.to_string(), local_id.map(str::to_string));
+fn record_ledger(
+    app: &Arc<App>,
+    device_id: i64,
+    hash: &str,
+    size: u64,
+    library_id: i64,
+    rel: &str,
+    local_id: Option<&str>,
+) -> anyhow::Result<()> {
+    let (hash, rel, local_id) = (
+        hash.to_string(),
+        rel.to_string(),
+        local_id.map(str::to_string),
+    );
     app.state.write_blocking(|c| {
         c.execute(
             "INSERT INTO ledger(device_id, hash, size, library_id, rel_path, local_id, received_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(device_id, hash) DO NOTHING",
-            params![device_id, hash, size as i64, library_id, rel, local_id, now_ms()],
+            params![
+                device_id,
+                hash,
+                size as i64,
+                library_id,
+                rel,
+                local_id,
+                now_ms()
+            ],
         )?;
         Ok(())
     })
@@ -301,8 +419,14 @@ fn record_ledger(app: &Arc<App>, device_id: i64, hash: &str, size: u64, library_
 // Start / chunk / commit
 // ---------------------------------------------------------------------------
 
-pub async fn start_backup(app: &Arc<App>, caller: &Caller, s: UploadStart) -> ApiResult<UploadState> {
-    let device_id = caller.device_id.ok_or_else(|| AppError::forbidden("Only paired phones can back up."))?;
+pub async fn start_backup(
+    app: &Arc<App>,
+    caller: &Caller,
+    s: UploadStart,
+) -> ApiResult<UploadState> {
+    let device_id = caller
+        .device_id
+        .ok_or_else(|| AppError::forbidden("Only paired phones can back up."))?;
     let hash = s.hash.to_ascii_lowercase();
     if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(AppError::bad("hash must be a BLAKE3 hex digest"));
@@ -328,19 +452,29 @@ pub async fn start_backup(app: &Arc<App>, caller: &Caller, s: UploadStart) -> Ap
         .await?;
     if let Some(id) = existing {
         let id2 = id.clone();
-        if let Some(u) = app.state.read(move |c| load_upload(c, &id2)).await? {
-            if u.library_id == lib.id || u.committed {
-                let offset = if u.committed { u.size } else { file_len(&tmp_path(&lib, &u.tmp_name)) };
-                if !u.committed {
-                    lib.check_writable(u.size.saturating_sub(offset), floor)?;
-                }
-                return Ok(UploadState { upload_id: id, offset, chunk_size: MAX_CHUNK });
+        if let Some(u) = app.state.read(move |c| load_upload(c, &id2)).await?
+            && (u.library_id == lib.id || u.committed)
+        {
+            let offset = if u.committed {
+                u.size
+            } else {
+                file_len(&tmp_path(&lib, &u.tmp_name))
+            };
+            if !u.committed {
+                lib.check_writable(u.size.saturating_sub(offset), floor)?;
             }
+            return Ok(UploadState {
+                upload_id: id,
+                offset,
+                chunk_size: MAX_CHUNK,
+            });
         }
     }
     lib.check_writable(s.size, floor)?;
     let id = random_hex(16);
-    let ext = library::split_ext(&sanitize_name(&s.name)).1.to_ascii_lowercase();
+    let ext = library::split_ext(&sanitize_name(&s.name))
+        .1
+        .to_ascii_lowercase();
     let tmp_name = format!("{id}{ext}");
     std::fs::create_dir_all(lib.tmp_dir())?;
     std::fs::File::create(tmp_path(&lib, &tmp_name))?;
@@ -360,10 +494,18 @@ pub async fn start_backup(app: &Arc<App>, caller: &Caller, s: UploadStart) -> Ap
             Ok(())
         })
         .await?;
-    Ok(UploadState { upload_id: id, offset: 0, chunk_size: MAX_CHUNK })
+    Ok(UploadState {
+        upload_id: id,
+        offset: 0,
+        chunk_size: MAX_CHUNK,
+    })
 }
 
-pub async fn start_file(app: &Arc<App>, caller: &Caller, s: FileUploadStart) -> ApiResult<UploadState> {
+pub async fn start_file(
+    app: &Arc<App>,
+    caller: &Caller,
+    s: FileUploadStart,
+) -> ApiResult<UploadState> {
     caller.check_lib(s.library_id)?;
     if s.size > MAX_FILE {
         return Err(AppError::bad("That file is too big."));
@@ -390,7 +532,11 @@ pub async fn start_file(app: &Arc<App>, caller: &Caller, s: FileUploadStart) -> 
             Ok(())
         })
         .await?;
-    Ok(UploadState { upload_id: id, offset: 0, chunk_size: MAX_CHUNK })
+    Ok(UploadState {
+        upload_id: id,
+        offset: 0,
+        chunk_size: MAX_CHUNK,
+    })
 }
 
 async fn load_lib(app: &Arc<App>, id: i64) -> ApiResult<Library> {
@@ -402,7 +548,11 @@ async fn load_lib(app: &Arc<App>, id: i64) -> ApiResult<Library> {
 
 async fn own_upload(app: &Arc<App>, caller: &Caller, id: &str, kind: &str) -> ApiResult<Upload> {
     let id2 = id.to_string();
-    let u = app.state.read(move |c| load_upload(c, &id2)).await?.ok_or_else(|| AppError::not_found("Unknown upload. Start again."))?;
+    let u = app
+        .state
+        .read(move |c| load_upload(c, &id2))
+        .await?
+        .ok_or_else(|| AppError::not_found("Unknown upload. Start again."))?;
     let mine = match kind {
         "backup" => u.kind == "backup" && u.device_id.is_some() && u.device_id == caller.device_id,
         _ => u.kind == "file" && u.user_id == caller.user.id,
@@ -413,10 +563,21 @@ async fn own_upload(app: &Arc<App>, caller: &Caller, id: &str, kind: &str) -> Ap
     Ok(u)
 }
 
-pub async fn chunk(app: &Arc<App>, caller: &Caller, id: &str, kind: &str, offset: u64, body: bytes::Bytes) -> ApiResult<UploadState> {
+pub async fn chunk(
+    app: &Arc<App>,
+    caller: &Caller,
+    id: &str,
+    kind: &str,
+    offset: u64,
+    body: bytes::Bytes,
+) -> ApiResult<UploadState> {
     let u = own_upload(app, caller, id, kind).await?;
     if u.committed {
-        return Ok(UploadState { upload_id: u.id, offset: u.size, chunk_size: MAX_CHUNK });
+        return Ok(UploadState {
+            upload_id: u.id,
+            offset: u.size,
+            chunk_size: MAX_CHUNK,
+        });
     }
     if body.len() as u64 > MAX_CHUNK {
         return Err(AppError::bad("Chunks can be at most 8 MiB."));
@@ -424,15 +585,24 @@ pub async fn chunk(app: &Arc<App>, caller: &Caller, id: &str, kind: &str, offset
     let lib = load_lib(app, u.library_id).await?;
     lib.check_writable(body.len() as u64, app.settings().backup.free_space_floor_gb)?;
     let path = tmp_path(&lib, &u.tmp_name);
-    app.last_upload_at.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    app.last_upload_at
+        .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
     let upload_id = u.id.clone();
     let size = u.size;
     let new_len = tokio::task::spawn_blocking(move || -> ApiResult<u64> {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
         let len = f.metadata()?.len();
         if offset > len {
-            return Err(AppError::new(StatusCode::CONFLICT, codes::OFFSET_MISMATCH, "Resume from the server's offset.")
-                .with_detail(serde_json::json!({ "offset": len })));
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                codes::OFFSET_MISMATCH,
+                "Resume from the server's offset.",
+            )
+            .with_detail(serde_json::json!({ "offset": len })));
         }
         if offset + body.len() as u64 > size {
             return Err(AppError::bad("More data than the file size."));
@@ -470,38 +640,57 @@ pub async fn chunk(app: &Arc<App>, caller: &Caller, id: &str, kind: &str, offset
     let id2 = u.id.clone();
     app.state
         .write(move |c| {
-            c.execute("UPDATE uploads SET updated_at = ?2 WHERE id = ?1", params![id2, now_ms()])?;
+            c.execute(
+                "UPDATE uploads SET updated_at = ?2 WHERE id = ?1",
+                params![id2, now_ms()],
+            )?;
             Ok(())
         })
         .await?;
-    Ok(UploadState { upload_id: u.id, offset: new_len, chunk_size: MAX_CHUNK })
+    Ok(UploadState {
+        upload_id: u.id,
+        offset: new_len,
+        chunk_size: MAX_CHUNK,
+    })
 }
 
 pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult<CommitResult> {
     let u = own_upload(app, caller, id, "backup").await?;
     if u.committed {
         return Ok(CommitResult {
-            status: if u.result_status.as_deref() == Some("duplicate") { CommitStatus::Duplicate } else { CommitStatus::Committed },
+            status: if u.result_status.as_deref() == Some("duplicate") {
+                CommitStatus::Duplicate
+            } else {
+                CommitStatus::Committed
+            },
             library_id: u.library_id,
             rel_path: u.result_path.unwrap_or_default(),
         });
     }
-    let device_id = u.device_id.ok_or_else(|| AppError::forbidden("not a backup"))?;
+    let device_id = u
+        .device_id
+        .ok_or_else(|| AppError::forbidden("not a backup"))?;
     let dest = device_dest(app, device_id).await?;
     let lib = load_lib(app, u.library_id).await?;
     lib.check_writable(0, 0)?;
     let tmp = tmp_path(&lib, &u.tmp_name);
     let len = file_len(&tmp);
     if len != u.size {
-        return Err(AppError::new(StatusCode::CONFLICT, codes::OFFSET_MISMATCH, "The upload isn't finished yet.")
-            .with_detail(serde_json::json!({ "offset": len })));
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            codes::OFFSET_MISMATCH,
+            "The upload isn't finished yet.",
+        )
+        .with_detail(serde_json::json!({ "offset": len })));
     }
     let actual = full_hash(&u.id, &tmp, u.size).await?;
     let expected = u.hash.clone().unwrap_or_default();
     if actual != expected {
         let _ = std::fs::remove_file(&tmp);
         let id2 = u.id.clone();
-        app.state.write(move |c| Ok(c.execute("DELETE FROM uploads WHERE id = ?1", [id2])?)).await?;
+        app.state
+            .write(move |c| Ok(c.execute("DELETE FROM uploads WHERE id = ?1", [id2])?))
+            .await?;
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             codes::HASH_MISMATCH,
@@ -512,9 +701,28 @@ pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResu
     let meta = app.media.probe(&tmp).await;
     let (t, tz) = pick_date(meta.as_ref(), &u.name, u.taken_at, u.modified_at);
     let dir = expand_template(&dest.template, t, tz, &dest.name, u.source_dir.as_deref());
-    let (status, rel) = place(app, &lib, &tmp, &dir, &u.name, Some(&dest.name), Some(&actual), u.size).await?;
-    let st = if status == CommitStatus::Duplicate { "duplicate" } else { "committed" };
-    let (id2, rel2, hash2, local_id) = (u.id.clone(), rel.clone(), actual.clone(), u.local_id.clone());
+    let (status, rel) = place(
+        app,
+        &lib,
+        &tmp,
+        &dir,
+        &u.name,
+        Some(&dest.name),
+        Some(&actual),
+        u.size,
+    )
+    .await?;
+    let st = if status == CommitStatus::Duplicate {
+        "duplicate"
+    } else {
+        "committed"
+    };
+    let (id2, rel2, hash2, local_id) = (
+        u.id.clone(),
+        rel.clone(),
+        actual.clone(),
+        u.local_id.clone(),
+    );
     let lib_id = lib.id;
     let size = u.size as i64;
     app.state
@@ -539,21 +747,32 @@ pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResu
     if status == CommitStatus::Committed {
         crate::scanner::index_new(app, lib.id, &rel, Some(device_id));
     }
-    Ok(CommitResult { status, library_id: lib.id, rel_path: rel })
+    Ok(CommitResult {
+        status,
+        library_id: lib.id,
+        rel_path: rel,
+    })
 }
 
 pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult<FileUploadDone> {
     let u = own_upload(app, caller, id, "file").await?;
     if u.committed {
-        return Ok(FileUploadDone { library_id: u.library_id, path: u.result_path.unwrap_or_default() });
+        return Ok(FileUploadDone {
+            library_id: u.library_id,
+            path: u.result_path.unwrap_or_default(),
+        });
     }
     let lib = load_lib(app, u.library_id).await?;
     lib.check_writable(0, 0)?;
     let tmp = tmp_path(&lib, &u.tmp_name);
     let len = file_len(&tmp);
     if len != u.size {
-        return Err(AppError::new(StatusCode::CONFLICT, codes::OFFSET_MISMATCH, "The upload isn't finished yet.")
-            .with_detail(serde_json::json!({ "offset": len })));
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            codes::OFFSET_MISMATCH,
+            "The upload isn't finished yet.",
+        )
+        .with_detail(serde_json::json!({ "offset": len })));
     }
     let hash = full_hash(&u.id, &tmp, u.size).await?;
     let dir = u.dir.clone().unwrap_or_default();
@@ -572,22 +791,37 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
     take_hasher(&u.id);
     let _ = cache_hash(app, lib.id, &rel, &hash).await;
     crate::scanner::index_new(app, lib.id, &rel, None);
-    app.audit(Some(caller.user.id), caller.client.ip, "upload", format!("{}: {rel}", lib.name)).await;
-    Ok(FileUploadDone { library_id: lib.id, path: rel })
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "upload",
+        format!("{}: {rel}", lib.name),
+    )
+    .await;
+    Ok(FileUploadDone {
+        library_id: lib.id,
+        path: rel,
+    })
 }
 
 async fn full_hash(upload_id: &str, tmp: &Path, size: u64) -> ApiResult<String> {
-    if let Some((off, h)) = take_hasher(upload_id) {
-        if off == size {
-            return Ok(h.finalize().to_hex().to_string());
-        }
+    if let Some((off, h)) = take_hasher(upload_id)
+        && off == size
+    {
+        return Ok(h.finalize().to_hex().to_string());
     }
     let p = tmp.to_path_buf();
-    Ok(tokio::task::spawn_blocking(move || fsutil::hash_file(&p)).await.map_err(|e| AppError::internal(e.to_string()))??)
+    Ok(tokio::task::spawn_blocking(move || fsutil::hash_file(&p))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))??)
 }
 
 async fn cache_hash(app: &Arc<App>, lib_id: i64, rel: &str, hash: &str) -> anyhow::Result<()> {
-    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.context("library")?;
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .context("library")?;
     let p = safe_join(&lib.path, rel).map_err(|e| anyhow::anyhow!("{e}"))?;
     let md = std::fs::metadata(&p)?;
     let (rel, hash) = (rel.to_string(), hash.to_string());
@@ -620,17 +854,27 @@ async fn place(
     let dest_dir = safe_join(&lib.path, dir)?;
     let name = sanitize_name(name);
     let rel_dir = norm_rel(dir);
-    let join = |n: &str| if rel_dir.is_empty() { n.to_string() } else { format!("{rel_dir}/{n}") };
+    let join = |n: &str| {
+        if rel_dir.is_empty() {
+            n.to_string()
+        } else {
+            format!("{rel_dir}/{n}")
+        }
+    };
     // Same name, same size, same hash: it's already here.
     if let Some(hash) = hash {
         let candidate = join(&name);
-        if std::fs::metadata(dest_dir.join(&name)).map(|m| m.len() == size).unwrap_or(false) {
+        if std::fs::metadata(dest_dir.join(&name))
+            .map(|m| m.len() == size)
+            .unwrap_or(false)
+        {
             let app2 = app.clone();
             let lib2 = lib.clone();
             let cand2 = candidate.clone();
-            let existing = tokio::task::spawn_blocking(move || hash_library_file(&app2, &lib2, &cand2))
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))??;
+            let existing =
+                tokio::task::spawn_blocking(move || hash_library_file(&app2, &lib2, &cand2))
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))??;
             if existing.as_deref() == Some(hash) {
                 let _ = std::fs::remove_file(tmp);
                 return Ok((CommitStatus::Duplicate, candidate));
@@ -642,12 +886,17 @@ async fn place(
     let (dest_dir2, name2) = (dest_dir.clone(), name.clone());
     let final_path = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
         std::fs::create_dir_all(&dest_dir2)?;
-        std::fs::OpenOptions::new().write(true).open(&tmp2)?.sync_all()?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp2)?
+            .sync_all()?;
         for _ in 0..5 {
             let target = free_name(&dest_dir2, &name2, tag.as_deref());
             match fsutil::rename_no_replace(&tmp2, &target) {
                 Ok(()) => return Ok(target),
-                Err(e) if target.exists() => tracing::warn!("name taken while placing ({e}); trying the next name"),
+                Err(e) if target.exists() => {
+                    tracing::warn!("name taken while placing ({e}); trying the next name")
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -655,7 +904,8 @@ async fn place(
     })
     .await
     .map_err(|e| AppError::internal(e.to_string()))??;
-    let rel = library::rel_of(&lib.path, &final_path).ok_or_else(|| AppError::internal("placed outside library"))?;
+    let rel = library::rel_of(&lib.path, &final_path)
+        .ok_or_else(|| AppError::internal("placed outside library"))?;
     if let Some(h) = hash {
         let _ = cache_hash(app, lib.id, &rel, h).await;
     }
@@ -666,8 +916,14 @@ async fn place(
 // Free up space
 // ---------------------------------------------------------------------------
 
-pub async fn verify(app: &Arc<App>, caller: &Caller, req: VerifyRequest) -> ApiResult<VerifyResponse> {
-    let device_id = caller.device_id.ok_or_else(|| AppError::forbidden("Only paired phones can do that."))?;
+pub async fn verify(
+    app: &Arc<App>,
+    caller: &Caller,
+    req: VerifyRequest,
+) -> ApiResult<VerifyResponse> {
+    let device_id = caller
+        .device_id
+        .ok_or_else(|| AppError::forbidden("Only paired phones can do that."))?;
     if req.items.len() > 500 {
         return Err(AppError::bad("Send at most 500 items at a time."));
     }
@@ -678,8 +934,11 @@ pub async fn verify(app: &Arc<App>, caller: &Caller, req: VerifyRequest) -> ApiR
         for it in req.items {
             let hash = it.hash.to_ascii_lowercase();
             let mut places: Vec<(i64, String)> = app2.state.read_blocking(|c| {
-                let mut st = c.prepare("SELECT library_id, rel_path FROM ledger WHERE device_id = ?1 AND hash = ?2")?;
-                let rows = st.query_map(params![device_id, hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let mut st = c.prepare(
+                    "SELECT library_id, rel_path FROM ledger WHERE device_id = ?1 AND hash = ?2",
+                )?;
+                let rows =
+                    st.query_map(params![device_id, hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
             })?;
             places.extend(app2.cache.read_blocking(|c| {
@@ -689,11 +948,17 @@ pub async fn verify(app: &Arc<App>, caller: &Caller, req: VerifyRequest) -> ApiR
             })?);
             // A fresh re-hash of the file on disk; the ledger alone is not enough.
             let found = places.iter().any(|(lib_id, rel)| {
-                let Some(lib) = libs.iter().find(|l| l.id == *lib_id) else { return false };
+                let Some(lib) = libs.iter().find(|l| l.id == *lib_id) else {
+                    return false;
+                };
                 if !lib.online() {
                     return false;
                 }
-                safe_join(&lib.path, rel).ok().and_then(|p| fsutil::hash_file(&p).ok()).as_deref() == Some(hash.as_str())
+                safe_join(&lib.path, rel)
+                    .ok()
+                    .and_then(|p| fsutil::hash_file(&p).ok())
+                    .as_deref()
+                    == Some(hash.as_str())
             });
             if found {
                 ok.push(it.local_id);
@@ -719,18 +984,24 @@ pub async fn gc(app: &Arc<App>) -> anyhow::Result<()> {
         .await?;
     let libs = app.state.read(library::all).await?;
     for (id, lib_id, tmp) in &stale {
-        if let Some(lib) = libs.iter().find(|l| l.id == *lib_id) {
-            if lib.online() {
-                let _ = std::fs::remove_file(tmp_path(lib, tmp));
-            }
+        if let Some(lib) = libs.iter().find(|l| l.id == *lib_id)
+            && lib.online()
+        {
+            let _ = std::fs::remove_file(tmp_path(lib, tmp));
         }
         take_hasher(id);
     }
     let old_done = now_ms() - 30 * 24 * 3600 * 1000;
     app.state
         .write(move |c| {
-            c.execute("DELETE FROM uploads WHERE committed_at IS NULL AND updated_at < ?1", [cutoff])?;
-            c.execute("DELETE FROM uploads WHERE committed_at IS NOT NULL AND committed_at < ?1", [old_done])?;
+            c.execute(
+                "DELETE FROM uploads WHERE committed_at IS NULL AND updated_at < ?1",
+                [cutoff],
+            )?;
+            c.execute(
+                "DELETE FROM uploads WHERE committed_at IS NOT NULL AND committed_at < ?1",
+                [old_done],
+            )?;
             Ok(())
         })
         .await?;
@@ -743,18 +1014,36 @@ mod tests {
 
     #[test]
     fn templates_expand_and_sanitize() {
-        let t = Local.with_ymd_and_hms(2026, 12, 31, 23, 30, 0).unwrap().timestamp_millis();
+        let t = Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 30, 0)
+            .unwrap()
+            .timestamp_millis();
         let tz = local_offset(t);
         assert_eq!(expand_template("{year}", t, tz, "Pixel", None), "2026");
-        assert_eq!(expand_template("{year}/{month}", t, tz, "Pixel", None), "2026/12");
-        assert_eq!(expand_template("{device}/{source}", t, tz, "Sam's: phone", Some("DCIM/Camera")), "Sam's_ phone/Camera");
+        assert_eq!(
+            expand_template("{year}/{month}", t, tz, "Pixel", None),
+            "2026/12"
+        );
+        assert_eq!(
+            expand_template(
+                "{device}/{source}",
+                t,
+                tz,
+                "Sam's: phone",
+                Some("DCIM/Camera")
+            ),
+            "Sam's_ phone/Camera"
+        );
         assert_eq!(expand_template("", t, tz, "x", None), "2026");
     }
 
     #[test]
     fn new_years_eve_photo_stays_in_old_year() {
         // EXIF says Dec 31 local; uploaded on Jan 1.
-        let exif = Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 0).unwrap().timestamp_millis();
+        let exif = Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 59, 0)
+            .unwrap()
+            .timestamp_millis();
         let meta = cf_media::MediaMeta {
             kind: cf_media::Kind::Image,
             width: 1,
@@ -768,7 +1057,10 @@ mod tests {
             duration_ms: None,
             mime: "image/jpeg".into(),
         };
-        let jan1 = Local.with_ymd_and_hms(2027, 1, 1, 0, 5, 0).unwrap().timestamp_millis();
+        let jan1 = Local
+            .with_ymd_and_hms(2027, 1, 1, 0, 5, 0)
+            .unwrap()
+            .timestamp_millis();
         let (t, tz) = pick_date(Some(&meta), "IMG_9.jpg", Some(jan1), Some(jan1));
         assert_eq!(expand_template("{year}", t, tz, "p", None), "2026");
         // No EXIF: the file name wins over the phone's date.

@@ -16,7 +16,11 @@ pub fn row_summary(r: &Row<'_>) -> rusqlite::Result<ItemSummary> {
         uid: r.get(0)?,
         library_id: r.get(1)?,
         path: r.get(2)?,
-        kind: if r.get::<_, i64>(3)? == 2 { MediaKind::Video } else { MediaKind::Image },
+        kind: if r.get::<_, i64>(3)? == 2 {
+            MediaKind::Video
+        } else {
+            MediaKind::Image
+        },
         taken_at: r.get(4)?,
         tz: r.get(5)?,
         width: r.get::<_, i64>(6)? as u32,
@@ -62,9 +66,16 @@ pub fn item(c: &Connection, user_id: i64, libs: &str, uid: &str) -> Result<Optio
     .optional()?)
 }
 
-pub fn items_by_uids(c: &Connection, user_id: i64, libs: &str, uids: &[String]) -> Result<Vec<ItemSummary>> {
+pub fn items_by_uids(
+    c: &Connection,
+    user_id: i64,
+    libs: &str,
+    uids: &[String],
+) -> Result<Vec<ItemSummary>> {
     let mut out = Vec::with_capacity(uids.len());
-    let mut st = c.prepare(&format!("SELECT {COLS} FROM {FROM} WHERE i.uid = ?2 AND i.library_id IN ({libs})"))?;
+    let mut st = c.prepare(&format!(
+        "SELECT {COLS} FROM {FROM} WHERE i.uid = ?2 AND i.library_id IN ({libs})"
+    ))?;
     for u in uids {
         if let Some(it) = st.query_row(params![user_id, u], row_summary).optional()? {
             out.push(it);
@@ -74,10 +85,18 @@ pub fn items_by_uids(c: &Connection, user_id: i64, libs: &str, uids: &[String]) 
     Ok(out)
 }
 
-pub fn query(c: &Connection, user_id: i64, sql_where: &str, extra: &[&dyn rusqlite::ToSql], order_limit: &str) -> Result<Vec<ItemSummary>> {
+pub fn query(
+    c: &Connection,
+    user_id: i64,
+    sql_where: &str,
+    extra: &[&dyn rusqlite::ToSql],
+    order_limit: &str,
+) -> Result<Vec<ItemSummary>> {
     let mut p: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
     p.extend_from_slice(extra);
-    let mut st = c.prepare(&format!("SELECT {COLS} FROM {FROM} WHERE {sql_where} {order_limit}"))?;
+    let mut st = c.prepare(&format!(
+        "SELECT {COLS} FROM {FROM} WHERE {sql_where} {order_limit}"
+    ))?;
     let rows = st.query_map(p.as_slice(), row_summary)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
@@ -103,7 +122,11 @@ pub fn item_file(c: &Connection, uid: &str) -> Result<Option<ItemFile>> {
                 library_id: r.get(1)?,
                 path: r.get(2)?,
                 name: r.get(3)?,
-                kind: if r.get::<_, i64>(4)? == 2 { MediaKind::Video } else { MediaKind::Image },
+                kind: if r.get::<_, i64>(4)? == 2 {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Image
+                },
                 thumb_v: r.get::<_, i64>(5)? as u32,
                 work: r.get(6)?,
             })
@@ -114,5 +137,7 @@ pub fn item_file(c: &Connection, uid: &str) -> Result<Option<ItemFile>> {
 
 /// SQL condition: item lies in `dir` or below (prefix match without LIKE wildcards).
 pub fn under(dir_param: &str) -> String {
-    format!("(i.dir = {dir_param} OR substr(i.dir, 1, length({dir_param}) + 1) = {dir_param} || '/' OR {dir_param} = '')")
+    format!(
+        "(i.dir = {dir_param} OR substr(i.dir, 1, length({dir_param}) + 1) = {dir_param} || '/' OR {dir_param} = '')"
+    )
 }

@@ -19,7 +19,13 @@ pub type Init<'a> = &'a dyn Fn(&Connection) -> Result<()>;
 
 impl Db {
     /// Opens the database, applies `migrations` (index = user_version), and opens `readers` read connections.
-    pub fn open(path: &Path, migrations: &[&str], readers: usize, durable: bool, init: Option<Init<'_>>) -> Result<Arc<Db>> {
+    pub fn open(
+        path: &Path,
+        migrations: &[&str],
+        readers: usize,
+        durable: bool,
+        init: Option<Init<'_>>,
+    ) -> Result<Arc<Db>> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
@@ -47,7 +53,11 @@ impl Db {
             }
             reads.push(Mutex::new(r));
         }
-        Ok(Arc::new(Db { write: Mutex::new(w), reads, next: AtomicUsize::new(0) }))
+        Ok(Arc::new(Db {
+            write: Mutex::new(w),
+            reads,
+            next: AtomicUsize::new(0),
+        }))
     }
 
     /// Runs `f` with the write connection on a blocking thread.
@@ -100,7 +110,8 @@ fn migrate(c: &mut Connection, migrations: &[&str]) -> Result<()> {
     let have: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in migrations.iter().enumerate().skip(have as usize) {
         let tx = c.transaction()?;
-        tx.execute_batch(sql).with_context(|| format!("migration {}", i + 1))?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {}", i + 1))?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
         tracing::info!("database migrated to version {}", i + 1);
@@ -120,5 +131,8 @@ pub fn id_list(ids: &[i64]) -> String {
     if ids.is_empty() {
         return "NULL".into();
     }
-    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+    ids.iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }

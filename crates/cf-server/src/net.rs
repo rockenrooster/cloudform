@@ -23,7 +23,9 @@ fn nets(list: &[String]) -> Vec<IpNet> {
     list.iter()
         .filter_map(|s| {
             let s = s.trim();
-            s.parse::<IpNet>().ok().or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
+            s.parse::<IpNet>()
+                .ok()
+                .or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
         })
         .collect()
 }
@@ -37,13 +39,20 @@ fn canonical(ip: IpAddr) -> IpAddr {
 
 /// Resolves the caller. Forwarding headers are believed only from `trusted_proxies`; a request that
 /// carries them from anyone else is treated as coming from outside (fail closed).
-pub fn resolve(peer: IpAddr, headers: &HeaderMap, home_networks: &[String], trusted_proxies: &[String]) -> (Client, bool) {
+pub fn resolve(
+    peer: IpAddr,
+    headers: &HeaderMap,
+    home_networks: &[String],
+    trusted_proxies: &[String],
+) -> (Client, bool) {
     let peer = canonical(peer);
     let trusted = nets(trusted_proxies);
     let home = nets(home_networks);
     let is_trusted = |ip: &IpAddr| trusted.iter().any(|n| n.contains(ip));
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let has_fwd = forwarded.is_some() || headers.contains_key("forwarded") || headers.contains_key("x-real-ip");
+    let has_fwd = forwarded.is_some()
+        || headers.contains_key("forwarded")
+        || headers.contains_key("x-real-ip");
 
     if is_trusted(&peer) {
         // Walk X-Forwarded-For right to left, skipping our own proxies.
@@ -71,9 +80,23 @@ pub fn resolve(peer: IpAddr, headers: &HeaderMap, home_networks: &[String], trus
     }
     if has_fwd {
         // An unknown proxy: we can't see the real client, so never treat it as home.
-        return (Client { ip: peer, home: false, https: false }, true);
+        return (
+            Client {
+                ip: peer,
+                home: false,
+                https: false,
+            },
+            true,
+        );
     }
-    (Client { ip: peer, home: home.iter().any(|n| n.contains(&peer)), https: false }, false)
+    (
+        Client {
+            ip: peer,
+            home: home.iter().any(|n| n.contains(&peer)),
+            https: false,
+        },
+        false,
+    )
 }
 
 pub fn client(app: &App, parts: &Parts) -> Client {
@@ -90,7 +113,9 @@ pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
     let (c, untrusted) = resolve(peer, headers, &s.home_networks, &s.trusted_proxies);
     drop(s);
     if untrusted {
-        *app.untrusted_proxy.lock().unwrap_or_else(|p| p.into_inner()) = Some((canonical(peer), now_ms()));
+        *app.untrusted_proxy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((canonical(peer), now_ms()));
     }
     c
 }
@@ -120,9 +145,19 @@ mod tests {
 
     #[test]
     fn direct_lan_is_home() {
-        let (c, u) = resolve("192.168.1.20".parse().unwrap(), &HeaderMap::new(), &defaults(), &[]);
+        let (c, u) = resolve(
+            "192.168.1.20".parse().unwrap(),
+            &HeaderMap::new(),
+            &defaults(),
+            &[],
+        );
         assert!(c.home && !u);
-        let (c, _) = resolve("203.0.113.9".parse().unwrap(), &HeaderMap::new(), &defaults(), &[]);
+        let (c, _) = resolve(
+            "203.0.113.9".parse().unwrap(),
+            &HeaderMap::new(),
+            &defaults(),
+            &[],
+        );
         assert!(!c.home);
     }
 
@@ -137,15 +172,31 @@ mod tests {
     #[test]
     fn trusted_proxy_reveals_internet_client() {
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 192.168.1.2"));
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 192.168.1.2"),
+        );
         h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        let (c, u) = resolve("192.168.1.2".parse().unwrap(), &h, &defaults(), &["192.168.1.2".into()]);
+        let (c, u) = resolve(
+            "192.168.1.2".parse().unwrap(),
+            &h,
+            &defaults(),
+            &["192.168.1.2".into()],
+        );
         assert_eq!(c.ip, "203.0.113.9".parse::<IpAddr>().unwrap());
         assert!(!c.home && c.https && !u);
         // Spoofed left-most entries don't matter: the right-most untrusted hop wins.
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.50, 203.0.113.9"));
-        let (c, _) = resolve("192.168.1.2".parse().unwrap(), &h, &defaults(), &["192.168.1.2".into()]);
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.168.1.50, 203.0.113.9"),
+        );
+        let (c, _) = resolve(
+            "192.168.1.2".parse().unwrap(),
+            &h,
+            &defaults(),
+            &["192.168.1.2".into()],
+        );
         assert!(!c.home);
     }
 }

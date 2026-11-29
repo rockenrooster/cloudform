@@ -29,7 +29,7 @@ fn csp() -> &'static str {
                 let body_start = &after[open_end + 1..];
                 let Some(close) = body_start.find("</script>") else { break };
                 if !tag.contains("src=") {
-                    let digest = Sha256::digest(body_start[..close].as_bytes());
+                    let digest = Sha256::digest(&body_start.as_bytes()[..close]);
                     hashes.push_str(&format!(" 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(digest)));
                 }
                 rest = &body_start[close..];
@@ -48,7 +48,15 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     }
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") {
-        return (StatusCode::NOT_FOUND, axum::Json(cf_proto::ApiError { error: "not_found".into(), message: "No such API route.".into(), detail: None })).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(cf_proto::ApiError {
+                error: "not_found".into(),
+                message: "No such API route.".into(),
+                detail: None,
+            }),
+        )
+            .into_response();
     }
     let (file, name, fallback) = match Assets::get(path).filter(|_| !path.is_empty()) {
         Some(f) => (Some(f), path.to_string(), false),
@@ -64,16 +72,30 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     let mime = mime_guess::from_path(&name).first_or_octet_stream();
     let mut r = Response::new(Body::from(file.data.into_owned()));
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
-    let cache = if name.starts_with("_app/immutable/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(mime.as_ref())
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    let cache = if name.starts_with("_app/immutable/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    if fallback || name.ends_with(".html") {
-        if let Ok(v) = HeaderValue::from_str(csp()) {
-            h.insert(header::CONTENT_SECURITY_POLICY, v);
-        }
+    if (fallback || name.ends_with(".html"))
+        && let Ok(v) = HeaderValue::from_str(csp())
+    {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     r
 }

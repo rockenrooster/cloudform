@@ -44,7 +44,11 @@ impl Library {
         std::fs::read_to_string(self.marker())
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("marker").and_then(|m| m.as_str()).map(|m| m == self.marker_id))
+            .and_then(|v| {
+                v.get("marker")
+                    .and_then(|m| m.as_str())
+                    .map(|m| m == self.marker_id)
+            })
             .unwrap_or(false)
     }
 
@@ -59,7 +63,10 @@ impl Library {
             "server": server_id,
             "note": "Cloudform keeps backups in progress and its trash here. Safe to leave alone."
         });
-        crate::fsutil::write_atomic(&self.marker(), serde_json::to_string_pretty(&body)?.as_bytes())
+        crate::fsutil::write_atomic(
+            &self.marker(),
+            serde_json::to_string_pretty(&body)?.as_bytes(),
+        )
     }
 
     /// Ensures this library can take writes now: writable, online, enough room for `need` more bytes.
@@ -71,7 +78,10 @@ impl Library {
             return Err(AppError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 cf_proto::codes::LIBRARY_OFFLINE,
-                format!("The drive for \"{}\" isn't connected to the PC. Backups are paused until it's back.", self.name),
+                format!(
+                    "The drive for \"{}\" isn't connected to the PC. Backups are paused until it's back.",
+                    self.name
+                ),
             ));
         }
         if let Some(free) = free_space(&self.path) {
@@ -104,11 +114,17 @@ pub fn human_bytes(b: u64) -> String {
 }
 
 pub fn load(c: &Connection, id: i64) -> Result<Option<Library>> {
-    Ok(c.query_row("SELECT id, name, path, writable, marker_id FROM libraries WHERE id = ?1", [id], row).optional()?)
+    Ok(c.query_row(
+        "SELECT id, name, path, writable, marker_id FROM libraries WHERE id = ?1",
+        [id],
+        row,
+    )
+    .optional()?)
 }
 
 pub fn all(c: &Connection) -> Result<Vec<Library>> {
-    let mut st = c.prepare("SELECT id, name, path, writable, marker_id FROM libraries ORDER BY id")?;
+    let mut st =
+        c.prepare("SELECT id, name, path, writable, marker_id FROM libraries ORDER BY id")?;
     let rows = st.query_map([], row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
@@ -141,20 +157,34 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
 
 /// Normalizes a relative path to `/`-separated without leading/trailing slashes.
 pub fn norm_rel(rel: &str) -> String {
-    rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
+    rel.split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// `path` relative to `root`, `/`-separated.
 pub fn rel_of(root: &Path, path: &Path) -> Option<String> {
     let r = path.strip_prefix(root).ok()?;
-    Some(r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    Some(
+        r.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
 }
 
 /// Makes a name safe as a Windows file name.
 pub fn sanitize_name(name: &str) -> String {
     let mut s: String = name
         .chars()
-        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     while s.ends_with('.') || s.ends_with(' ') {
         s.pop();
@@ -162,7 +192,9 @@ pub fn sanitize_name(name: &str) -> String {
     let s = s.trim_start().to_string();
     let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
     if s.is_empty() {
         "file".into()
     } else if reserved {
@@ -215,7 +247,8 @@ pub fn move_no_replace(from: &Path, to: &Path) -> Result<()> {
     if to.exists() {
         anyhow::bail!("{} already exists", to.display());
     }
-    crate::fsutil::rename_no_replace(from, to).with_context(|| format!("move {} -> {}", from.display(), to.display()))
+    crate::fsutil::rename_no_replace(from, to)
+        .with_context(|| format!("move {} -> {}", from.display(), to.display()))
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {
@@ -225,7 +258,9 @@ pub fn free_space(path: &Path) -> Option<u64> {
 #[cfg(windows)]
 fn hide(p: &Path) {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW,
+    };
     let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         let a = GetFileAttributesW(w.as_ptr());
@@ -265,12 +300,30 @@ mod tests {
     #[test]
     fn free_name_adds_tag_then_counter() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG.jpg");
+        assert_eq!(
+            free_name(d.path(), "IMG.jpg", Some("Pixel"))
+                .file_name()
+                .unwrap(),
+            "IMG.jpg"
+        );
         std::fs::write(d.path().join("IMG.jpg"), b"1").unwrap();
-        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG (Pixel).jpg");
+        assert_eq!(
+            free_name(d.path(), "IMG.jpg", Some("Pixel"))
+                .file_name()
+                .unwrap(),
+            "IMG (Pixel).jpg"
+        );
         std::fs::write(d.path().join("IMG (Pixel).jpg"), b"2").unwrap();
-        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG (Pixel) (2).jpg");
-        assert_eq!(free_name(d.path(), "IMG.jpg", None).file_name().unwrap(), "IMG (2).jpg");
+        assert_eq!(
+            free_name(d.path(), "IMG.jpg", Some("Pixel"))
+                .file_name()
+                .unwrap(),
+            "IMG (Pixel) (2).jpg"
+        );
+        assert_eq!(
+            free_name(d.path(), "IMG.jpg", None).file_name().unwrap(),
+            "IMG (2).jpg"
+        );
     }
 
     #[test]

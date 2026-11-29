@@ -36,7 +36,11 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "cloudform", version, about = "Photo backup, gallery and sharing for your family")]
+#[command(
+    name = "cloudform",
+    version,
+    about = "Photo backup, gallery and sharing for your family"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -112,16 +116,24 @@ enum Cmd {
 }
 
 fn default_data_dir() -> PathBuf {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("Cloudform")).unwrap_or_else(|| PathBuf::from("cloudform-data"))
+    std::env::var_os("ProgramData")
+        .map(|p| PathBuf::from(p).join("Cloudform"))
+        .unwrap_or_else(|| PathBuf::from("cloudform-data"))
 }
 
 fn default_install_dir() -> PathBuf {
-    std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Cloudform")).unwrap_or_else(|| PathBuf::from("cloudform-install"))
+    std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join("Cloudform"))
+        .unwrap_or_else(|| PathBuf::from("cloudform-install"))
 }
 
-fn init_logs(dir: Option<&std::path::Path>, console: bool) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+fn init_logs(
+    dir: Option<&std::path::Path>,
+    console: bool,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
-    let filter = EnvFilter::try_from_env("CLOUDFORM_LOG").unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn,hyper=warn"));
+    let filter = EnvFilter::try_from_env("CLOUDFORM_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn,hyper=warn"));
     let (file_layer, guard) = match dir {
         Some(d) => {
             let _ = std::fs::create_dir_all(d);
@@ -142,33 +154,64 @@ fn init_logs(dir: Option<&std::path::Path>, console: bool) -> Option<tracing_app
         None => (None, None),
     };
     let console_layer = console.then(|| fmt::layer().with_writer(std::io::stderr));
-    let _ = tracing_subscriber::registry().with(filter).with(file_layer).with(console_layer).try_init();
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(file_layer)
+        .with(console_layer)
+        .try_init();
     guard
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let cmd = cli.cmd.unwrap_or(Cmd::Serve { common: Common { data_dir: default_data_dir(), listen: "0.0.0.0:8420".parse()? }, cache_dir: None });
+    let cmd = cli.cmd.unwrap_or(Cmd::Serve {
+        common: Common {
+            data_dir: default_data_dir(),
+            listen: "0.0.0.0:8420".parse()?,
+        },
+        cache_dir: None,
+    });
     match cmd {
         Cmd::Worker => cf_media::worker::serve(),
         Cmd::Serve { common, cache_dir } => {
             let _g = init_logs(Some(&common.data_dir.join("logs")), true);
-            let code = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(common, cache_dir))?;
+            let code = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(serve(common, cache_dir))?;
             drop(_g);
             std::process::exit(code);
         }
-        Cmd::Supervise { common, install_dir } => {
+        Cmd::Supervise {
+            common,
+            install_dir,
+        } => {
             let _g = init_logs(Some(&common.data_dir.join("logs")), true);
             supervisor::ensure_not_running_twice(common.listen)?;
             let stop = Arc::new(AtomicBool::new(false));
             ctrlc_flag(stop.clone());
-            supervisor::run(supervisor::Config { install: install_dir, data: common.data_dir, listen: common.listen, console: true }, stop)
+            supervisor::run(
+                supervisor::Config {
+                    install: install_dir,
+                    data: common.data_dir,
+                    listen: common.listen,
+                    console: true,
+                },
+                stop,
+            )
         }
-        Cmd::Service { common, install_dir } => {
+        Cmd::Service {
+            common,
+            install_dir,
+        } => {
             let _g = init_logs(Some(&common.data_dir.join("logs")), false);
             #[cfg(windows)]
             {
-                service::run_service_with(service::ServiceArgs { data: common.data_dir, install: install_dir, listen: common.listen })
+                service::run_service_with(service::ServiceArgs {
+                    data: common.data_dir,
+                    install: install_dir,
+                    listen: common.listen,
+                })
             }
             #[cfg(not(windows))]
             {
@@ -176,7 +219,10 @@ fn main() -> Result<()> {
                 service::run_service()
             }
         }
-        Cmd::Install { common, install_dir } => {
+        Cmd::Install {
+            common,
+            install_dir,
+        } => {
             #[cfg(windows)]
             {
                 service::install(&install_dir, &common.data_dir, common.listen)
@@ -208,29 +254,39 @@ fn main() -> Result<()> {
                 anyhow::bail!("grant is Windows-only")
             }
         }
-        Cmd::ResetPassword { username, data_dir, reset_mfa } => reset_password(&data_dir, &username, reset_mfa),
+        Cmd::ResetPassword {
+            username,
+            data_dir,
+            reset_mfa,
+        } => reset_password(&data_dir, &username, reset_mfa),
         Cmd::Snapshot { data_dir } => {
             let _g = init_logs(None, true);
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
-                let app = app::App::open(app::AppConfig {
-                    data_dir,
-                    cache_dir: None,
-                    install_dir: None,
-                    supervised: false,
-                    worker_program: std::env::current_exe()?,
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    let app = app::App::open(app::AppConfig {
+                        data_dir,
+                        cache_dir: None,
+                        install_dir: None,
+                        supervised: false,
+                        worker_program: std::env::current_exe()?,
+                    })
+                    .await?;
+                    let p = tasks::snapshot(&app).await?;
+                    println!("Snapshot written: {}", p.display());
+                    Ok(())
                 })
-                .await?;
-                let p = tasks::snapshot(&app).await?;
-                println!("Snapshot written: {}", p.display());
-                Ok(())
-            })
         }
     }
 }
 
 fn ctrlc_flag(flag: Arc<AtomicBool>) {
     std::thread::spawn(move || {
-        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
             rt.block_on(async {
                 let _ = tokio::signal::ctrl_c().await;
             });
@@ -253,8 +309,15 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     if app.settings().keep_awake {
         fsutil::keep_awake();
     }
-    let listener = tokio::net::TcpListener::bind(common.listen).await.with_context(|| format!("listen on {}", common.listen))?;
-    tracing::info!("Cloudform {} listening on http://{} (data: {})", app::VERSION, common.listen, common.data_dir.display());
+    let listener = tokio::net::TcpListener::bind(common.listen)
+        .await
+        .with_context(|| format!("listen on {}", common.listen))?;
+    tracing::info!(
+        "Cloudform {} listening on http://{} (data: {})",
+        app::VERSION,
+        common.listen,
+        common.data_dir.display()
+    );
     scanner::start(&app);
     tasks::start(&app);
     if supervised {
@@ -273,9 +336,12 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         }
     });
     let router = api::router(app.clone());
-    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(app.shutdown.clone().cancelled_owned())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(app.shutdown.clone().cancelled_owned())
+    .await?;
     tracing::info!("Cloudform stopped");
     Ok(app.exit_code.load(Ordering::SeqCst))
 }
@@ -286,12 +352,24 @@ fn reset_password(data_dir: &std::path::Path, username: &str, reset_mfa: bool) -
     let pw = app::random_token(12);
     let hash = auth::hash_password(&pw)?;
     let n = db.write_blocking(|c| {
-        let n = c.execute("UPDATE users SET password_hash = ?2 WHERE username = ?1", rusqlite::params![username, hash])?;
+        let n = c.execute(
+            "UPDATE users SET password_hash = ?2 WHERE username = ?1",
+            rusqlite::params![username, hash],
+        )?;
         if reset_mfa {
-            c.execute("UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE username = ?1", [username])?;
-            c.execute("DELETE FROM passkeys WHERE user_id = (SELECT id FROM users WHERE username = ?1)", [username])?;
+            c.execute(
+                "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE username = ?1",
+                [username],
+            )?;
+            c.execute(
+                "DELETE FROM passkeys WHERE user_id = (SELECT id FROM users WHERE username = ?1)",
+                [username],
+            )?;
         }
-        c.execute("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?1)", [username])?;
+        c.execute(
+            "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?1)",
+            [username],
+        )?;
         Ok(n)
     })?;
     if n == 0 {

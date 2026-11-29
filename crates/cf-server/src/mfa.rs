@@ -19,8 +19,16 @@ pub fn new_secret() -> Vec<u8> {
 
 pub fn totp(secret: Vec<u8>, account: &str, issuer: &str) -> Result<TOTP> {
     let account = account.replace(':', "");
-    TOTP::new(Algorithm::SHA1, 6, 1, 30, secret, Some(issuer.replace(':', "")), account)
-        .map_err(|e| anyhow::anyhow!("totp: {e}"))
+    TOTP::new(
+        Algorithm::SHA1,
+        6,
+        1,
+        30,
+        secret,
+        Some(issuer.replace(':', "")),
+        account,
+    )
+    .map_err(|e| anyhow::anyhow!("totp: {e}"))
 }
 
 /// Remembers the last accepted step per user so a code can't be replayed.
@@ -32,8 +40,12 @@ pub fn check_code(user_id: i64, secret_hex: &str, code: &str) -> bool {
     if code.len() != 6 {
         return false;
     }
-    let Ok(secret) = hex::decode(secret_hex) else { return false };
-    let Ok(t) = totp(secret, "x", "Cloudform") else { return false };
+    let Ok(secret) = hex::decode(secret_hex) else {
+        return false;
+    };
+    let Ok(t) = totp(secret, "x", "Cloudform") else {
+        return false;
+    };
     let now = (now_ms() / 1000) as u64;
     for skew in [0i64, -1, 1] {
         let at = (now as i64 + skew * 30) as u64;
@@ -58,7 +70,9 @@ pub fn regenerate_recovery_codes(c: &Connection, user_id: i64) -> Result<Vec<Str
     let mut rng = rand::thread_rng();
     let codes: Vec<String> = (0..10)
         .map(|_| {
-            let s: String = (0..8).map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char).collect();
+            let s: String = (0..8)
+                .map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char)
+                .collect();
             format!("{}-{}", &s[..4], &s[4..])
         })
         .collect();
@@ -73,7 +87,10 @@ pub fn regenerate_recovery_codes(c: &Connection, user_id: i64) -> Result<Vec<Str
 }
 
 fn normalize(code: &str) -> String {
-    code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+    code.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
 }
 
 /// Uses up a recovery code if it matches one.
@@ -82,12 +99,18 @@ pub fn use_recovery_code(c: &Connection, user_id: i64, code: &str) -> Result<boo
     if code.len() != 8 {
         return Ok(false);
     }
-    let mut st = c.prepare("SELECT id, code_hash FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL")?;
-    let rows: Vec<(i64, String)> =
-        st.query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut st = c.prepare(
+        "SELECT id, code_hash FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+    )?;
+    let rows: Vec<(i64, String)> = st
+        .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     for (id, h) in rows {
         if verify_password(&h, &code) {
-            c.execute("UPDATE recovery_codes SET used_at = ?2 WHERE id = ?1", params![id, now_ms()])?;
+            c.execute(
+                "UPDATE recovery_codes SET used_at = ?2 WHERE id = ?1",
+                params![id, now_ms()],
+            )?;
             return Ok(true);
         }
     }
@@ -121,7 +144,9 @@ mod tests {
         let hexs = hex::encode(&secret);
         assert!(check_code(7, &hexs, &code));
         assert!(!check_code(7, &hexs, &code), "replay must fail");
-        assert!(!check_code(8, &hexs, "000000") || t.generate((now_ms() / 1000) as u64) == "000000");
+        assert!(
+            !check_code(8, &hexs, "000000") || t.generate((now_ms() / 1000) as u64) == "000000"
+        );
         assert!(t.get_url().starts_with("otpauth://totp/"));
     }
 

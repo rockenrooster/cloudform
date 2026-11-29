@@ -49,7 +49,11 @@ impl Scanner {
     }
 
     pub fn is_scanning(&self) -> bool {
-        !self.scanning.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+        !self
+            .scanning
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
     }
 }
 
@@ -89,14 +93,27 @@ pub fn path_uid(lib_id: i64, rel: &str) -> String {
 /// present themselves as NTFS (drive pools) don't. Writable libraries are probed for real;
 /// read-only ones trust the volume's capability flags.
 pub fn ids_stable(app: &App, lib: &Library) -> bool {
-    if let Some(v) = app.scanner.stable.lock().unwrap_or_else(|p| p.into_inner()).get(&lib.id) {
+    if let Some(v) = app
+        .scanner
+        .stable
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&lib.id)
+    {
         return *v;
     }
     let v = volume_looks_stable(&lib.path) && (!lib.writable || probe_ids(lib));
     if !v {
-        tracing::info!("{}: file ids change on rename on this drive; tracking files by path", lib.name);
+        tracing::info!(
+            "{}: file ids change on rename on this drive; tracking files by path",
+            lib.name
+        );
     }
-    app.scanner.stable.lock().unwrap_or_else(|p| p.into_inner()).insert(lib.id, v);
+    app.scanner
+        .stable
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(lib.id, v);
     v
 }
 
@@ -106,7 +123,10 @@ fn probe_ids(lib: &Library) -> bool {
         return false;
     }
     let tag = crate::app::random_hex(6);
-    let (a, b) = (dir.join(format!("idprobe-{tag}-a")), dir.join(format!("idprobe-{tag}-b")));
+    let (a, b) = (
+        dir.join(format!("idprobe-{tag}-a")),
+        dir.join(format!("idprobe-{tag}-b")),
+    );
     let same = (|| -> Option<bool> {
         std::fs::write(&a, b"probe").ok()?;
         let one = file_id::get_file_id(&a).ok()?;
@@ -161,10 +181,29 @@ fn volume_looks_stable(_path: &Path) -> bool {
     true
 }
 
+/// Files whose path vanished, by (size, modified time): candidates for a rename or move.
+type Lost<T> = HashMap<(u64, i64), Vec<(String, T)>>;
+
+/// The vanished file that a new file most likely is: same size and modified time, preferring
+/// the same name (a move), else the only candidate (a rename). Ambiguous matches are skipped.
+fn take_match<T>(lost: &mut Lost<T>, name: &str, size: u64, mtime: i64) -> Option<T> {
+    let v = lost.get_mut(&(size, mtime))?;
+    let i = v
+        .iter()
+        .position(|(n, _)| n == name)
+        .or((v.len() == 1).then_some(0))?;
+    Some(v.swap_remove(i).1)
+}
+
 fn existing_uid(app: &App, lib_id: i64, rel: &str) -> Option<String> {
     app.cache
         .read_blocking(|c| {
-            Ok(c.query_row("SELECT uid FROM items WHERE library_id = ?1 AND path = ?2", params![lib_id, rel], |r| r.get(0)).optional()?)
+            Ok(c.query_row(
+                "SELECT uid FROM items WHERE library_id = ?1 AND path = ?2",
+                params![lib_id, rel],
+                |r| r.get(0),
+            )
+            .optional()?)
         })
         .ok()
         .flatten()
@@ -232,10 +271,17 @@ pub fn watch(app: &Arc<App>, lib: &Library) {
         }
     };
     if let Err(e) = w.watch(&lib.path, RecursiveMode::Recursive) {
-        tracing::warn!("can't watch {} ({e}); changes are picked up by the nightly rescan", lib.path.display());
+        tracing::warn!(
+            "can't watch {} ({e}); changes are picked up by the nightly rescan",
+            lib.path.display()
+        );
         return;
     }
-    app.scanner.watchers.lock().unwrap_or_else(|p| p.into_inner()).insert(lib.id, w);
+    app.scanner
+        .watchers
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(lib.id, w);
     let app = app.clone();
     let lib_id = lib.id;
     tokio::spawn(async move {
@@ -250,7 +296,9 @@ pub fn watch(app: &Arc<App>, lib: &Library) {
                     Err(_) => break,
                 }
             }
-            let Ok(Some(lib)) = app.state.read(move |c| library::load(c, lib_id)).await else { return };
+            let Ok(Some(lib)) = app.state.read(move |c| library::load(c, lib_id)).await else {
+                return;
+            };
             let mut paths = HashSet::new();
             let mut rescan = false;
             for e in events {
@@ -264,7 +312,11 @@ pub fn watch(app: &Arc<App>, lib: &Library) {
                     Err(_) => rescan = true,
                 }
             }
-            let r = if rescan { full_scan(&app, &lib).await } else { apply_paths(&app, &lib, paths).await };
+            let r = if rescan {
+                full_scan(&app, &lib).await
+            } else {
+                apply_paths(&app, &lib, paths).await
+            };
             if let Err(e) = r {
                 tracing::warn!("watch update for {} failed: {e:#}", lib.name);
             }
@@ -273,7 +325,11 @@ pub fn watch(app: &Arc<App>, lib: &Library) {
 }
 
 pub fn unwatch(app: &App, lib_id: i64) {
-    app.scanner.watchers.lock().unwrap_or_else(|p| p.into_inner()).remove(&lib_id);
+    app.scanner
+        .watchers
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&lib_id);
 }
 
 async fn apply_paths(app: &Arc<App>, lib: &Library, paths: HashSet<PathBuf>) -> Result<()> {
@@ -283,7 +339,11 @@ async fn apply_paths(app: &Arc<App>, lib: &Library, paths: HashSet<PathBuf>) -> 
         if p.starts_with(&internal) || !p.starts_with(&lib.path) {
             continue;
         }
-        if p.exists() { present.push(p) } else { gone.push(p) }
+        if p.exists() {
+            present.push(p)
+        } else {
+            gone.push(p)
+        }
     }
     if !ids_stable(app, lib) && !gone.is_empty() && !present.is_empty() {
         carry_over(app, lib, &present, &gone).await?;
@@ -308,10 +368,15 @@ async fn apply_paths(app: &Arc<App>, lib: &Library, paths: HashSet<PathBuf>) -> 
 /// On drives without stable file ids, an Explorer rename arrives as "old path gone, new path
 /// appeared". Rows move to the new path (keeping their uid, so albums and favorites follow)
 /// when name, size and modified time match.
-async fn carry_over(app: &Arc<App>, lib: &Library, present: &[PathBuf], gone: &[PathBuf]) -> Result<()> {
+async fn carry_over(
+    app: &Arc<App>,
+    lib: &Library,
+    present: &[PathBuf],
+    gone: &[PathBuf],
+) -> Result<()> {
     let (app2, lib2, present, gone) = (app.clone(), lib.clone(), present.to_vec(), gone.to_vec());
     let moves: Vec<(String, String)> = tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>> {
-        let mut lost: HashMap<(String, u64, i64), Vec<String>> = HashMap::new();
+        let mut lost: Lost<String> = HashMap::new();
         for g in &gone {
             let Some(rel) = rel_of(&lib2.path, g) else { continue };
             let rows: Vec<(String, String, i64, i64)> = app2.cache.read_blocking(|c| {
@@ -323,7 +388,7 @@ async fn carry_over(app: &Arc<App>, lib: &Library, present: &[PathBuf], gone: &[
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
             })?;
             for (path, name, size, mtime) in rows {
-                lost.entry((name, size as u64, mtime)).or_default().push(path);
+                lost.entry((size as u64, mtime)).or_default().push((name, path));
             }
         }
         if lost.is_empty() {
@@ -347,7 +412,7 @@ async fn carry_over(app: &Arc<App>, lib: &Library, present: &[PathBuf], gone: &[
                     continue;
                 }
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(old) = lost.get_mut(&(name, md.len(), mtime_ms(&md))).and_then(|v| v.pop()) {
+                if let Some(old) = take_match(&mut lost, &name, md.len(), mtime_ms(&md)) {
                     moves.push((old, rel));
                 }
             }
@@ -426,7 +491,11 @@ pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
     let (app, rel) = (app.clone(), rel.to_string());
     tokio::spawn(async move {
         let r = async {
-            let lib = app.state.read(move |c| library::load(c, lib_id)).await?.context("library gone")?;
+            let lib = app
+                .state
+                .read(move |c| library::load(c, lib_id))
+                .await?
+                .context("library gone")?;
             index_one(&app, &lib, &rel, origin).await
         }
         .await;
@@ -441,7 +510,9 @@ pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
 fn ledger_origins(app: &App, lib_id: i64) -> Result<HashMap<String, i64>> {
     app.state.read_blocking(|c| {
         let mut st = c.prepare("SELECT rel_path, device_id FROM ledger WHERE library_id = ?1")?;
-        let rows = st.query_map([lib_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let rows = st.query_map([lib_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
         Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
     })
 }
@@ -455,10 +526,21 @@ struct Found {
     mime: &'static str,
 }
 
-fn upsert(c: &Connection, app: &App, lib_id: i64, f: &Found, origin: Option<i64>, scan_gen: i64) -> Result<()> {
+fn upsert(
+    c: &Connection,
+    app: &App,
+    lib_id: i64,
+    f: &Found,
+    origin: Option<i64>,
+    scan_gen: i64,
+) -> Result<()> {
     // A different file now has this path (replaced in Explorer): drop the old row first.
     let other: Option<String> = c
-        .query_row("SELECT uid FROM items WHERE library_id = ?1 AND path = ?2 AND uid != ?3", params![lib_id, f.rel, f.uid], |r| r.get(0))
+        .query_row(
+            "SELECT uid FROM items WHERE library_id = ?1 AND path = ?2 AND uid != ?3",
+            params![lib_id, f.rel, f.uid],
+            |r| r.get(0),
+        )
         .optional()?;
     if let Some(old) = other {
         delete_uid(c, app, &old)?;
@@ -467,11 +549,15 @@ fn upsert(c: &Connection, app: &App, lib_id: i64, f: &Found, origin: Option<i64>
         Some((d, n)) => (d.to_string(), n.to_string()),
         None => (String::new(), f.rel.clone()),
     };
-    let tz = local_offset(f.mtime);
+    // Until the worker reads the real date: a date in the file name, else the modified time.
+    let named = crate::ingest::name_date(&name);
+    let taken = named.unwrap_or(f.mtime);
+    let tz = local_offset(taken);
     let seq = app.next_seq();
     c.execute(
-        "INSERT INTO items(uid, library_id, path, dir, name, kind, size, mtime, taken_at, tz, month, mime, work, seq, scan_gen, origin_device)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14)
+        "INSERT INTO items(uid, library_id, path, dir, name, kind, size, mtime, taken_at, tz, month, mime, work, seq, scan_gen,
+                           origin_device, date_source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?15, ?9, ?10, ?11, 1, ?12, ?13, ?14, ?16)
          ON CONFLICT(uid) DO UPDATE SET
            work = CASE WHEN items.size != excluded.size OR items.mtime != excluded.mtime THEN 1 ELSE items.work END,
            seq = CASE WHEN items.library_id != excluded.library_id OR items.path != excluded.path
@@ -489,11 +575,13 @@ fn upsert(c: &Connection, app: &App, lib_id: i64, f: &Found, origin: Option<i64>
             f.size as i64,
             f.mtime,
             tz,
-            month_key(f.mtime, tz),
+            month_key(taken, tz),
             f.mime,
             seq,
             scan_gen,
-            origin
+            origin,
+            taken,
+            if named.is_some() { "filename" } else { "file" }
         ],
     )?;
     c.execute("DELETE FROM tombstones WHERE uid = ?1", [&f.uid])?;
@@ -517,7 +605,11 @@ fn stat(lib: &Library, path: &Path, stable: bool, existing: Option<String>) -> O
         return None;
     }
     let rel = rel_of(&lib.path, path)?;
-    let uid = if stable { file_uid(path)? } else { existing.unwrap_or_else(|| path_uid(lib.id, &rel)) };
+    let uid = if stable {
+        file_uid(path)?
+    } else {
+        existing.unwrap_or_else(|| path_uid(lib.id, &rel))
+    };
     Some(Found {
         rel,
         uid,
@@ -528,12 +620,21 @@ fn stat(lib: &Library, path: &Path, stable: bool, existing: Option<String>) -> O
     })
 }
 
-pub async fn index_one(app: &Arc<App>, lib: &Library, rel: &str, origin: Option<i64>) -> Result<()> {
+pub async fn index_one(
+    app: &Arc<App>,
+    lib: &Library,
+    rel: &str,
+    origin: Option<i64>,
+) -> Result<()> {
     let path = library::safe_join(&lib.path, rel).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (lib2, app3, rel3) = (lib.clone(), app.clone(), rel.to_string());
     let found = tokio::task::spawn_blocking(move || {
         let stable = ids_stable(&app3, &lib2);
-        let existing = if stable { None } else { existing_uid(&app3, lib2.id, &rel3) };
+        let existing = if stable {
+            None
+        } else {
+            existing_uid(&app3, lib2.id, &rel3)
+        };
         stat(&lib2, &path, stable, existing)
     })
     .await?;
@@ -544,20 +645,31 @@ pub async fn index_one(app: &Arc<App>, lib: &Library, rel: &str, origin: Option<
             let (rel, lib_id) = (found.rel.clone(), lib.id);
             app.state
                 .read(move |c| {
-                    Ok(c.query_row("SELECT device_id FROM ledger WHERE library_id = ?1 AND rel_path = ?2", params![lib_id, rel], |r| r.get(0))
-                        .optional()?)
+                    Ok(c.query_row(
+                        "SELECT device_id FROM ledger WHERE library_id = ?1 AND rel_path = ?2",
+                        params![lib_id, rel],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
                 })
                 .await?
         }
     };
     let (app2, lib_id) = (app.clone(), lib.id);
     let generation = current_gen(app, lib.id).await;
-    app.cache.write(move |c| upsert(c, &app2, lib_id, &found, origin, generation)).await?;
+    app.cache
+        .write(move |c| upsert(c, &app2, lib_id, &found, origin, generation))
+        .await?;
     Ok(())
 }
 
 async fn current_gen(app: &Arc<App>, lib_id: i64) -> i64 {
-    *app.scanner.last_full_scan.lock().unwrap_or_else(|p| p.into_inner()).get(&lib_id).unwrap_or(&0)
+    *app.scanner
+        .last_full_scan
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&lib_id)
+        .unwrap_or(&0)
 }
 
 /// Removes the row for `rel`, or every row below it when `rel` was a folder.
@@ -584,7 +696,12 @@ pub async fn remove_prefix(app: &Arc<App>, lib_id: i64, rel: &str) -> Result<()>
 }
 
 /// Walks one subtree and indexes every media file in it (no deletions).
-async fn scan_tree(app: &Arc<App>, lib: &Library, root: &Path, generation: Option<i64>) -> Result<()> {
+async fn scan_tree(
+    app: &Arc<App>,
+    lib: &Library,
+    root: &Path,
+    generation: Option<i64>,
+) -> Result<()> {
     let (app2, lib2, root) = (app.clone(), lib.clone(), root.to_path_buf());
     let generation = match generation {
         Some(g) => g,
@@ -594,19 +711,34 @@ async fn scan_tree(app: &Arc<App>, lib: &Library, root: &Path, generation: Optio
         let origins = ledger_origins(&app2, lib2.id)?;
         let stable = ids_stable(&app2, &lib2);
         let mut batch = vec![];
-        for e in walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
-            e.depth() == 0 || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy()))
-        }) {
+        for e in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy()))
+            })
+        {
             let Ok(e) = e else { continue };
             if !e.file_type().is_file() || cf_media::kind_for(e.path()).is_none() {
                 continue;
             }
-            let existing = if stable { None } else { rel_of(&lib2.path, e.path()).and_then(|r| existing_uid(&app2, lib2.id, &r)) };
+            let existing = if stable {
+                None
+            } else {
+                rel_of(&lib2.path, e.path()).and_then(|r| existing_uid(&app2, lib2.id, &r))
+            };
             if let Some(f) = stat(&lib2, e.path(), stable, existing) {
                 batch.push(f);
             }
             if batch.len() >= 500 {
-                write_batch(&app2, lib2.id, std::mem::take(&mut batch), &origins, generation)?;
+                write_batch(
+                    &app2,
+                    lib2.id,
+                    std::mem::take(&mut batch),
+                    &origins,
+                    generation,
+                )?;
             }
         }
         write_batch(&app2, lib2.id, batch, &origins, generation)
@@ -614,18 +746,37 @@ async fn scan_tree(app: &Arc<App>, lib: &Library, root: &Path, generation: Optio
     .await?
 }
 
-fn write_batch(app: &Arc<App>, lib_id: i64, batch: Vec<Found>, origins: &HashMap<String, i64>, generation: i64) -> Result<()> {
+fn write_batch(
+    app: &Arc<App>,
+    lib_id: i64,
+    batch: Vec<Found>,
+    origins: &HashMap<String, i64>,
+    generation: i64,
+) -> Result<()> {
     write_batch_ref(app, lib_id, &batch, origins, generation)
 }
 
-fn write_batch_ref(app: &Arc<App>, lib_id: i64, batch: &[Found], origins: &HashMap<String, i64>, generation: i64) -> Result<()> {
+fn write_batch_ref(
+    app: &Arc<App>,
+    lib_id: i64,
+    batch: &[Found],
+    origins: &HashMap<String, i64>,
+    generation: i64,
+) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
     app.cache.write_blocking(|c| {
         let tx = c.transaction()?;
         for f in batch {
-            upsert(&tx, app, lib_id, f, origins.get(&f.rel).copied(), generation)?;
+            upsert(
+                &tx,
+                app,
+                lib_id,
+                f,
+                origins.get(&f.rel).copied(),
+                generation,
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -636,13 +787,21 @@ fn write_batch_ref(app: &Arc<App>, lib_id: i64, batch: &[Found], origins: &HashM
 /// Skipped entirely when the drive is missing, so an unplugged drive never empties the gallery.
 pub async fn full_scan(app: &Arc<App>, lib: &Library) -> Result<()> {
     {
-        let mut s = app.scanner.scanning.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = app
+            .scanner
+            .scanning
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if !s.insert(lib.id) {
             return Ok(());
         }
     }
     let r = full_scan_inner(app, lib).await;
-    app.scanner.scanning.lock().unwrap_or_else(|p| p.into_inner()).remove(&lib.id);
+    app.scanner
+        .scanning
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&lib.id);
     app.scanner.wake();
     r
 }
@@ -657,8 +816,14 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
     let (app2, lib2) = (app.clone(), lib.clone());
     let (count, removed) = tokio::task::spawn_blocking(move || -> Result<(u64, u64)> {
         let existing: HashMap<String, (String, u64, i64)> = app2.cache.read_blocking(|c| {
-            let mut st = c.prepare("SELECT path, uid, size, mtime FROM items WHERE library_id = ?1")?;
-            let rows = st.query_map([lib2.id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?))))?;
+            let mut st =
+                c.prepare("SELECT path, uid, size, mtime FROM items WHERE library_id = ?1")?;
+            let rows = st.query_map([lib2.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?),
+                ))
+            })?;
             Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
         })?;
         let origins = ledger_origins(&app2, lib2.id)?;
@@ -668,9 +833,14 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         let mut seen_paths: HashSet<String> = HashSet::new();
         let mut count = 0u64;
         let mut root_ok = true;
-        for e in walkdir::WalkDir::new(&lib2.path).follow_links(false).into_iter().filter_entry(|e| {
-            e.depth() == 0 || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy()))
-        }) {
+        for e in walkdir::WalkDir::new(&lib2.path)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy()))
+            })
+        {
             let e = match e {
                 Ok(e) => e,
                 Err(err) => {
@@ -684,14 +854,18 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
                 continue;
             }
             count += 1;
-            let Some(rel) = rel_of(&lib2.path, e.path()) else { continue };
+            let Some(rel) = rel_of(&lib2.path, e.path()) else {
+                continue;
+            };
             let md = match e.metadata() {
                 Ok(m) => m,
                 Err(_) => continue,
             };
             seen_paths.insert(rel.clone());
             match existing.get(&rel) {
-                Some((uid, size, mtime)) if *size == md.len() && *mtime == mtime_ms(&md) => seen.push(uid.clone()),
+                Some((uid, size, mtime)) if *size == md.len() && *mtime == mtime_ms(&md) => {
+                    seen.push(uid.clone())
+                }
                 other => {
                     if let Some(f) = stat(&lib2, e.path(), stable, other.map(|o| o.0.clone())) {
                         fresh.push(f);
@@ -708,16 +882,18 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         }
         if !stable {
             // Files renamed or moved while Cloudform wasn't watching keep their uid.
-            let mut lost: HashMap<(String, u64, i64), Vec<String>> = HashMap::new();
+            let mut lost: Lost<String> = HashMap::new();
             for (path, (uid, size, mtime)) in &existing {
                 if !seen_paths.contains(path) {
                     let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                    lost.entry((name, *size, *mtime)).or_default().push(uid.clone());
+                    lost.entry((*size, *mtime))
+                        .or_default()
+                        .push((name, uid.clone()));
                 }
             }
             for f in fresh.iter_mut().filter(|f| !existing.contains_key(&f.rel)) {
                 let name = f.rel.rsplit('/').next().unwrap_or(&f.rel).to_string();
-                if let Some(uid) = lost.get_mut(&(name, f.size, f.mtime)).and_then(|v| v.pop()) {
+                if let Some(uid) = take_match(&mut lost, &name, f.size, f.mtime) {
                     f.uid = uid;
                 }
             }
@@ -728,7 +904,8 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         // Rows not seen in this pass are files that are gone.
         let removed = app2.cache.write_blocking(|c| {
             let stale: Vec<String> = {
-                let mut st = c.prepare("SELECT uid FROM items WHERE library_id = ?1 AND scan_gen != ?2")?;
+                let mut st =
+                    c.prepare("SELECT uid FROM items WHERE library_id = ?1 AND scan_gen != ?2")?;
                 let rows = st.query_map(params![lib2.id, generation], |r| r.get(0))?;
                 rows.collect::<Result<_, _>>()?
             };
@@ -742,8 +919,16 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         Ok((count, removed))
     })
     .await??;
-    app.scanner.last_full_scan.lock().unwrap_or_else(|p| p.into_inner()).insert(lib.id, generation);
-    tracing::info!("scanned {}: {count} media files, {removed} removed, in {:.1}s", lib.name, started.elapsed().as_secs_f32());
+    app.scanner
+        .last_full_scan
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(lib.id, generation);
+    tracing::info!(
+        "scanned {}: {count} media files, {removed} removed, in {:.1}s",
+        lib.name,
+        started.elapsed().as_secs_f32()
+    );
     Ok(())
 }
 
@@ -766,10 +951,14 @@ fn mark_seen(app: &Arc<App>, uids: Vec<String>, generation: i64) -> Result<()> {
 
 /// Thumbnail generation counter; bumping it re-renders every thumbnail in the background.
 pub fn thumb_gen(c: &Connection) -> Result<u32> {
-    Ok(c.query_row("SELECT value FROM meta WHERE key = 'thumb_gen'", [], |r| r.get::<_, String>(0))
+    Ok(
+        c.query_row("SELECT value FROM meta WHERE key = 'thumb_gen'", [], |r| {
+            r.get::<_, String>(0)
+        })
         .optional()?
         .and_then(|v| v.parse().ok())
-        .unwrap_or(1))
+        .unwrap_or(1),
+    )
 }
 
 pub async fn bump_thumb_gen(app: &Arc<App>) -> Result<()> {
@@ -808,7 +997,11 @@ async fn process_loop(app: Arc<App>) {
                 if let Err(e) = process_job(&app, job).await {
                     tracing::debug!("processing {uid}: {e:#}");
                 }
-                app.scanner.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&uid);
+                app.scanner
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&uid);
             }
         });
     }
@@ -829,7 +1022,12 @@ async fn process_loop(app: Arc<App>) {
             .unwrap_or_default();
         let mut sent = 0;
         for j in jobs {
-            let new = app.scanner.in_flight.lock().unwrap_or_else(|p| p.into_inner()).insert(j.uid.clone());
+            let new = app
+                .scanner
+                .in_flight
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(j.uid.clone());
             if new {
                 sent += 1;
                 if tx.send(j).await.is_err() {
@@ -859,7 +1057,11 @@ async fn recv(rx: &Rx) -> Option<Job> {
 
 async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
     let lib_id = job.library_id;
-    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.context("library gone")?;
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .context("library gone")?;
     if !lib.online() {
         return Ok(());
     }
@@ -871,7 +1073,8 @@ async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
     let result = app.media.process(&path, spec, &out, false).await;
     // A worker that crashed, timed out or was stopped with the server says nothing about the file:
     // try again later (work = 3) instead of marking it unreadable.
-    let transient = matches!(&result, Err(e) if format!("{e:#}").starts_with("media worker failed"));
+    let transient =
+        matches!(&result, Err(e) if format!("{e:#}").starts_with("media worker failed"));
     if transient && app.shutdown.is_cancelled() {
         return Ok(());
     }
@@ -966,19 +1169,32 @@ pub async fn thumb_now(app: &Arc<App>, uid: &str) -> Result<Option<PathBuf>> {
     let row: Option<(i64, String, i64, i64)> = app
         .cache
         .read(move |c| {
-            Ok(c.query_row("SELECT library_id, path, size, mtime FROM items WHERE uid = ?1 AND work != 2", [&uid2], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            Ok(c.query_row(
+                "SELECT library_id, path, size, mtime FROM items WHERE uid = ?1 AND work != 2",
+                [&uid2],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .optional()?)
         })
         .await?;
-    let Some((lib_id, rel, size, mtime)) = row else { return Ok(None) };
-    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.context("library")?;
+    let Some((lib_id, rel, size, mtime)) = row else {
+        return Ok(None);
+    };
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .context("library")?;
     let path = library::safe_join(&lib.path, &rel).map_err(|e| anyhow::anyhow!("{e}"))?;
     let settings = app.settings().thumbs;
     let out = app.media.thumb_path(uid, settings.format);
     let job_uid = uid.to_string();
-    let first = app.scanner.in_flight.lock().unwrap_or_else(|p| p.into_inner()).insert(job_uid.clone());
+    let first = app
+        .scanner
+        .in_flight
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_uid.clone());
     if !first {
         // The background pool is on it; give it a moment.
         for _ in 0..40 {
@@ -989,8 +1205,22 @@ pub async fn thumb_now(app: &Arc<App>, uid: &str) -> Result<Option<PathBuf>> {
         }
         return Ok(out.exists().then_some(out));
     }
-    let r = process_job(app, Job { uid: job_uid.clone(), library_id: lib_id, path: rel, size: size as u64, mtime }).await;
-    app.scanner.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&job_uid);
+    let r = process_job(
+        app,
+        Job {
+            uid: job_uid.clone(),
+            library_id: lib_id,
+            path: rel,
+            size: size as u64,
+            mtime,
+        },
+    )
+    .await;
+    app.scanner
+        .in_flight
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&job_uid);
     r?;
     let _ = path;
     Ok(out.exists().then_some(out))
@@ -1003,7 +1233,9 @@ mod tests {
     #[test]
     fn month_keys_use_local_time() {
         // 2026-01-01T00:30 at UTC+2 is still 2025-12-31 22:30 UTC.
-        let t = chrono::DateTime::parse_from_rfc3339("2025-12-31T22:30:00Z").unwrap().timestamp_millis();
+        let t = chrono::DateTime::parse_from_rfc3339("2025-12-31T22:30:00Z")
+            .unwrap()
+            .timestamp_millis();
         assert_eq!(month_key(t, 120), "2026-01");
         assert_eq!(month_key(t, 0), "2025-12");
     }
@@ -1020,6 +1252,24 @@ mod tests {
         let c = d.path().join("c.jpg");
         std::fs::write(&c, b"x").unwrap();
         assert_ne!(file_uid(&c).unwrap(), u1);
+    }
+
+    #[test]
+    fn rename_matching() {
+        let mut lost: Lost<&str> = HashMap::new();
+        lost.entry((10, 1))
+            .or_default()
+            .push(("a.jpg".into(), "uid-a"));
+        assert_eq!(take_match(&mut lost, "renamed.jpg", 10, 1), Some("uid-a")); // unique: a rename
+        lost.entry((10, 1))
+            .or_default()
+            .extend([("b.jpg".into(), "uid-b"), ("c.jpg".into(), "uid-c")]);
+        assert_eq!(take_match(&mut lost, "c.jpg", 10, 1), Some("uid-c")); // same name: a move
+        lost.entry((10, 1))
+            .or_default()
+            .push(("d.jpg".into(), "uid-d"));
+        assert_eq!(take_match(&mut lost, "x.jpg", 10, 1), None); // ambiguous
+        assert_eq!(take_match(&mut lost, "b.jpg", 11, 1), None); // different size
     }
 
     #[test]

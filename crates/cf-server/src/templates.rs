@@ -119,7 +119,14 @@ fn env() -> &'static Environment<'static> {
         let mut e = Environment::new();
         // Names end in .html so autoescaping applies.
         e.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
-        for (n, t) in [("base", BASE), ("share", SHARE), ("file", FILE), ("password", PASSWORD), ("message", MESSAGE), ("app", APP)] {
+        for (n, t) in [
+            ("base", BASE),
+            ("share", SHARE),
+            ("file", FILE),
+            ("password", PASSWORD),
+            ("message", MESSAGE),
+            ("app", APP),
+        ] {
             e.add_template(n, t).expect("template");
         }
         e
@@ -127,10 +134,13 @@ fn env() -> &'static Environment<'static> {
 }
 
 fn render(name: &str, ctx: minijinja::Value) -> String {
-    env().get_template(name).and_then(|t| t.render(ctx)).unwrap_or_else(|e| {
-        tracing::error!("template {name}: {e}");
-        "<!doctype html><title>Error</title><p>Something went wrong.</p>".into()
-    })
+    env()
+        .get_template(name)
+        .and_then(|t| t.render(ctx))
+        .unwrap_or_else(|e| {
+            tracing::error!("template {name}: {e}");
+            "<!doctype html><title>Error</title><p>Something went wrong.</p>".into()
+        })
 }
 
 pub fn human_size(b: u64) -> String {
@@ -168,16 +178,30 @@ fn items_json(p: &SharePage<'_>) -> String {
 }
 
 pub fn share_page(p: &SharePage<'_>) -> String {
-    let photos = p.items.iter().filter(|i| i.kind == MediaKind::Image).count();
+    let photos = p
+        .items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Image)
+        .count();
     let videos = p.items.len() - photos;
     let mut parts = vec![];
     if photos > 0 {
-        parts.push(format!("{photos} photo{}", if photos == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{photos} photo{}",
+            if photos == 1 { "" } else { "s" }
+        ));
     }
     if videos > 0 {
-        parts.push(format!("{videos} video{}", if videos == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{videos} video{}",
+            if videos == 1 { "" } else { "s" }
+        ));
     }
-    let summary = if parts.is_empty() { "Empty".to_string() } else { parts.join(" and ") };
+    let summary = if parts.is_empty() {
+        "Empty".to_string()
+    } else {
+        parts.join(" and ")
+    };
     let total: u64 = p.items.iter().map(|i| i.size).sum();
     render(
         "share",
@@ -190,8 +214,18 @@ pub fn share_page(p: &SharePage<'_>) -> String {
     )
 }
 
-pub fn file_share_page(title: &str, token: &str, name: &str, size: u64, allow_download: bool, server: &str) -> String {
-    render("file", context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server })
+pub fn file_share_page(
+    title: &str,
+    token: &str,
+    name: &str,
+    size: u64,
+    allow_download: bool,
+    server: &str,
+) -> String {
+    render(
+        "file",
+        context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server },
+    )
 }
 
 pub fn password_page(title: &str, token: &str, wrong: bool) -> String {
@@ -232,7 +266,20 @@ mod tests {
         });
         assert!(html.contains("&lt;b&gt;Beach&lt;") && !html.contains("<b>Beach"));
         assert!(html.contains("og:image"));
-        let locked = share_page(&SharePage { og: false, og_image: None, ..SharePage { title: "t", token: "tok", url: "u", items: &items, allow_download: false, og_image: None, og: false, server: "s" } });
+        let locked = share_page(&SharePage {
+            og: false,
+            og_image: None,
+            ..SharePage {
+                title: "t",
+                token: "tok",
+                url: "u",
+                items: &items,
+                allow_download: false,
+                og_image: None,
+                og: false,
+                server: "s",
+            }
+        });
         assert!(!locked.contains("og:title"));
         assert!(app_page("Home", None).contains("doesn't carry"));
     }
