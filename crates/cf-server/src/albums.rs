@@ -1,0 +1,594 @@
+//! Albums: curated (files stay put) and folder albums (real subfolders of a year folder).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anyhow::Context;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cf_proto::*;
+use chrono::Datelike;
+use rusqlite::{OptionalExtension, params};
+
+use crate::app::App;
+use crate::auth::{Caller, Web};
+use crate::cache;
+use crate::db::now_ms;
+use crate::error::{ApiResult, AppError};
+use crate::library::{self, Library, free_name, sanitize_name};
+use crate::{fsutil, scanner};
+
+type S = State<Arc<App>>;
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/albums", get(list).post(create))
+        .route("/albums/{id}", get(detail).patch(patch).delete(remove))
+        .route("/albums/{id}/items", post(change_items))
+        .route("/albums/{id}/convert", post(convert))
+}
+
+enum Id {
+    Curated(i64),
+    Folder(i64, String),
+}
+
+fn parse_id(s: &str) -> ApiResult<Id> {
+    if let Some(n) = s.strip_prefix('c') {
+        return n.parse().map(Id::Curated).map_err(|_| AppError::not_found("No such album."));
+    }
+    if let Some(rest) = s.strip_prefix('f') {
+        if let Some((lib, dir)) = rest.split_once(':') {
+            if let Ok(l) = lib.parse() {
+                return Ok(Id::Folder(l, library::norm_rel(dir)));
+            }
+        }
+    }
+    Err(AppError::not_found("No such album."))
+}
+
+fn is_year(s: &str) -> Option<i32> {
+    (s.len() == 4 && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse().ok()).flatten().filter(|y| (1900..=2200).contains(y))
+}
+
+/// Album root for a folder path: `<...>/<year>/<name>` → (root, year, name).
+fn album_root(dir: &str) -> Option<(String, i32, String)> {
+    let segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for k in (0..segs.len().saturating_sub(1)).rev() {
+        if let Some(y) = is_year(segs[k]) {
+            return Some((segs[..=k + 1].join("/"), y, segs[k + 1].to_string()));
+        }
+    }
+    None
+}
+
+/// The folder album an item belongs to, if any.
+pub fn folder_album_id(library_id: i64, path: &str) -> Option<String> {
+    let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    album_root(dir).map(|(root, _, _)| format!("f{library_id}:{root}"))
+}
+
+fn display_name(name: &str, year: i32) -> String {
+    if name.contains(&year.to_string()) { name.to_string() } else { format!("{name} {year}") }
+}
+
+async fn folder_albums(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<AlbumSummary>> {
+    let libs = caller.lib_sql();
+    let writable: Vec<i64> = app.state.read(|c| Ok(library::all(c)?.into_iter().filter(|l| l.writable).map(|l| l.id).collect())).await?;
+    let rows: Vec<(i64, String, u64, i64, i64, String, u32)> = app
+        .cache
+        .read(move |c| {
+            let mut st = c.prepare(&format!(
+                "SELECT library_id, dir, COUNT(*), MIN(taken_at), MAX(taken_at), uid, thumb_v FROM items
+                 WHERE library_id IN ({libs}) AND dir LIKE '%/%' GROUP BY library_id, dir"
+            ))?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, i64>(6)? as u32))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let mut by_root: HashMap<(i64, String), AlbumSummary> = HashMap::new();
+    for (lib, dir, n, start, end, cover, v) in rows {
+        let Some((root, year, name)) = album_root(&dir) else { continue };
+        let e = by_root.entry((lib, root.clone())).or_insert_with(|| AlbumSummary {
+            id: format!("f{lib}:{root}"),
+            kind: AlbumKind::Folder,
+            name: display_name(&name, year),
+            count: 0,
+            cover: None,
+            cover_thumb_v: None,
+            start: None,
+            end: None,
+            library_id: Some(lib),
+            dir: Some(root.clone()),
+            owner: None,
+            editable: writable.contains(&lib),
+        });
+        e.count += n;
+        e.start = Some(e.start.map_or(start, |s| s.min(start)));
+        if e.end.is_none_or(|x| end > x) {
+            e.end = Some(end);
+            e.cover = Some(cover);
+            e.cover_thumb_v = Some(v);
+        }
+    }
+    Ok(by_root.into_values().collect())
+}
+
+async fn curated(app: &Arc<App>, caller: &Caller, only: Option<i64>) -> ApiResult<Vec<AlbumSummary>> {
+    let (uid, admin) = (caller.user.id, caller.user.is_admin);
+    let libs = caller.lib_sql();
+    let rows: Vec<(i64, String, Option<String>, String)> = app
+        .state
+        .read(move |c| {
+            let mut st = c.prepare(
+                "SELECT a.id, a.name, a.cover_uid, u.display_name FROM albums a JOIN users u ON u.id = a.owner_id
+                 WHERE (a.owner_id = ?1 OR ?2) AND (?3 IS NULL OR a.id = ?3) ORDER BY a.updated_at DESC",
+            )?;
+            let rows = st.query_map(params![uid, admin, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let mut out = vec![];
+    for (id, name, cover_uid, owner) in rows {
+        let libs = libs.clone();
+        let stats: (u64, Option<i64>, Option<i64>, Option<String>, Option<u32>) = app
+            .cache
+            .read(move |c| {
+                let (n, s, e): (i64, Option<i64>, Option<i64>) = c.query_row(
+                    &format!(
+                        "SELECT COUNT(*), MIN(i.taken_at), MAX(i.taken_at) FROM st.album_items ai JOIN items i ON i.uid = ai.uid
+                         WHERE ai.album_id = ?1 AND i.library_id IN ({libs})"
+                    ),
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                let cover: Option<(String, i64)> = match cover_uid {
+                    Some(cu) => c.query_row("SELECT uid, thumb_v FROM items WHERE uid = ?1", [cu], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
+                    None => None,
+                };
+                let cover = match cover {
+                    Some(x) => Some(x),
+                    None => c
+                        .query_row(
+                            "SELECT i.uid, i.thumb_v FROM st.album_items ai JOIN items i ON i.uid = ai.uid WHERE ai.album_id = ?1
+                             ORDER BY i.taken_at DESC LIMIT 1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?,
+                };
+                Ok((n as u64, s, e, cover.as_ref().map(|c| c.0.clone()), cover.map(|c| c.1 as u32)))
+            })
+            .await?;
+        out.push(AlbumSummary {
+            id: format!("c{id}"),
+            kind: AlbumKind::Curated,
+            name,
+            count: stats.0,
+            cover: stats.3,
+            cover_thumb_v: stats.4,
+            start: stats.1,
+            end: stats.2,
+            library_id: None,
+            dir: None,
+            owner: Some(owner),
+            editable: true,
+        });
+    }
+    Ok(out)
+}
+
+async fn list(State(app): S, caller: Caller) -> ApiResult<Json<Vec<AlbumSummary>>> {
+    let mut all = curated(&app, &caller, None).await?;
+    all.extend(folder_albums(&app, &caller).await?);
+    all.sort_by(|a, b| b.end.cmp(&a.end));
+    Ok(Json(all))
+}
+
+async fn summary(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult<AlbumSummary> {
+    match parse_id(id)? {
+        Id::Curated(n) => curated(app, caller, Some(n)).await?.pop().ok_or_else(|| AppError::not_found("No such album.")),
+        Id::Folder(lib, dir) => {
+            caller.check_lib(lib)?;
+            let key = format!("f{lib}:{dir}");
+            folder_albums(app, caller).await?.into_iter().find(|a| a.id == key).ok_or_else(|| AppError::not_found("That album is empty or gone."))
+        }
+    }
+}
+
+pub async fn album_items(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult<Vec<ItemSummary>> {
+    let (uid, libs) = (caller.user.id, caller.lib_sql());
+    match parse_id(id)? {
+        Id::Curated(n) => {
+            summary(app, caller, id).await?;
+            Ok(app
+                .cache
+                .read(move |c| {
+                    cache::query(
+                        c,
+                        uid,
+                        &format!("i.uid IN (SELECT uid FROM st.album_items WHERE album_id = ?2) AND i.library_id IN ({libs})"),
+                        &[&n],
+                        "ORDER BY i.taken_at DESC",
+                    )
+                })
+                .await?)
+        }
+        Id::Folder(lib, dir) => {
+            caller.check_lib(lib)?;
+            Ok(app
+                .cache
+                .read(move |c| {
+                    cache::query(
+                        c,
+                        uid,
+                        &format!("i.library_id = ?2 AND (i.dir = ?3 OR substr(i.dir, 1, length(?3) + 1) = ?3 || '/')"),
+                        &[&lib, &dir],
+                        "ORDER BY i.taken_at DESC",
+                    )
+                })
+                .await?)
+        }
+    }
+}
+
+async fn detail(State(app): S, caller: Caller, Path(id): Path<String>) -> ApiResult<Json<AlbumDetail>> {
+    let album = summary(&app, &caller, &id).await?;
+    let items = album_items(&app, &caller, &id).await?;
+    Ok(Json(AlbumDetail { album, items }))
+}
+
+/// Visible items for uids, with their library.
+async fn files_for(app: &Arc<App>, caller: &Caller, uids: &[Uid]) -> ApiResult<Vec<cache::ItemFile>> {
+    let uids = uids.to_vec();
+    let files: Vec<cache::ItemFile> = app
+        .cache
+        .read(move |c| {
+            let mut out = vec![];
+            for u in &uids {
+                if let Some(f) = cache::item_file(c, u)? {
+                    out.push(f);
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+    Ok(files.into_iter().filter(|f| caller.can_see(f.library_id)).collect())
+}
+
+async fn taken_at(app: &Arc<App>, uid: &str) -> ApiResult<(i64, i32)> {
+    let u = uid.to_string();
+    Ok(app
+        .cache
+        .read(move |c| Ok(c.query_row("SELECT taken_at, COALESCE(tz, 0) FROM items WHERE uid = ?1", [u], |r| Ok((r.get(0)?, r.get(1)?)))?))
+        .await?)
+}
+
+fn year_of(t: i64, tz: i32) -> i32 {
+    chrono::DateTime::from_timestamp_millis(t + tz as i64 * 60_000).map(|d| d.year()).unwrap_or(1970)
+}
+
+/// The year folder an item would normally live in.
+fn year_folder_for(path: &str, year: i32) -> String {
+    let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for k in (0..segs.len()).rev() {
+        if is_year(segs[k]).is_some() {
+            let parent = segs[..k].join("/");
+            let y = year.to_string();
+            return if parent.is_empty() { y } else { format!("{parent}/{y}") };
+        }
+    }
+    year.to_string()
+}
+
+/// Moves one item into `dest_dir` (same library), updating the gallery and the backup ledger.
+async fn move_item(app: &Arc<App>, lib: &Library, f: &cache::ItemFile, dest_dir: &str) -> ApiResult<String> {
+    let from = library::safe_join(&lib.path, &f.path)?;
+    let to_dir = library::safe_join(&lib.path, dest_dir)?;
+    let current_dir = f.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    if current_dir == dest_dir {
+        return Ok(f.path.clone());
+    }
+    let name = f.name.clone();
+    let to = tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
+        std::fs::create_dir_all(&to_dir)?;
+        let target = free_name(&to_dir, &name, None);
+        fsutil::rename_no_replace(&from, &target)?;
+        Ok(target)
+    })
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))??;
+    let new_rel = library::rel_of(&lib.path, &to).context("moved outside library")?;
+    fix_paths(app, lib.id, &f.path, &new_rel).await?;
+    scanner::moved(app, lib, &f.path, &new_rel).await?;
+    Ok(new_rel)
+}
+
+/// Keeps the ledger and hash cache pointing at files after Cloudform moves them.
+pub async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> anyhow::Result<()> {
+    let (f, t) = (from.to_string(), to.to_string());
+    let sql = "UPDATE {T} SET {C} = ?3 || substr({C}, length(?2) + 1)
+               WHERE library_id = ?1 AND ({C} = ?2 OR substr({C}, 1, length(?2) + 1) = ?2 || '/')";
+    let (f2, t2) = (f.clone(), t.clone());
+    app.state
+        .write(move |c| {
+            c.execute(&sql.replace("{T}", "ledger").replace("{C}", "rel_path"), params![lib_id, f2, t2])?;
+            Ok(())
+        })
+        .await?;
+    app.cache
+        .write(move |c| {
+            c.execute(&sql.replace("{T}", "hashes").replace("{C}", "path"), params![lib_id, f, t])?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+async fn writable_lib(app: &Arc<App>, id: i64) -> ApiResult<Library> {
+    let lib = app.state.read(move |c| library::load(c, id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+    lib.check_writable(0, 0)?;
+    Ok(lib)
+}
+
+/// Moves items into a new or existing folder album root. All items must be on one drive.
+async fn move_into_folder(app: &Arc<App>, caller: &Caller, files: &[cache::ItemFile], name: Option<&str>, root: Option<(i64, String)>) -> ApiResult<String> {
+    let Some(first) = files.first() else { return Err(AppError::bad("Pick some photos first.")) };
+    let lib_id = root.as_ref().map(|r| r.0).unwrap_or(first.library_id);
+    if files.iter().any(|f| f.library_id != lib_id) {
+        return Err(AppError::bad("These photos are on different drives, so they can't move into one folder. Make a curated album instead."));
+    }
+    caller.check_lib(lib_id)?;
+    let lib = writable_lib(app, lib_id).await?;
+    let dir = match root {
+        Some((_, d)) => d,
+        None => {
+            // The year folder of the earliest photo.
+            let mut earliest = (i64::MAX, 0, first.path.clone());
+            for f in files {
+                let (t, tz) = taken_at(app, &f.uid).await?;
+                if t < earliest.0 {
+                    earliest = (t, tz, f.path.clone());
+                }
+            }
+            let yf = year_folder_for(&earliest.2, year_of(earliest.0, earliest.1));
+            let name = sanitize_name(name.unwrap_or("Album"));
+            format!("{yf}/{name}")
+        }
+    };
+    for f in files {
+        move_item(app, &lib, f, &dir).await?;
+    }
+    app.scanner.wake();
+    Ok(format!("f{lib_id}:{dir}"))
+}
+
+async fn create(State(app): S, caller: Caller, Json(req): Json<AlbumCreate>) -> ApiResult<Json<AlbumSummary>> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad("Give the album a name."));
+    }
+    if req.move_into_folder {
+        let files = files_for(&app, &caller, &req.items).await?;
+        let id = move_into_folder(&app, &caller, &files, Some(&name), None).await?;
+        app.audit(Some(caller.user.id), caller.client.ip, "album_folder_created", name).await;
+        return Ok(Json(summary(&app, &caller, &id).await?));
+    }
+    let uid = caller.user.id;
+    let files = files_for(&app, &caller, &req.items).await?;
+    let uids: Vec<String> = files.into_iter().map(|f| f.uid).collect();
+    let n2 = name.clone();
+    let id = app
+        .state
+        .write(move |c| {
+            let now = now_ms();
+            let tx = c.transaction()?;
+            tx.execute("INSERT INTO albums(owner_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![uid, n2, now])?;
+            let id = tx.last_insert_rowid();
+            for u in &uids {
+                tx.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![id, u, now])?;
+            }
+            tx.commit()?;
+            Ok(id)
+        })
+        .await?;
+    Ok(Json(summary(&app, &caller, &format!("c{id}")).await?))
+}
+
+async fn patch(State(app): S, Web(caller): Web, Path(id): Path<String>, Json(p): Json<AlbumPatch>) -> ApiResult<Json<AlbumSummary>> {
+    let current = summary(&app, &caller, &id).await?;
+    match parse_id(&id)? {
+        Id::Curated(n) => {
+            let (name, cover) = (p.name.filter(|s| !s.trim().is_empty()), p.cover);
+            app.state
+                .write(move |c| {
+                    if let Some(nm) = name {
+                        c.execute("UPDATE albums SET name = ?2, updated_at = ?3 WHERE id = ?1", params![n, nm.trim(), now_ms()])?;
+                    }
+                    if let Some(cv) = cover {
+                        c.execute("UPDATE albums SET cover_uid = ?2 WHERE id = ?1", params![n, cv])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+            Ok(Json(summary(&app, &caller, &id).await?))
+        }
+        Id::Folder(lib_id, dir) => {
+            let Some(new_name) = p.name.filter(|s| !s.trim().is_empty()) else { return Ok(Json(current)) };
+            let lib = writable_lib(&app, lib_id).await?;
+            let parent = dir.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+            let new_dir = if parent.is_empty() { sanitize_name(&new_name) } else { format!("{parent}/{}", sanitize_name(&new_name)) };
+            let from = library::safe_join(&lib.path, &dir)?;
+            let to = library::safe_join(&lib.path, &new_dir)?;
+            library::move_no_replace(&from, &to).map_err(|_| AppError::conflict("A folder with that name already exists."))?;
+            fix_paths(&app, lib_id, &dir, &new_dir).await?;
+            scanner::moved(&app, &lib, &dir, &new_dir).await?;
+            Ok(Json(summary(&app, &caller, &format!("f{lib_id}:{new_dir}")).await?))
+        }
+    }
+}
+
+async fn change_items(State(app): S, caller: Caller, Path(id): Path<String>, Json(ch): Json<AlbumItemsChange>) -> ApiResult<Json<AlbumSummary>> {
+    if caller.is_device() && !ch.remove.is_empty() {
+        return Err(AppError::forbidden("Phones can add to albums but not remove from them."));
+    }
+    summary(&app, &caller, &id).await?;
+    match parse_id(&id)? {
+        Id::Curated(n) => {
+            let add: Vec<String> = files_for(&app, &caller, &ch.add).await?.into_iter().map(|f| f.uid).collect();
+            let remove = ch.remove.clone();
+            app.state
+                .write(move |c| {
+                    let now = now_ms();
+                    for u in &add {
+                        c.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![n, u, now])?;
+                    }
+                    for u in &remove {
+                        c.execute("DELETE FROM album_items WHERE album_id = ?1 AND uid = ?2", params![n, u])?;
+                    }
+                    c.execute("UPDATE albums SET updated_at = ?2 WHERE id = ?1", params![n, now])?;
+                    Ok(())
+                })
+                .await?;
+            Ok(Json(summary(&app, &caller, &id).await?))
+        }
+        Id::Folder(lib_id, dir) => {
+            let add = files_for(&app, &caller, &ch.add).await?;
+            if !add.is_empty() {
+                move_into_folder(&app, &caller, &add, None, Some((lib_id, dir.clone()))).await?;
+            }
+            let remove = files_for(&app, &caller, &ch.remove).await?;
+            if !remove.is_empty() {
+                let lib = writable_lib(&app, lib_id).await?;
+                let parent = dir.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                for f in remove.iter().filter(|f| f.library_id == lib_id) {
+                    let (t, tz) = taken_at(&app, &f.uid).await?;
+                    let back = year_folder_for(&format!("{parent}/x"), year_of(t, tz));
+                    move_item(&app, &lib, f, &back).await?;
+                }
+            }
+            app.scanner.wake();
+            Ok(Json(summary(&app, &caller, &id).await.unwrap_or_else(|_| empty_folder_album(lib_id, &dir))))
+        }
+    }
+}
+
+fn empty_folder_album(lib_id: i64, dir: &str) -> AlbumSummary {
+    AlbumSummary {
+        id: format!("f{lib_id}:{dir}"),
+        kind: AlbumKind::Folder,
+        name: dir.rsplit('/').next().unwrap_or(dir).to_string(),
+        count: 0,
+        cover: None,
+        cover_thumb_v: None,
+        start: None,
+        end: None,
+        library_id: Some(lib_id),
+        dir: Some(dir.to_string()),
+        owner: None,
+        editable: true,
+    }
+}
+
+/// Moves every item of a folder album back to its year folder and removes the emptied folders.
+async fn dissolve_folder(app: &Arc<App>, caller: &Caller, lib_id: i64, dir: &str) -> ApiResult<Vec<Uid>> {
+    let lib = writable_lib(app, lib_id).await?;
+    let items = album_items(app, caller, &format!("f{lib_id}:{dir}")).await?;
+    let uids: Vec<Uid> = items.iter().map(|i| i.uid.clone()).collect();
+    let files = files_for(app, caller, &uids).await?;
+    let parent = dir.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    for f in &files {
+        let (t, tz) = taken_at(app, &f.uid).await?;
+        let back = year_folder_for(&format!("{parent}/x"), year_of(t, tz));
+        move_item(app, &lib, f, &back).await?;
+    }
+    let root = library::safe_join(&lib.path, dir)?;
+    remove_empty_dirs(&root);
+    app.scanner.wake();
+    Ok(uids)
+}
+
+fn remove_empty_dirs(root: &std::path::Path) {
+    let mut dirs: Vec<std::path::PathBuf> =
+        walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_dir()).map(|e| e.into_path()).collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let _ = std::fs::remove_dir(d); // only succeeds when empty
+    }
+}
+
+async fn remove(State(app): S, Web(caller): Web, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    summary(&app, &caller, &id).await?;
+    match parse_id(&id)? {
+        Id::Curated(n) => {
+            app.state.write(move |c| Ok(c.execute("DELETE FROM albums WHERE id = ?1", [n])?)).await?;
+        }
+        Id::Folder(lib, dir) => {
+            dissolve_folder(&app, &caller, lib, &dir).await?;
+        }
+    }
+    app.audit(Some(caller.user.id), caller.client.ip, "album_deleted", id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn convert(State(app): S, Web(caller): Web, Path(id): Path<String>, Json(req): Json<AlbumConvert>) -> ApiResult<Json<AlbumSummary>> {
+    let current = summary(&app, &caller, &id).await?;
+    match (parse_id(&id)?, req.to) {
+        (Id::Curated(n), AlbumKind::Folder) => {
+            let items = album_items(&app, &caller, &id).await?;
+            let uids: Vec<Uid> = items.iter().map(|i| i.uid.clone()).collect();
+            let files = files_for(&app, &caller, &uids).await?;
+            let new_id = move_into_folder(&app, &caller, &files, Some(&current.name), None).await?;
+            app.state.write(move |c| Ok(c.execute("DELETE FROM albums WHERE id = ?1", [n])?)).await?;
+            Ok(Json(summary(&app, &caller, &new_id).await?))
+        }
+        (Id::Folder(lib, dir), AlbumKind::Curated) => {
+            let name = current.name.clone();
+            let uids = dissolve_folder(&app, &caller, lib, &dir).await?;
+            let owner = caller.user.id;
+            let new_id = app
+                .state
+                .write(move |c| {
+                    let now = now_ms();
+                    c.execute("INSERT INTO albums(owner_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![owner, name, now])?;
+                    let id = c.last_insert_rowid();
+                    for u in &uids {
+                        c.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![id, u, now])?;
+                    }
+                    Ok(id)
+                })
+                .await?;
+            Ok(Json(summary(&app, &caller, &format!("c{new_id}")).await?))
+        }
+        _ => Ok(Json(current)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_album_rules() {
+        assert_eq!(album_root("2026/Beach trip"), Some(("2026/Beach trip".into(), 2026, "Beach trip".into())));
+        assert_eq!(album_root("Media/2026/Beach trip/Day 1").map(|r| r.0), Some("Media/2026/Beach trip".into()));
+        assert_eq!(album_root("2026"), None);
+        assert_eq!(album_root("Phone/Camera"), None);
+        assert_eq!(display_name("Beach trip", 2026), "Beach trip 2026");
+        assert_eq!(display_name("Xmas 2026", 2026), "Xmas 2026");
+        assert_eq!(folder_album_id(3, "2026/Beach trip/a.jpg").as_deref(), Some("f3:2026/Beach trip"));
+        assert_eq!(folder_album_id(3, "2026/a.jpg"), None);
+    }
+
+    #[test]
+    fn year_folders() {
+        assert_eq!(year_folder_for("2026/Beach/a.jpg", 2026), "2026");
+        assert_eq!(year_folder_for("Media/2026/Beach/a.jpg", 2025), "Media/2025");
+        assert_eq!(year_folder_for("Phone/a.jpg", 2024), "2024");
+    }
+}

@@ -1,0 +1,35 @@
+# Rust
+/target/
+
+# Web
+node_modules/
+/web/build/
+/web/.svelte-kit/
+
+# Android
+/android/.gradle/
+/android/build/
+/android/**/build/
+/android/local.properties
+/android/.kotlin/
+/android/app/src/main/jniLibs/
+/android/app/src/main/java/uniffi/
+*.apk
+*.aab
+
+# Secrets: never commit keys, keystores or local settings
+*.jks
+*.keystore
+*.key
+*.pem
+keystore.properties
+.env
+/dev-keys/
+
+# Local data and scratch
+/dev-data/
+/dist/
+*.log
+
+# Private planning notes (personal details stay out of the public repo)
+/cloudform-plan.md

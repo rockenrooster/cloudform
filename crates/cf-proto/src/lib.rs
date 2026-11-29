@@ -1,0 +1,1139 @@
+//! Wire types for the Cloudform HTTP API (`/api/v1`).
+//!
+//! Conventions:
+//! - JSON field names are snake_case.
+//! - Timestamps are `i64` milliseconds since the Unix epoch, UTC.
+//! - Item ids (`uid`) are opaque strings, stable across cache rebuilds.
+//! - Errors are returned as [`ApiError`] with a non-2xx status.
+//!
+//! The route table lives in `docs/api.md`.
+
+use serde::{Deserialize, Serialize};
+
+/// API version advertised in [`ServerInfo::api`]. Bump only for breaking changes.
+pub const API_VERSION: u32 = 1;
+/// Largest accepted upload chunk, in bytes.
+pub const MAX_CHUNK: u64 = 8 * 1024 * 1024;
+/// Response header carrying the server version, so web tabs can reload after an update.
+pub const VERSION_HEADER: &str = "x-cloudform-version";
+
+pub type Uid = String;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Error body. `error` is a stable machine code, `message` is plain words for people.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
+    pub message: String,
+    /// Extra data for some errors, e.g. `{"offset": 123}` for `offset_mismatch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
+}
+
+/// Stable error codes.
+pub mod codes {
+    pub const BAD_REQUEST: &str = "bad_request";
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    pub const FORBIDDEN: &str = "forbidden";
+    pub const NOT_FOUND: &str = "not_found";
+    pub const CONFLICT: &str = "conflict";
+    pub const RATE_LIMITED: &str = "rate_limited";
+    pub const HOME_ONLY: &str = "home_only";
+    pub const MFA_SETUP_REQUIRED: &str = "mfa_setup_required";
+    pub const OFFSET_MISMATCH: &str = "offset_mismatch";
+    pub const HASH_MISMATCH: &str = "hash_mismatch";
+    pub const DISK_FULL: &str = "disk_full";
+    pub const LIBRARY_OFFLINE: &str = "library_offline";
+    pub const READ_ONLY: &str = "read_only";
+    pub const NEEDS_SETUP: &str = "needs_setup";
+    pub const PASSWORD_REQUIRED: &str = "password_required";
+    pub const EXPIRED: &str = "expired";
+    pub const INTERNAL: &str = "internal";
+}
+
+// ---------------------------------------------------------------------------
+// Server info and health
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/info` (public).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub server_id: String,
+    pub name: String,
+    pub version: String,
+    pub api: u32,
+    pub needs_setup: bool,
+    /// True when the caller is on the home network or VPN.
+    pub home: bool,
+    /// Oldest Android app build the server still accepts.
+    pub min_app_version_code: i64,
+}
+
+/// `GET /health` (public, used by the supervisor and probes).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthPing {
+    pub status: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Ok,
+    Warn,
+    Error,
+}
+
+/// One row on the health page: green/amber/red with a one-line fix.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthCheck {
+    pub id: String,
+    pub title: String,
+    pub level: Level,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+/// `GET /api/v1/admin/health`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthReport {
+    pub overall: Level,
+    pub checks: Vec<HealthCheck>,
+    pub generated_at: i64,
+}
+
+/// Alerts surface on the health page and as phone notifications.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Alert {
+    pub id: i64,
+    pub key: String,
+    pub level: Level,
+    pub title: String,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+// ---------------------------------------------------------------------------
+// First-run setup
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewLibrary {
+    pub name: String,
+    /// Absolute folder path on the PC, e.g. `D:\Media`.
+    pub path: String,
+    /// Writable folders can receive backups, uploads, renames and moves.
+    pub writable: bool,
+}
+
+/// `POST /api/v1/setup` (home network only, only while no account exists).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub server_name: Option<String>,
+    pub libraries: Vec<NewLibrary>,
+}
+
+/// `GET /api/v1/admin/fs/browse?path=` (admin, home only): folder picker for the wizard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseResponse {
+    /// Empty string lists drives.
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<BrowseEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseEntry {
+    pub name: String,
+    pub path: String,
+}
+
+// ---------------------------------------------------------------------------
+// Auth and accounts
+// ---------------------------------------------------------------------------
+
+/// Device details sent when a phone or CLI signs in, so the server issues a device token.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceHello {
+    pub name: String,
+    /// "android", "cli", ...
+    pub platform: String,
+    pub app_version: String,
+    pub app_version_code: i64,
+}
+
+/// `POST /api/v1/auth/login`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    /// Present when a phone signs in with a password instead of a QR code.
+    #[serde(default)]
+    pub device: Option<DeviceHello>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginStatus {
+    /// Signed in. Web clients get a session cookie; device logins get `device`.
+    Ok,
+    /// Password accepted, a second factor is needed: call `/auth/mfa` with `mfa_token`.
+    MfaRequired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginResponse {
+    pub status: LoginStatus,
+    #[serde(default)]
+    pub user: Option<UserInfo>,
+    #[serde(default)]
+    pub mfa_token: Option<String>,
+    /// Available second factors: "totp", "passkey", "recovery".
+    #[serde(default)]
+    pub methods: Vec<String>,
+    #[serde(default)]
+    pub device: Option<PairResponse>,
+}
+
+/// `POST /api/v1/auth/mfa`. `method` is "totp", "recovery" or "passkey".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MfaRequest {
+    pub mfa_token: String,
+    pub method: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    /// WebAuthn assertion (`PublicKeyCredential` JSON) for passkeys.
+    #[serde(default)]
+    pub passkey: Option<serde_json::Value>,
+}
+
+/// `POST /api/v1/auth/passkey/options` → WebAuthn request options for an MFA step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeyOptionsRequest {
+    pub mfa_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub is_admin: bool,
+    pub has_totp: bool,
+    pub passkeys: u32,
+    pub recovery_codes_left: u32,
+}
+
+/// `GET /api/v1/me`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Me {
+    pub user: UserInfo,
+    pub home: bool,
+    pub libraries: Vec<LibraryInfo>,
+    pub server_name: String,
+    pub version: String,
+}
+
+/// `POST /api/v1/account/totp/begin`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TotpBegin {
+    pub secret: String,
+    pub otpauth_url: String,
+    /// QR code of `otpauth_url` as an inline SVG document.
+    pub qr_svg: String,
+}
+
+/// `POST /api/v1/account/totp/confirm`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeRequest {
+    pub code: String,
+}
+
+/// Returned when MFA is first enabled or codes are regenerated. Shown once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryCodes {
+    pub codes: Vec<String>,
+}
+
+/// `POST /api/v1/account/password`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// Body for actions that re-confirm the password (e.g. turning off TOTP).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordConfirm {
+    pub password: String,
+}
+
+/// `GET /api/v1/account/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub ip: String,
+    pub user_agent: String,
+    pub current: bool,
+}
+
+/// `GET /api/v1/account/passkeys`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeyInfo {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// `POST /api/v1/account/passkeys/finish`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeyRegister {
+    pub name: String,
+    /// `PublicKeyCredential` JSON from `navigator.credentials.create`.
+    pub credential: serde_json::Value,
+}
+
+// ---------------------------------------------------------------------------
+// Libraries and users (admin)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryInfo {
+    pub id: i64,
+    pub name: String,
+    /// Full PC path; only sent to admins.
+    #[serde(default)]
+    pub path: Option<String>,
+    pub writable: bool,
+    pub online: bool,
+    pub item_count: u64,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
+
+/// `PATCH /api/v1/admin/libraries/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LibraryPatch {
+    pub name: Option<String>,
+    pub writable: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub user: UserInfo,
+    pub library_ids: Vec<i64>,
+    pub disabled: bool,
+    pub created_at: i64,
+}
+
+/// `POST /api/v1/admin/users`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewUser {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub is_admin: bool,
+    pub library_ids: Vec<i64>,
+}
+
+/// `PATCH /api/v1/admin/users/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserPatch {
+    pub display_name: Option<String>,
+    pub password: Option<String>,
+    pub is_admin: Option<bool>,
+    pub disabled: Option<bool>,
+    pub library_ids: Option<Vec<i64>>,
+    /// Clears TOTP, passkeys and recovery codes (for a lost phone).
+    #[serde(default)]
+    pub reset_mfa: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Devices and pairing
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/devices/pair-code` (signed-in user).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairCode {
+    pub code: String,
+    pub expires_at: i64,
+    /// `cloudform://pair?server=<url>&code=<code>`; the QR code encodes this.
+    pub pair_url: String,
+    pub server_url: String,
+    pub qr_svg: String,
+    /// Where phones download the app for a first install.
+    pub app_url: String,
+}
+
+/// `POST /api/v1/pair` (public, rate-limited).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub code: String,
+    pub device: DeviceHello,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairResponse {
+    pub device_id: i64,
+    /// Long random bearer token. Store it under an Android Keystore key.
+    pub token: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub user: UserInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: i64,
+    pub name: String,
+    pub platform: String,
+    pub owner: String,
+    pub app_version: String,
+    pub app_version_code: i64,
+    pub created_at: i64,
+    pub last_seen_at: Option<i64>,
+    pub last_backup_at: Option<i64>,
+    pub backed_up_count: u64,
+    pub revoked: bool,
+    pub dest_library_id: Option<i64>,
+    /// Folder template, e.g. `{year}` or `{year}/{month}`. Tokens: year, month, device, source.
+    pub dest_template: String,
+}
+
+/// `PATCH /api/v1/devices/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DevicePatch {
+    pub name: Option<String>,
+    pub dest_library_id: Option<i64>,
+    pub dest_template: Option<String>,
+}
+
+/// `GET /api/v1/device/me` (device token): everything a phone's background job checks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceStatus {
+    pub device: DeviceInfo,
+    pub server_version: String,
+    pub alerts: Vec<Alert>,
+    pub app_update: Option<AppRelease>,
+    /// The backup destination is reachable and has room.
+    pub backup_ready: bool,
+    pub backup_blocked_reason: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Backup ingest (device token)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckItem {
+    /// BLAKE3 of the whole file, lowercase hex.
+    pub hash: String,
+    pub size: u64,
+    pub name: String,
+    /// Phone's date taken (ms), used to guess the destination folder.
+    pub taken_at: Option<i64>,
+    /// Phone-side id (MediaStore id or path), echoed back.
+    pub local_id: String,
+}
+
+/// `POST /api/v1/backup/check`, at most 500 items per call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckRequest {
+    pub items: Vec<CheckItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    /// The server already holds this file; mark it backed up.
+    Have,
+    /// Upload it.
+    Need,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub local_id: String,
+    pub hash: String,
+    pub status: CheckStatus,
+    #[serde(default)]
+    pub rel_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckResponse {
+    pub results: Vec<CheckResult>,
+}
+
+/// `POST /api/v1/backup/uploads`: start or resume an upload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadStart {
+    pub hash: String,
+    pub size: u64,
+    pub name: String,
+    pub taken_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub mime: Option<String>,
+    pub local_id: String,
+    /// Phone folder the file came from, e.g. `DCIM/Camera` (template token `{source}`).
+    pub source_dir: Option<String>,
+}
+
+/// Returned by start and by each chunk `PUT /api/v1/backup/uploads/{id}?offset=N`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadState {
+    pub upload_id: String,
+    /// Bytes the server holds; send the next chunk from here.
+    pub offset: u64,
+    pub chunk_size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitStatus {
+    /// Written into the library.
+    Committed,
+    /// An identical file was already in place; nothing new was written.
+    Duplicate,
+}
+
+/// `POST /api/v1/backup/uploads/{id}/commit`. Idempotent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitResult {
+    pub status: CommitStatus,
+    pub library_id: i64,
+    pub rel_path: String,
+}
+
+/// `POST /api/v1/backup/verify`: before "Free up space" deletes phone copies, the server
+/// re-hashes each file on disk. Only `verified` local ids may be deleted from the phone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyRequest {
+    pub items: Vec<VerifyItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyItem {
+    pub local_id: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyResponse {
+    pub verified: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Library items
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+/// Compact listing row. The phone keeps a local copy of these.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemSummary {
+    pub uid: Uid,
+    pub library_id: i64,
+    /// Path relative to the library root, `/`-separated.
+    pub path: String,
+    pub kind: MediaKind,
+    /// Date taken, ms UTC.
+    pub taken_at: i64,
+    /// Offset of the local time where it was taken, in minutes, when known.
+    pub tz: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+    pub size: u64,
+    pub duration_ms: Option<u64>,
+    /// Base64 thumbhash for instant blurred placeholders.
+    pub thumbhash: Option<String>,
+    /// Thumbnail version; part of thumbnail URLs so caches stay correct.
+    pub thumb_v: u32,
+    pub mime: String,
+    pub origin_device: Option<i64>,
+    pub favorite: bool,
+}
+
+/// `GET /api/v1/library/changes?cache_id=&since=&limit=` (phone listing sync).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangesResponse {
+    pub cache_id: String,
+    /// The server cache was rebuilt or `cache_id` did not match: drop the local copy first.
+    pub reset: bool,
+    pub items: Vec<ItemSummary>,
+    pub deleted: Vec<Uid>,
+    /// Pass as `since` on the next call.
+    pub next: i64,
+    pub more: bool,
+}
+
+/// `GET /api/v1/timeline/buckets`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Buckets {
+    pub buckets: Vec<Bucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bucket {
+    /// `YYYY-MM` in the photo's local time.
+    pub key: String,
+    pub count: u64,
+}
+
+/// `GET /api/v1/timeline/bucket/{key}`, `GET /api/v1/favorites`, search results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemList {
+    pub items: Vec<ItemSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Crumb {
+    pub name: String,
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirSummary {
+    pub name: String,
+    /// Path relative to the library root.
+    pub dir: String,
+    /// Media items in this folder and below.
+    pub count: u64,
+    pub cover: Option<Uid>,
+    pub cover_thumb_v: Option<u32>,
+    pub latest: Option<i64>,
+}
+
+/// `GET /api/v1/folders?library_id=&dir=`. Without `library_id`, lists libraries as dirs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderListing {
+    pub library_id: Option<i64>,
+    pub dir: String,
+    pub crumbs: Vec<Crumb>,
+    pub dirs: Vec<DirSummary>,
+    pub items: Vec<ItemSummary>,
+}
+
+/// `GET /api/v1/items/{uid}`: info panel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemDetail {
+    pub item: ItemSummary,
+    pub name: String,
+    pub library_name: String,
+    pub modified_at: i64,
+    /// "exif", "video", "filename" or "file".
+    pub date_source: String,
+    pub camera: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub origin_device_name: Option<String>,
+    pub album_ids: Vec<String>,
+}
+
+/// `GET /api/v1/search?q=&from=&to=&kind=`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub items: Vec<ItemSummary>,
+    pub dirs: Vec<SearchDir>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchDir {
+    pub library_id: i64,
+    pub dir: String,
+    pub count: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Albums
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumKind {
+    /// Files stay where they are; one photo can be in many curated albums.
+    Curated,
+    /// A real subfolder of a year folder, e.g. `2026/Beach trip`.
+    Folder,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumSummary {
+    /// `c<id>` for curated albums, `f<library_id>:<dir>` for folder albums.
+    pub id: String,
+    pub kind: AlbumKind,
+    pub name: String,
+    pub count: u64,
+    pub cover: Option<Uid>,
+    pub cover_thumb_v: Option<u32>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub library_id: Option<i64>,
+    pub dir: Option<String>,
+    pub owner: Option<String>,
+    pub editable: bool,
+}
+
+/// `POST /api/v1/albums`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumCreate {
+    pub name: String,
+    pub items: Vec<Uid>,
+    /// Move the photos into a real subfolder of their year folder.
+    #[serde(default)]
+    pub move_into_folder: bool,
+}
+
+/// `GET /api/v1/albums/{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumDetail {
+    pub album: AlbumSummary,
+    pub items: Vec<ItemSummary>,
+}
+
+/// `POST /api/v1/albums/{id}/items`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlbumItemsChange {
+    #[serde(default)]
+    pub add: Vec<Uid>,
+    #[serde(default)]
+    pub remove: Vec<Uid>,
+}
+
+/// `PATCH /api/v1/albums/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlbumPatch {
+    pub name: Option<String>,
+    pub cover: Option<Uid>,
+}
+
+/// `POST /api/v1/albums/{id}/convert`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumConvert {
+    pub to: AlbumKind,
+}
+
+// ---------------------------------------------------------------------------
+// Files view
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_at: i64,
+    /// Set when the file is a photo or video known to the gallery.
+    pub uid: Option<Uid>,
+    pub thumb_v: Option<u32>,
+}
+
+/// `GET /api/v1/files?library_id=&path=`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileListing {
+    pub library_id: i64,
+    pub path: String,
+    pub writable: bool,
+    pub entries: Vec<FileEntry>,
+}
+
+/// `POST /api/v1/files/mkdir`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MkdirRequest {
+    pub library_id: i64,
+    pub path: String,
+    pub name: String,
+}
+
+/// `POST /api/v1/files/rename`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameRequest {
+    pub library_id: i64,
+    pub path: String,
+    pub new_name: String,
+}
+
+/// `POST /api/v1/files/move`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveRequest {
+    pub library_id: i64,
+    pub paths: Vec<String>,
+    /// Destination folder, relative to the library root.
+    pub dest: String,
+}
+
+/// `POST /api/v1/files/delete`: moves to the trash folder on the same drive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteRequest {
+    pub library_id: i64,
+    pub paths: Vec<String>,
+}
+
+/// `POST /api/v1/files/uploads`: start a browser upload (chunks and commit like backups).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileUploadStart {
+    pub library_id: i64,
+    pub dir: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileUploadDone {
+    pub library_id: i64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub id: i64,
+    pub library_id: i64,
+    pub original_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub deleted_at: i64,
+    pub purge_at: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Favorites
+// ---------------------------------------------------------------------------
+// PUT/DELETE /api/v1/favorites/{uid}; GET /api/v1/favorites -> ItemList
+
+// ---------------------------------------------------------------------------
+// Share links
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ShareTarget {
+    Items { uids: Vec<Uid> },
+    Album { album_id: String },
+    Folder { library_id: i64, dir: String },
+    File { library_id: i64, path: String },
+}
+
+/// `POST /api/v1/shares`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareCreate {
+    pub target: ShareTarget,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default = "yes")]
+    pub allow_download: bool,
+    #[serde(default)]
+    pub show_location: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `PATCH /api/v1/shares/{id}`. `password: Some("")` removes the password.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SharePatch {
+    pub title: Option<String>,
+    pub password: Option<String>,
+    /// `Some(0)` removes the expiry.
+    pub expires_at: Option<i64>,
+    pub allow_download: Option<bool>,
+    pub show_location: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareInfo {
+    pub id: i64,
+    pub token: String,
+    pub url: String,
+    pub target: ShareTarget,
+    pub title: String,
+    pub has_password: bool,
+    pub expires_at: Option<i64>,
+    pub allow_download: bool,
+    pub show_location: bool,
+    pub created_at: i64,
+    pub views: u64,
+    pub downloads: u64,
+    pub revoked: bool,
+    pub count: u64,
+    pub cover: Option<Uid>,
+    pub cover_thumb_v: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------
+// Settings (admin)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbFormat {
+    Webp,
+    Jpeg,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThumbSettings {
+    /// Grid thumbnail long edge, 160..=720.
+    pub grid_px: u32,
+    pub format: ThumbFormat,
+    /// 1..=100.
+    pub quality: u8,
+    pub preview_cap_gb: u32,
+}
+
+impl Default for ThumbSettings {
+    fn default() -> Self {
+        Self { grid_px: 360, format: ThumbFormat::Webp, quality: 75, preview_cap_gb: 20 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupSettings {
+    /// Uploads stop when the destination drive has less free space than this.
+    pub free_space_floor_gb: u32,
+    /// Template for new phones, e.g. `{year}`.
+    pub default_template: String,
+    pub default_library_id: Option<i64>,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self { free_space_floor_gb: 20, default_template: "{year}".into(), default_library_id: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub auto_install: bool,
+    /// Local hour (0-23) for installing updates.
+    pub quiet_hour: u8,
+    /// Include pre-releases.
+    pub beta: bool,
+    /// `owner/name` of the GitHub repo with signed releases.
+    pub github_repo: String,
+    /// Override for the release feed (testing); signatures are still required.
+    pub feed_url: Option<String>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto_install: true,
+            quiet_hour: 3,
+            beta: false,
+            github_repo: "rockenrooster/cloudform".into(),
+            feed_url: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnapshotSettings {
+    /// Folder for nightly state snapshots; defaults to `<data>/snapshots`.
+    pub dir: Option<String>,
+    pub keep: u32,
+    pub hour: u8,
+}
+
+impl Default for SnapshotSettings {
+    fn default() -> Self {
+        Self { dir: None, keep: 14, hour: 2 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub server_name: String,
+    /// Public HTTPS address, e.g. `https://photos.example.com`; used in share links and QR codes.
+    pub public_url: Option<String>,
+    /// CIDRs that count as home (admin pages, no MFA). Defaults cover private ranges and VPNs.
+    pub home_networks: Vec<String>,
+    /// Reverse proxies whose X-Forwarded-For is trusted.
+    pub trusted_proxies: Vec<String>,
+    pub thumbs: ThumbSettings,
+    pub backup: BackupSettings,
+    pub trash_retention_days: u32,
+    pub snapshots: SnapshotSettings,
+    pub updates: UpdateSettings,
+    /// Keep the PC from sleeping while the service runs.
+    pub keep_awake: bool,
+    /// Hour (0-23) for the nightly rescan.
+    pub rescan_hour: u8,
+    /// New curated albums move photos into a folder by default.
+    pub albums_move_by_default: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server_name: "Cloudform".into(),
+            public_url: None,
+            home_networks: vec![
+                "127.0.0.0/8".into(),
+                "10.0.0.0/8".into(),
+                "172.16.0.0/12".into(),
+                "192.168.0.0/16".into(),
+                "100.64.0.0/10".into(),
+                "169.254.0.0/16".into(),
+                "::1/128".into(),
+                "fc00::/7".into(),
+                "fe80::/10".into(),
+            ],
+            trusted_proxies: vec![],
+            thumbs: ThumbSettings::default(),
+            backup: BackupSettings::default(),
+            trash_retention_days: 30,
+            snapshots: SnapshotSettings::default(),
+            updates: UpdateSettings::default(),
+            keep_awake: true,
+            rescan_hour: 4,
+            albums_move_by_default: false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------
+
+/// Signed release manifest (`manifest.json`, signed by `manifest.json.sig`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    pub version: String,
+    pub released_at: i64,
+    pub notes: String,
+    pub assets: Vec<ReleaseAsset>,
+    /// Android app inside this release.
+    pub android: Option<AndroidBuild>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    /// "server-windows-x64" (zip with cloudform.exe and cloudform.apk) or "android-apk".
+    pub kind: String,
+    pub size: u64,
+    pub blake3: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AndroidBuild {
+    pub version_code: i64,
+    pub version_name: String,
+    pub min_sdk: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Downloading,
+    /// Downloaded and verified; installs at the quiet hour or on request.
+    Ready,
+    Installing,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub notes: String,
+    pub released_at: i64,
+}
+
+/// `GET /api/v1/admin/updates`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    pub current: String,
+    pub state: UpdateState,
+    pub latest: Option<ReleaseInfo>,
+    pub last_check: Option<i64>,
+    pub last_error: Option<String>,
+    /// True when running under the supervisor, which can swap versions and roll back.
+    pub supervised: bool,
+    pub history: Vec<UpdateEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateEvent {
+    pub at: i64,
+    pub from: String,
+    pub to: String,
+    /// "installed", "rolled_back", "failed".
+    pub outcome: String,
+    pub detail: String,
+}
+
+/// `GET /api/v1/app/latest`: the Android build this server hosts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppRelease {
+    pub version_code: i64,
+    pub version_name: String,
+    pub size: u64,
+    pub blake3: String,
+    /// Absolute path on this server, e.g. `/app/cloudform-0.2.0.apk`.
+    pub url: String,
+    pub notes: String,
+}
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: i64,
+    pub user: Option<String>,
+    pub ip: String,
+    pub action: String,
+    pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_target_is_tagged() {
+        let t = ShareTarget::Folder { library_id: 1, dir: "2026".into() };
+        let s = serde_json::to_string(&t).unwrap();
+        assert_eq!(s, r#"{"type":"folder","library_id":1,"dir":"2026"}"#);
+        let back: ShareTarget = serde_json::from_str(&s).unwrap();
+        assert!(matches!(back, ShareTarget::Folder { library_id: 1, .. }));
+    }
+
+    #[test]
+    fn settings_roundtrip_with_defaults() {
+        let s = Settings::default();
+        let v = serde_json::to_value(&s).unwrap();
+        let back: Settings = serde_json::from_value(v).unwrap();
+        assert_eq!(back, s);
+    }
+}

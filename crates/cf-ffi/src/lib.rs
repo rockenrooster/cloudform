@@ -1,0 +1,784 @@
+//! Kotlin-facing API over cf-core. Calls are coarse (batches), since each FFI crossing has a cost.
+//! Async functions become Kotlin `suspend` functions; dropping the coroutine cancels the Rust future.
+
+use std::sync::Arc;
+
+use cf_core::{Core, CoreError, DeviceLogin};
+use cf_proto as p;
+
+uniffi::setup_scaffolding!();
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("{reason}")]
+    NotPaired { reason: String },
+    /// The device token was revoked: the app must pair again.
+    #[error("{reason}")]
+    Unauthorized { reason: String },
+    #[error("{reason}")]
+    Network { reason: String },
+    /// Backups are paused by something on the PC (drive missing, disk full).
+    #[error("{reason}")]
+    Paused { code: String, reason: String },
+    #[error("{reason}")]
+    Server { code: String, reason: String },
+    #[error("{reason}")]
+    Other { reason: String },
+}
+
+impl From<CoreError> for FfiError {
+    fn from(e: CoreError) -> Self {
+        let reason = e.to_string();
+        if e.is_unauthorized() {
+            return FfiError::Unauthorized { reason };
+        }
+        if e.pauses_backup() {
+            return FfiError::Paused { code: e.code().unwrap_or_default().to_string(), reason };
+        }
+        match e {
+            CoreError::NotPaired => FfiError::NotPaired { reason },
+            CoreError::Network(_) => FfiError::Network { reason },
+            CoreError::Api { code, .. } => FfiError::Server { code, reason },
+            _ => FfiError::Other { reason },
+        }
+    }
+}
+
+type R<T> = Result<T, FfiError>;
+
+// ---------------------------------------------------------------------------
+// Records
+// ---------------------------------------------------------------------------
+
+#[derive(uniffi::Record)]
+pub struct DeviceHello {
+    pub name: String,
+    pub platform: String,
+    pub app_version: String,
+    pub app_version_code: i64,
+}
+
+impl From<DeviceHello> for p::DeviceHello {
+    fn from(d: DeviceHello) -> Self {
+        p::DeviceHello { name: d.name, platform: d.platform, app_version: d.app_version, app_version_code: d.app_version_code }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct ServerDetails {
+    pub server_id: String,
+    pub name: String,
+    pub version: String,
+    pub needs_setup: bool,
+    pub home: bool,
+    pub min_app_version_code: i64,
+}
+
+/// Result of pairing. Store `token` under an Android Keystore key, then call `set_session`.
+#[derive(uniffi::Record)]
+pub struct Pairing {
+    pub server_url: String,
+    pub device_id: i64,
+    pub token: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub user_name: String,
+    pub is_admin: bool,
+}
+
+fn pairing(server_url: String, r: p::PairResponse) -> Pairing {
+    Pairing {
+        server_url,
+        device_id: r.device_id,
+        token: r.token,
+        server_id: r.server_id,
+        server_name: r.server_name,
+        user_name: r.user.display_name,
+        is_admin: r.user.is_admin,
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum LoginResult {
+    Paired { pairing: Pairing },
+    MfaRequired { mfa_token: String, methods: Vec<String> },
+}
+
+#[derive(uniffi::Record)]
+pub struct ServerAlert {
+    pub id: i64,
+    pub level: String,
+    pub title: String,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+fn level(l: p::Level) -> String {
+    match l {
+        p::Level::Ok => "ok",
+        p::Level::Warn => "warn",
+        p::Level::Error => "error",
+    }
+    .into()
+}
+
+impl From<p::Alert> for ServerAlert {
+    fn from(a: p::Alert) -> Self {
+        ServerAlert { id: a.id, level: level(a.level), title: a.title, detail: a.detail, created_at: a.created_at }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct AppUpdate {
+    pub version_code: i64,
+    pub version_name: String,
+    pub size: u64,
+    pub blake3: String,
+    /// Absolute path on the server, e.g. `/app/cloudform-0.2.0.apk`.
+    pub url: String,
+    pub notes: String,
+}
+
+impl From<p::AppRelease> for AppUpdate {
+    fn from(a: p::AppRelease) -> Self {
+        AppUpdate {
+            version_code: a.version_code,
+            version_name: a.version_name,
+            size: a.size,
+            blake3: a.blake3,
+            url: a.url,
+            notes: a.notes,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct DeviceState {
+    pub device_id: i64,
+    pub device_name: String,
+    pub owner: String,
+    pub last_backup_at: Option<i64>,
+    pub backed_up_count: u64,
+    pub server_version: String,
+    pub alerts: Vec<ServerAlert>,
+    pub app_update: Option<AppUpdate>,
+    pub backup_ready: bool,
+    pub backup_blocked_reason: Option<String>,
+}
+
+/// A phone file, as MediaStore describes it.
+#[derive(uniffi::Record)]
+pub struct LocalMedia {
+    pub local_id: String,
+    pub name: String,
+    pub size: u64,
+    pub modified_at: i64,
+    pub taken_at: Option<i64>,
+    pub mime: Option<String>,
+    /// Phone folder, e.g. `DCIM/Camera`.
+    pub source_dir: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct QueueState {
+    pub pending: u64,
+    pub pending_bytes: u64,
+    pub failed: u64,
+    pub done: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum BackupPhase {
+    Hashing,
+    Checking,
+    Uploading,
+    Done,
+}
+
+#[derive(uniffi::Record)]
+pub struct BackupProgress {
+    pub phase: BackupPhase,
+    pub done: u64,
+    pub total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct BackupResult {
+    pub uploaded: u64,
+    pub already_there: u64,
+    pub failed: u64,
+    pub bytes_uploaded: u64,
+    pub remaining: u64,
+    pub stopped_reason: Option<String>,
+}
+
+#[derive(uniffi::Record, Default)]
+pub struct ListFilter {
+    /// "image", "video" or None for both.
+    pub kind: Option<String>,
+    pub favorites_only: bool,
+    pub device: Option<i64>,
+    pub library_id: Option<i64>,
+}
+
+impl From<ListFilter> for cf_core::ListFilter {
+    fn from(f: ListFilter) -> Self {
+        cf_core::ListFilter {
+            kind: match f.kind.as_deref() {
+                Some("image") => Some(p::MediaKind::Image),
+                Some("video") => Some(p::MediaKind::Video),
+                _ => None,
+            },
+            favorites_only: f.favorites_only,
+            device: f.device,
+            library_id: f.library_id,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct MonthCount {
+    /// `YYYY-MM`.
+    pub key: String,
+    pub count: u64,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct MediaItem {
+    pub uid: String,
+    pub library_id: i64,
+    pub path: String,
+    pub is_video: bool,
+    pub taken_at: i64,
+    pub tz: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+    pub size: u64,
+    pub duration_ms: Option<u64>,
+    pub thumbhash: Option<String>,
+    pub thumb_v: u32,
+    pub mime: String,
+    pub origin_device: Option<i64>,
+    pub favorite: bool,
+}
+
+impl From<p::ItemSummary> for MediaItem {
+    fn from(i: p::ItemSummary) -> Self {
+        MediaItem {
+            uid: i.uid,
+            library_id: i.library_id,
+            path: i.path,
+            is_video: i.kind == p::MediaKind::Video,
+            taken_at: i.taken_at,
+            tz: i.tz,
+            width: i.width,
+            height: i.height,
+            size: i.size,
+            duration_ms: i.duration_ms,
+            thumbhash: i.thumbhash,
+            thumb_v: i.thumb_v,
+            mime: i.mime,
+            origin_device: i.origin_device,
+            favorite: i.favorite,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct FolderEntry {
+    pub name: String,
+    pub dir: String,
+    pub count: u64,
+    pub cover: Option<MediaItem>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Folder {
+    pub dirs: Vec<FolderEntry>,
+    pub items: Vec<MediaItem>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Library {
+    pub id: i64,
+    pub name: String,
+    pub writable: bool,
+    pub online: bool,
+    pub item_count: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ItemInfo {
+    pub item: MediaItem,
+    pub name: String,
+    pub library_name: String,
+    pub modified_at: i64,
+    pub date_source: String,
+    pub camera: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub origin_device_name: Option<String>,
+    pub album_ids: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Album {
+    pub id: String,
+    /// "curated" or "folder".
+    pub kind: String,
+    pub name: String,
+    pub count: u64,
+    pub cover: Option<String>,
+    pub cover_thumb_v: Option<u32>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub editable: bool,
+}
+
+impl From<p::AlbumSummary> for Album {
+    fn from(a: p::AlbumSummary) -> Self {
+        Album {
+            id: a.id,
+            kind: match a.kind {
+                p::AlbumKind::Curated => "curated",
+                p::AlbumKind::Folder => "folder",
+            }
+            .into(),
+            name: a.name,
+            count: a.count,
+            cover: a.cover,
+            cover_thumb_v: a.cover_thumb_v,
+            start: a.start,
+            end: a.end,
+            editable: a.editable,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct ShareLink {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub expires_at: Option<i64>,
+    pub has_password: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Callbacks implemented in Kotlin
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum OpenError {
+    /// The item no longer exists on the phone.
+    #[error("gone")]
+    Gone,
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for OpenError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        OpenError::Failed { reason: e.reason }
+    }
+}
+
+/// Kotlin opens each item through MediaStore (`setRequireOriginal`) and hands over a detached fd.
+#[uniffi::export(with_foreign)]
+pub trait FileOpener: Send + Sync {
+    /// Returns a file descriptor that Rust takes ownership of (and closes).
+    fn open_fd(&self, local_id: String) -> Result<i32, OpenError>;
+}
+
+#[uniffi::export(with_foreign)]
+pub trait BackupListener: Send + Sync {
+    fn on_progress(&self, progress: BackupProgress);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait DownloadListener: Send + Sync {
+    fn on_progress(&self, done: u64, total: Option<u64>);
+}
+
+struct OpenerAdapter(Arc<dyn FileOpener>);
+
+impl cf_core::FileOpener for OpenerAdapter {
+    fn open(&self, local_id: &str) -> cf_core::Result<std::fs::File> {
+        match self.0.open_fd(local_id.to_string()) {
+            Ok(fd) => fd_to_file(fd),
+            Err(OpenError::Gone) => Err(CoreError::Gone(local_id.to_string())),
+            Err(OpenError::Failed { reason }) => Err(CoreError::Io(reason)),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fd_to_file(fd: i32) -> cf_core::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    if fd < 0 {
+        return Err(CoreError::Io("invalid file descriptor".into()));
+    }
+    // SAFETY: Kotlin detached this fd from its ParcelFileDescriptor and hands ownership to us.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn fd_to_file(_fd: i32) -> cf_core::Result<std::fs::File> {
+    Err(CoreError::Io("file descriptors are only supported on Android".into()))
+}
+
+struct ListenerAdapter(Arc<dyn BackupListener>);
+
+impl cf_core::BackupListener for ListenerAdapter {
+    fn on_progress(&self, p: cf_core::Progress) {
+        self.0.on_progress(BackupProgress {
+            phase: match p.phase {
+                cf_core::Phase::Hashing => BackupPhase::Hashing,
+                cf_core::Phase::Checking => BackupPhase::Checking,
+                cf_core::Phase::Uploading => BackupPhase::Uploading,
+                cf_core::Phase::Done => BackupPhase::Done,
+            },
+            done: p.done,
+            total: p.total,
+            bytes_done: p.bytes_done,
+            bytes_total: p.bytes_total,
+            current: p.current,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The core object
+// ---------------------------------------------------------------------------
+
+#[derive(uniffi::Object)]
+pub struct CloudformCore {
+    core: Core,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl CloudformCore {
+    /// Opens the core's database inside `data_dir` (use `context.filesDir`).
+    #[uniffi::constructor]
+    pub fn new(data_dir: String) -> R<Arc<Self>> {
+        Ok(Arc::new(Self { core: Core::open(std::path::Path::new(&data_dir))? }))
+    }
+
+    /// Call once at start with BuildConfig.VERSION_NAME / VERSION_CODE.
+    pub fn set_app_info(&self, version_name: String, version_code: i64) {
+        self.core.set_app_info(&version_name, version_code)
+    }
+
+    pub fn set_session(&self, server_url: String, token: String) -> R<()> {
+        Ok(self.core.set_session(&server_url, &token)?)
+    }
+
+    /// Forgets the session and the listing copy (unpair).
+    pub fn clear_session(&self) -> R<()> {
+        Ok(self.core.clear_session()?)
+    }
+
+    pub fn server_url(&self) -> Option<String> {
+        self.core.server_url()
+    }
+
+    pub async fn server_info(&self, server_url: String) -> R<ServerDetails> {
+        let i = cf_core::Client::new(&server_url, None)?.info().await?;
+        Ok(ServerDetails {
+            server_id: i.server_id,
+            name: i.name,
+            version: i.version,
+            needs_setup: i.needs_setup,
+            home: i.home,
+            min_app_version_code: i.min_app_version_code,
+        })
+    }
+
+    /// Pairs with the link from the web app's QR code (`cloudform://pair?...`).
+    pub async fn pair(&self, pair_url: String, device: DeviceHello) -> R<Pairing> {
+        let (server, r) = self.core.pair(&pair_url, device.into()).await?;
+        Ok(pairing(server, r))
+    }
+
+    pub async fn login(&self, server_url: String, username: String, password: String, device: DeviceHello) -> R<LoginResult> {
+        let r = self.core.login(&server_url, &username, &password, device.into()).await?;
+        Ok(login_result(&server_url, r))
+    }
+
+    /// Second step of a password sign-in. `method` is "totp" or "recovery".
+    pub async fn login_mfa(&self, server_url: String, mfa_token: String, method: String, code: String) -> R<LoginResult> {
+        let r = self.core.login_mfa(&server_url, &mfa_token, &method, &code).await?;
+        Ok(login_result(&server_url, r))
+    }
+
+    /// Heartbeat for the background job: alerts, app update, whether backup can run.
+    pub async fn device_status(&self) -> R<DeviceState> {
+        let s = self.core.client()?.device_status().await?;
+        Ok(DeviceState {
+            device_id: s.device.id,
+            device_name: s.device.name,
+            owner: s.device.owner,
+            last_backup_at: s.device.last_backup_at,
+            backed_up_count: s.device.backed_up_count,
+            server_version: s.server_version,
+            alerts: s.alerts.into_iter().map(Into::into).collect(),
+            app_update: s.app_update.map(Into::into),
+            backup_ready: s.backup_ready,
+            backup_blocked_reason: s.backup_blocked_reason,
+        })
+    }
+
+    // --- backup -------------------------------------------------------------
+
+    /// Queues new or edited media (the MediaStore generation delta). Returns how many were queued.
+    pub fn enqueue(&self, items: Vec<LocalMedia>) -> R<u64> {
+        let items: Vec<cf_core::LocalItem> = items
+            .into_iter()
+            .map(|m| cf_core::LocalItem {
+                local_id: m.local_id,
+                name: m.name,
+                size: m.size,
+                modified_at: m.modified_at,
+                taken_at: m.taken_at,
+                mime: m.mime,
+                source_dir: m.source_dir,
+            })
+            .collect();
+        Ok(self.core.enqueue(&items)?)
+    }
+
+    pub fn queue_state(&self) -> R<QueueState> {
+        let s = self.core.store.queue_stats()?;
+        Ok(QueueState {
+            pending: s.pending,
+            pending_bytes: s.pending_bytes,
+            failed: s.failed,
+            done: s.done,
+            last_error: s.last_error,
+        })
+    }
+
+    pub fn retry_failed(&self) -> R<u64> {
+        Ok(self.core.store.retry_failed()?)
+    }
+
+    /// Backs up everything queued. Cancelling the coroutine stops it; progress is kept.
+    pub async fn run_backup(&self, opener: Arc<dyn FileOpener>, listener: Arc<dyn BackupListener>) -> R<BackupResult> {
+        let s = self.core.run_backup(Arc::new(OpenerAdapter(opener)), Arc::new(ListenerAdapter(listener))).await?;
+        Ok(BackupResult {
+            uploaded: s.uploaded,
+            already_there: s.already_there,
+            failed: s.failed,
+            bytes_uploaded: s.bytes_uploaded,
+            remaining: s.remaining,
+            stopped_reason: s.stopped_reason,
+        })
+    }
+
+    pub fn cancel_backup(&self) {
+        self.core.cancel_backup()
+    }
+
+    pub fn is_backing_up(&self) -> bool {
+        self.core.is_running()
+    }
+
+    /// Backed-up badges for the phone's own items.
+    pub fn backed_up(&self, local_ids: Vec<String>) -> R<Vec<bool>> {
+        Ok(self.core.store.backed_up(&local_ids)?)
+    }
+
+    /// The PC re-hashes each file; only the returned ids may be deleted from the phone.
+    pub async fn verify_for_free_up(&self, local_ids: Vec<String>) -> R<Vec<String>> {
+        Ok(self.core.verify_for_free_up(&local_ids).await?)
+    }
+
+    // --- listing (local copy) ----------------------------------------------
+
+    /// Pulls listing changes; returns how many rows changed.
+    pub async fn sync_listing(&self) -> R<u64> {
+        Ok(self.core.sync_listing().await?)
+    }
+
+    pub fn item_count(&self, filter: ListFilter) -> R<u64> {
+        Ok(self.core.store.item_count(&filter.into())?)
+    }
+
+    pub fn month_counts(&self, filter: ListFilter) -> R<Vec<MonthCount>> {
+        Ok(self
+            .core
+            .store
+            .month_counts(&filter.into())?
+            .into_iter()
+            .map(|m| MonthCount { key: m.key, count: m.count })
+            .collect())
+    }
+
+    /// A page of the timeline, newest first.
+    pub fn items(&self, filter: ListFilter, offset: u64, limit: u32) -> R<Vec<MediaItem>> {
+        Ok(self.core.store.items(&filter.into(), offset, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn item(&self, uid: String) -> R<Option<MediaItem>> {
+        Ok(self.core.store.item(&uid)?.map(Into::into))
+    }
+
+    pub fn folder(&self, library_id: i64, dir: String) -> R<Folder> {
+        let f = self.core.store.folder(library_id, &dir)?;
+        Ok(Folder {
+            dirs: f
+                .dirs
+                .into_iter()
+                .map(|d| FolderEntry { name: d.name, dir: d.dir, count: d.count, cover: d.cover.map(Into::into) })
+                .collect(),
+            items: f.items.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Libraries this account can see, as of the last sync.
+    pub fn libraries(&self) -> Vec<Library> {
+        self.core
+            .cached_me()
+            .map(|m| {
+                m.libraries
+                    .into_iter()
+                    .map(|l| Library { id: l.id, name: l.name, writable: l.writable, online: l.online, item_count: l.item_count })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    // --- online calls -------------------------------------------------------
+
+    pub async fn item_info(&self, uid: String) -> R<ItemInfo> {
+        let d = self.core.client()?.item(&uid).await?;
+        Ok(ItemInfo {
+            item: d.item.into(),
+            name: d.name,
+            library_name: d.library_name,
+            modified_at: d.modified_at,
+            date_source: d.date_source,
+            camera: d.camera,
+            lat: d.lat,
+            lon: d.lon,
+            origin_device_name: d.origin_device_name,
+            album_ids: d.album_ids,
+        })
+    }
+
+    pub async fn set_favorite(&self, uid: String, on: bool) -> R<()> {
+        Ok(self.core.set_favorite(&uid, on).await?)
+    }
+
+    pub async fn search(&self, query: String) -> R<Vec<MediaItem>> {
+        Ok(self.core.client()?.search(&query).await?.items.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn albums(&self) -> R<Vec<Album>> {
+        Ok(self.core.client()?.albums().await?.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn album_items(&self, album_id: String) -> R<Vec<MediaItem>> {
+        Ok(self.core.client()?.album(&album_id).await?.items.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn create_album(&self, name: String, uids: Vec<String>, move_into_folder: bool) -> R<Album> {
+        let a = self
+            .core
+            .client()?
+            .create_album(&p::AlbumCreate { name, items: uids, move_into_folder })
+            .await?;
+        Ok(a.into())
+    }
+
+    pub async fn add_to_album(&self, album_id: String, uids: Vec<String>) -> R<Album> {
+        let a = self
+            .core
+            .client()?
+            .change_album_items(&album_id, &p::AlbumItemsChange { add: uids, remove: vec![] })
+            .await?;
+        Ok(a.into())
+    }
+
+    /// One tap makes a link. Pass `album_id` to share an album, otherwise `uids`.
+    pub async fn create_share(
+        &self,
+        uids: Vec<String>,
+        album_id: Option<String>,
+        expires_at: Option<i64>,
+        password: Option<String>,
+    ) -> R<ShareLink> {
+        let target = match album_id {
+            Some(album_id) => p::ShareTarget::Album { album_id },
+            None => p::ShareTarget::Items { uids },
+        };
+        let s = self
+            .core
+            .client()?
+            .create_share(&p::ShareCreate {
+                target,
+                title: None,
+                password,
+                expires_at,
+                allow_download: true,
+                show_location: false,
+            })
+            .await?;
+        Ok(ShareLink { id: s.id, url: s.url, title: s.title, expires_at: s.expires_at, has_password: s.has_password })
+    }
+
+    pub async fn alerts(&self) -> R<Vec<ServerAlert>> {
+        Ok(self.core.client()?.alerts().await?.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn dismiss_alert(&self, id: i64) -> R<()> {
+        Ok(self.core.client()?.dismiss_alert(id).await?)
+    }
+
+    /// The app build this server carries.
+    pub async fn app_latest(&self) -> R<AppUpdate> {
+        Ok(self.core.client()?.app_latest().await?.into())
+    }
+
+    /// Downloads `url_path` to `dest_path` and checks the BLAKE3 before keeping it.
+    pub async fn download_verified(
+        &self,
+        url_path: String,
+        dest_path: String,
+        blake3: String,
+        listener: Arc<dyn DownloadListener>,
+    ) -> R<()> {
+        let client = self.core.client()?;
+        client
+            .download_verified(&url_path, std::path::Path::new(&dest_path), &blake3, |d, t| listener.on_progress(d, t))
+            .await?;
+        Ok(())
+    }
+}
+
+fn login_result(server_url: &str, r: DeviceLogin) -> LoginResult {
+    match r {
+        DeviceLogin::Paired(p) => LoginResult::Paired { pairing: pairing(server_url.trim_end_matches('/').to_string(), p) },
+        DeviceLogin::MfaRequired { mfa_token, methods } => LoginResult::MfaRequired { mfa_token, methods },
+    }
+}
+
+/// BLAKE3 of a file descriptor (takes ownership), for verifying downloads in Kotlin.
+#[uniffi::export]
+pub fn hash_fd(fd: i32) -> R<String> {
+    let f = fd_to_file(fd)?;
+    Ok(cf_core::hash::hash_reader(f)?.0)
+}
+
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}

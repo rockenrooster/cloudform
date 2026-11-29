@@ -1,0 +1,194 @@
+<script lang="ts">
+	import { invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
+	import { api } from '#lib/api.ts';
+	import { fmtDay } from '#lib/format.ts';
+	import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
+	import type { AdminUser } from '#lib/types.ts';
+	import PageHeader from '#lib/components/PageHeader.svelte';
+	import Dialog from '#lib/components/Dialog.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+
+	let { data } = $props();
+	const meId = $derived(page.data.me!.user.id);
+	const libName = (id: number) => data.libraries.find((l) => l.id === id)?.name ?? `Library ${id}`;
+
+	let open = $state(false);
+	let editing = $state<AdminUser | null>(null);
+	let form = $state({ username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: [] as number[] });
+	let busy = $state(false);
+	let err = $state('');
+	const self = $derived(editing?.user.id === meId);
+
+	function edit(u: AdminUser | null) {
+		editing = u;
+		err = '';
+		form = u
+			? { username: u.user.username, display_name: u.user.display_name, password: '', is_admin: u.user.is_admin, disabled: u.disabled, library_ids: [...u.library_ids] }
+			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: data.libraries.map((l) => l.id) };
+		open = true;
+	}
+
+	async function save(e: SubmitEvent) {
+		e.preventDefault();
+		busy = true;
+		err = '';
+		try {
+			if (editing) {
+				await api.patchUser(editing.user.id, {
+					display_name: form.display_name.trim(),
+					password: form.password || null,
+					is_admin: form.is_admin,
+					disabled: form.disabled,
+					library_ids: form.library_ids
+				});
+				toast('Saved');
+			} else {
+				await api.addUser({ ...form, username: form.username.trim(), display_name: form.display_name.trim() || form.username.trim() });
+				toast(`Added ${form.username.trim()}. Give them their password in person.`);
+			}
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			err = (e as Error).message;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function resetMfa() {
+		const ok = await confirmDialog({
+			title: 'Reset two-step sign-in?',
+			body: `For a lost phone: removes ${editing!.user.display_name}'s authenticator app, passkeys and recovery codes. Until they set it up again, they can only sign in at home.`,
+			confirm: 'Reset',
+			danger: true
+		});
+		if (!ok) return;
+		try {
+			await api.patchUser(editing!.user.id, { reset_mfa: true });
+			toast('Two-step sign-in reset');
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	async function remove() {
+		const ok = await confirmDialog({
+			title: `Delete ${editing!.user.display_name}'s account?`,
+			body: 'They can no longer sign in and their phones stop backing up. Photos and files they backed up stay on the PC.',
+			confirm: 'Delete account',
+			danger: true
+		});
+		if (!ok) return;
+		try {
+			await api.deleteUser(editing!.user.id);
+			toast('Account deleted');
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+</script>
+
+<PageHeader title="Users" subtitle="Each account sees only the folders you grant it" back="/settings">
+	<button type="button" class="btn btn-primary" onclick={() => edit(null)}><Icon name="plus" size={18} /> Add user</button>
+</PageHeader>
+
+<ul class="mx-auto max-w-3xl space-y-3 px-3 py-4 sm:px-5">
+	{#each data.users as u (u.user.id)}
+		<li>
+			<button type="button" class="user card flex w-full items-center gap-4 p-4 text-left {u.disabled ? 'opacity-60' : ''}" onclick={() => edit(u)}>
+				<span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent font-bold text-white">{u.user.display_name.slice(0, 1).toUpperCase()}</span>
+				<span class="min-w-0 flex-1">
+					<span class="flex flex-wrap items-center gap-1.5 font-semibold">
+						{u.user.display_name}
+						{#if u.user.id === meId}<span class="badge">You</span>{/if}
+						{#if u.user.is_admin}<span class="badge badge-primary">Admin</span>{/if}
+						{#if u.disabled}<span class="badge badge-error">Disabled</span>{/if}
+						{#if u.user.has_totp || u.user.passkeys}<span class="badge badge-ok"><Icon name="shield-check" size={12} /> Two-step</span>
+						{:else}<span class="badge badge-warn">No two-step</span>{/if}
+					</span>
+					<span class="hint block truncate">
+						{u.user.username} · {u.library_ids.length ? u.library_ids.map(libName).join(', ') : 'No folders'} · since {fmtDay(u.created_at)}
+					</span>
+				</span>
+				<Icon name="chevron-right" class="text-faint" />
+			</button>
+		</li>
+	{/each}
+</ul>
+
+<Dialog bind:open title={editing ? `Edit ${editing.user.display_name}` : 'Add a user'} size="sm">
+	<form class="space-y-4" onsubmit={save}>
+		{#if !editing}
+			<label class="block">
+				<span class="label">Username</span>
+				<input class="input" bind:value={form.username} required autocapitalize="none" spellcheck="false" autocomplete="off" />
+			</label>
+		{/if}
+		<label class="block">
+			<span class="label">Name</span>
+			<input class="input" bind:value={form.display_name} placeholder="Shown in the app" />
+		</label>
+		<label class="block">
+			<span class="label">{editing ? 'New password' : 'Password'}</span>
+			<input class="input" type="password" bind:value={form.password} autocomplete="new-password" minlength="8" required={!editing} placeholder={editing ? 'Leave empty to keep it' : ''} />
+			<span class="hint mt-1 block">At least 8 characters.</span>
+		</label>
+		<fieldset>
+			<legend class="label">Folders they can see</legend>
+			<div class="space-y-1">
+				{#each data.libraries as l (l.id)}
+					<label class="flex items-center gap-3 rounded-md px-1 py-1.5 hover:bg-surface2">
+						<input type="checkbox" class="check" value={l.id} bind:group={form.library_ids} />
+						<span class="flex-1">{l.name}</span>
+						<span class="badge">{l.writable ? 'Writable' : 'Read-only'}</span>
+					</label>
+				{/each}
+			</div>
+		</fieldset>
+		<label class="flex items-start gap-3">
+			<span class="min-w-0 flex-1">
+				<span class="block font-semibold">Admin</span>
+				<span class="hint">Can change settings, add people and see every folder. At home only.</span>
+			</span>
+			<input type="checkbox" role="switch" class="switch" bind:checked={form.is_admin} disabled={self} />
+		</label>
+		{#if editing}
+			<label class="flex items-start gap-3">
+				<span class="min-w-0 flex-1">
+					<span class="block font-semibold">Disabled</span>
+					<span class="hint">Can't sign in, and their phones stop backing up. Nothing is deleted.</span>
+				</span>
+				<input type="checkbox" role="switch" class="switch" bind:checked={form.disabled} disabled={self} />
+			</label>
+			{#if !self}
+				<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
+					<button type="button" class="btn btn-sm" onclick={resetMfa}>Reset two-step sign-in</button>
+					<button type="button" class="btn btn-sm btn-ghost text-danger" onclick={remove}>Delete account</button>
+				</div>
+			{/if}
+		{/if}
+		{#if err}<p class="field-error" role="alert">{err}</p>{/if}
+		<div class="flex justify-end gap-2">
+			<button type="button" class="btn btn-ghost" onclick={() => (open = false)}>Cancel</button>
+			<button class="btn btn-primary" disabled={busy}>{editing ? 'Save' : 'Add user'}</button>
+		</div>
+	</form>
+</Dialog>
+
+<style>
+	.user {
+		transition: border-color var(--m-fast), background-color var(--m-fast);
+	}
+	.user:hover {
+		border-color: var(--c-primary);
+		background: var(--c-surface2);
+	}
+	.user:active {
+		transform: scale(0.99);
+	}
+</style>

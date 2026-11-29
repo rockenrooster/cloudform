@@ -1,0 +1,680 @@
+//! Share links: anyone with the link opens it in a browser, no account or app.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use base64::Engine;
+use cf_proto::*;
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+
+use crate::app::{App, random_token};
+use crate::auth::{Caller, ClientInfo, hash_password, verify_password};
+use crate::cache::{self, ItemFile};
+use crate::db::now_ms;
+use crate::error::{ApiResult, AppError};
+use crate::library::{self, safe_join};
+use crate::{albums, library_api, media, net, templates};
+
+type S = State<Arc<App>>;
+
+pub fn api_routes() -> Router<Arc<App>> {
+    Router::new().route("/shares", get(list).post(create)).route("/shares/{id}", patch(update).delete(revoke))
+}
+
+pub fn public_routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/s/{token}", get(page))
+        .route("/s/{token}/unlock", post(unlock))
+        .route("/s/{token}/t/{uid}", get(s_thumb))
+        .route("/s/{token}/p/{uid}", get(s_preview))
+        .route("/s/{token}/o/{uid}", get(s_original))
+        .route("/s/{token}/file", get(s_file))
+        .route("/s/{token}/zip", get(s_zip))
+        .route("/_cf/{asset}", get(asset))
+}
+
+#[derive(Clone, Debug)]
+struct Share {
+    id: i64,
+    token: String,
+    owner_id: i64,
+    target: ShareTarget,
+    title: String,
+    password_hash: Option<String>,
+    expires_at: Option<i64>,
+    allow_download: bool,
+    show_location: bool,
+    created_at: i64,
+    revoked: bool,
+    views: u64,
+    downloads: u64,
+}
+
+fn row_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
+    let target: String = r.get(3)?;
+    Ok(Share {
+        id: r.get(0)?,
+        token: r.get(1)?,
+        owner_id: r.get(2)?,
+        target: serde_json::from_str(&target).unwrap_or(ShareTarget::Items { uids: vec![] }),
+        title: r.get(4)?,
+        password_hash: r.get(5)?,
+        expires_at: r.get(6)?,
+        allow_download: r.get(7)?,
+        show_location: r.get(8)?,
+        created_at: r.get(9)?,
+        revoked: r.get::<_, Option<i64>>(10)?.is_some(),
+        views: r.get::<_, i64>(11)? as u64,
+        downloads: r.get::<_, i64>(12)? as u64,
+    })
+}
+
+const SHARE_COLS: &str =
+    "id, token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, revoked_at, views, downloads";
+
+/// The owner's view of the library: a share never shows more than its owner could see.
+async fn owner_caller(app: &Arc<App>, owner_id: i64) -> ApiResult<Option<Caller>> {
+    let row = app
+        .state
+        .read(move |c| {
+            let Some(u) = crate::auth::load_user(c, owner_id)? else { return Ok(None) };
+            if u.disabled {
+                return Ok(None);
+            }
+            let libs = crate::auth::granted_libraries(c, &u)?;
+            Ok(Some((u, libs)))
+        })
+        .await?;
+    Ok(row.map(|(user, libs)| Caller {
+        user,
+        device_id: None,
+        session_id: None,
+        client: net::Client { ip: std::net::IpAddr::from([127, 0, 0, 1]), home: false, https: false },
+        libs,
+    }))
+}
+
+async fn share_items(app: &Arc<App>, s: &Share, owner: &Caller) -> ApiResult<Vec<ItemSummary>> {
+    let (uid, libs) = (owner.user.id, owner.lib_sql());
+    match &s.target {
+        ShareTarget::Items { .. } => {
+            let sid = s.id;
+            Ok(app
+                .cache
+                .read(move |c| {
+                    cache::query(
+                        c,
+                        uid,
+                        &format!("i.uid IN (SELECT uid FROM st.share_items WHERE share_id = ?2) AND i.library_id IN ({libs})"),
+                        &[&sid],
+                        "ORDER BY i.taken_at DESC",
+                    )
+                })
+                .await?)
+        }
+        ShareTarget::Album { album_id } => albums::album_items(app, owner, album_id).await,
+        ShareTarget::Folder { library_id, dir } => {
+            owner.check_lib(*library_id)?;
+            let (lib, dir) = (*library_id, library::norm_rel(dir));
+            Ok(app
+                .cache
+                .read(move |c| {
+                    cache::query(c, uid, &format!("i.library_id = ?2 AND {}", cache::under("?3")), &[&lib, &dir], "ORDER BY i.taken_at DESC")
+                })
+                .await?)
+        }
+        ShareTarget::File { .. } => Ok(vec![]),
+    }
+}
+
+async fn item_in_share(app: &Arc<App>, s: &Share, owner: &Caller, uid: &str) -> ApiResult<(ItemFile, library::Library)> {
+    let (f, lib) = library_api::visible_item(app, owner, uid).await?;
+    let ok = match &s.target {
+        ShareTarget::Items { .. } => {
+            let (sid, u) = (s.id, uid.to_string());
+            app.state
+                .read(move |c| Ok(c.query_row("SELECT 1 FROM share_items WHERE share_id = ?1 AND uid = ?2", params![sid, u], |_| Ok(())).optional()?.is_some()))
+                .await?
+        }
+        ShareTarget::Album { album_id } => match album_id.strip_prefix('c').and_then(|n| n.parse::<i64>().ok()) {
+            Some(n) => {
+                let u = uid.to_string();
+                app.state
+                    .read(move |c| Ok(c.query_row("SELECT 1 FROM album_items WHERE album_id = ?1 AND uid = ?2", params![n, u], |_| Ok(())).optional()?.is_some()))
+                    .await?
+            }
+            None => albums::folder_album_id(f.library_id, &f.path).as_deref() == Some(album_id.as_str()),
+        },
+        ShareTarget::Folder { library_id, dir } => {
+            let d = library::norm_rel(dir);
+            f.library_id == *library_id && (d.is_empty() || f.path.starts_with(&format!("{d}/")))
+        }
+        ShareTarget::File { .. } => false,
+    };
+    if !ok {
+        return Err(AppError::not_found("That isn't part of this share."));
+    }
+    Ok((f, lib))
+}
+
+async fn share_info(app: &Arc<App>, s: &Share, headers: &HeaderMap, client: &net::Client) -> ApiResult<ShareInfo> {
+    let base = net::base_url(app, headers, client);
+    let (count, cover, cover_v) = match owner_caller(app, s.owner_id).await? {
+        Some(owner) => {
+            let items = share_items(app, s, &owner).await.unwrap_or_default();
+            let c = if matches!(s.target, ShareTarget::File { .. }) { 1 } else { items.len() as u64 };
+            (c, items.first().map(|i| i.uid.clone()), items.first().map(|i| i.thumb_v))
+        }
+        None => (0, None, None),
+    };
+    Ok(ShareInfo {
+        id: s.id,
+        url: format!("{base}/s/{}", s.token),
+        token: s.token.clone(),
+        target: s.target.clone(),
+        title: s.title.clone(),
+        has_password: s.password_hash.is_some(),
+        expires_at: s.expires_at,
+        allow_download: s.allow_download,
+        show_location: s.show_location,
+        created_at: s.created_at,
+        views: s.views,
+        downloads: s.downloads,
+        revoked: s.revoked,
+        count,
+        cover,
+        cover_thumb_v: cover_v,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Owner API
+// ---------------------------------------------------------------------------
+
+async fn list(State(app): S, caller: Caller, headers: HeaderMap) -> ApiResult<Json<Vec<ShareInfo>>> {
+    let uid = caller.user.id;
+    let shares: Vec<Share> = app
+        .state
+        .read(move |c| {
+            let mut st = c.prepare(&format!("SELECT {SHARE_COLS} FROM shares WHERE owner_id = ?1 ORDER BY created_at DESC"))?;
+            let rows = st.query_map([uid], row_share)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let mut out = vec![];
+    for s in &shares {
+        out.push(share_info(&app, s, &headers, &caller.client).await?);
+    }
+    Ok(Json(out))
+}
+
+fn default_title(t: &ShareTarget) -> String {
+    match t {
+        ShareTarget::Items { uids } if uids.len() == 1 => "A photo".into(),
+        ShareTarget::Items { uids } => format!("{} photos", uids.len()),
+        ShareTarget::Album { .. } => "An album".into(),
+        ShareTarget::Folder { dir, .. } => dir.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("A folder").to_string(),
+        ShareTarget::File { path, .. } => path.rsplit('/').next().unwrap_or("A file").to_string(),
+    }
+}
+
+async fn create(State(app): S, caller: Caller, headers: HeaderMap, Json(req): Json<ShareCreate>) -> ApiResult<Json<ShareInfo>> {
+    // Validate the target against what the caller can see.
+    let mut uids = vec![];
+    let mut title = req.title.clone().filter(|t| !t.trim().is_empty());
+    match &req.target {
+        ShareTarget::Items { uids: u } => {
+            if u.is_empty() {
+                return Err(AppError::bad("Pick something to share."));
+            }
+            let (user, libs, list) = (caller.user.id, caller.lib_sql(), u.clone());
+            uids = app.cache.read(move |c| cache::items_by_uids(c, user, &libs, &list)).await?.into_iter().map(|i| i.uid).collect();
+            if uids.is_empty() {
+                return Err(AppError::not_found("Those photos aren't there anymore."));
+            }
+        }
+        ShareTarget::Album { album_id } => {
+            albums::album_items(&app, &caller, album_id).await?;
+            if title.is_none() {
+                title = album_name(&app, &caller, album_id).await;
+            }
+        }
+        ShareTarget::Folder { library_id, dir } => {
+            caller.check_lib(*library_id)?;
+            let lib_id = *library_id;
+            let lib = app.state.read(move |c| library::load(c, lib_id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+            safe_join(&lib.path, dir)?;
+        }
+        ShareTarget::File { library_id, path } => {
+            if caller.is_device() {
+                return Err(AppError::forbidden("Share files from the web app."));
+            }
+            caller.check_lib(*library_id)?;
+            let lib_id = *library_id;
+            let lib = app.state.read(move |c| library::load(c, lib_id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+            if !safe_join(&lib.path, path)?.is_file() {
+                return Err(AppError::not_found("That file doesn't exist."));
+            }
+        }
+    }
+    let title = match title {
+        Some(t) => t.trim().chars().take(120).collect(),
+        None => default_title(&req.target),
+    };
+    let pw = match req.password.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => Some(hash_password(p)?),
+        None => None,
+    };
+    let token = random_token(16); // 128 bits
+    let target = serde_json::to_string(&req.target).map_err(|e| AppError::internal(e.to_string()))?;
+    let owner = caller.user.id;
+    let (t2, ti2) = (token.clone(), title.clone());
+    let id = app
+        .state
+        .write(move |c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO shares(token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![t2, owner, target, ti2, pw, req.expires_at, req.allow_download, req.show_location, now_ms()],
+            )?;
+            let id = tx.last_insert_rowid();
+            for u in &uids {
+                tx.execute("INSERT OR IGNORE INTO share_items(share_id, uid) VALUES (?1, ?2)", params![id, u])?;
+            }
+            tx.commit()?;
+            Ok(id)
+        })
+        .await?;
+    app.audit(Some(owner), caller.client.ip, "share_created", title).await;
+    let s = load_share(&app, id).await?;
+    Ok(Json(share_info(&app, &s, &headers, &caller.client).await?))
+}
+
+async fn album_name(app: &Arc<App>, caller: &Caller, album_id: &str) -> Option<String> {
+    match album_id.strip_prefix('c').and_then(|n| n.parse::<i64>().ok()) {
+        Some(n) => {
+            let uid = caller.user.id;
+            app.state
+                .read(move |c| Ok(c.query_row("SELECT name FROM albums WHERE id = ?1 AND owner_id = ?2", params![n, uid], |r| r.get(0)).optional()?))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => album_id.rsplit('/').next().map(str::to_string),
+    }
+}
+
+async fn load_share(app: &Arc<App>, id: i64) -> ApiResult<Share> {
+    app.state
+        .read(move |c| Ok(c.query_row(&format!("SELECT {SHARE_COLS} FROM shares WHERE id = ?1"), [id], row_share).optional()?))
+        .await?
+        .ok_or_else(|| AppError::not_found("No such share."))
+}
+
+async fn own_share(app: &Arc<App>, caller: &Caller, id: i64) -> ApiResult<Share> {
+    let s = load_share(app, id).await?;
+    if s.owner_id != caller.user.id && !caller.user.is_admin {
+        return Err(AppError::not_found("No such share."));
+    }
+    Ok(s)
+}
+
+async fn update(State(app): S, caller: Caller, headers: HeaderMap, Path(id): Path<i64>, Json(p): Json<SharePatch>) -> ApiResult<Json<ShareInfo>> {
+    own_share(&app, &caller, id).await?;
+    let pw = match p.password.as_deref() {
+        Some("") => Some(None),
+        Some(x) => Some(Some(hash_password(x)?)),
+        None => None,
+    };
+    app.state
+        .write(move |c| {
+            if let Some(t) = p.title.filter(|t| !t.trim().is_empty()) {
+                c.execute("UPDATE shares SET title = ?2 WHERE id = ?1", params![id, t.trim()])?;
+            }
+            if let Some(pw) = pw {
+                c.execute("UPDATE shares SET password_hash = ?2 WHERE id = ?1", params![id, pw])?;
+            }
+            if let Some(e) = p.expires_at {
+                c.execute("UPDATE shares SET expires_at = ?2 WHERE id = ?1", params![id, if e == 0 { None } else { Some(e) }])?;
+            }
+            if let Some(d) = p.allow_download {
+                c.execute("UPDATE shares SET allow_download = ?2 WHERE id = ?1", params![id, d])?;
+            }
+            if let Some(l) = p.show_location {
+                c.execute("UPDATE shares SET show_location = ?2 WHERE id = ?1", params![id, l])?;
+            }
+            Ok(())
+        })
+        .await?;
+    let s = load_share(&app, id).await?;
+    Ok(Json(share_info(&app, &s, &headers, &caller.client).await?))
+}
+
+async fn revoke(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    let s = own_share(&app, &caller, id).await?;
+    app.state.write(move |c| Ok(c.execute("UPDATE shares SET revoked_at = ?2 WHERE id = ?1", params![id, now_ms()])?)).await?;
+    app.audit(Some(caller.user.id), caller.client.ip, "share_revoked", s.title).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Public pages
+// ---------------------------------------------------------------------------
+
+fn private_headers(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    r
+}
+
+fn message(status: StatusCode, title: &str, text: &str) -> Response {
+    private_headers((status, Html(templates::message_page(title, text))).into_response())
+}
+
+enum Gate {
+    Open(Share, Caller),
+    Locked(Share),
+    Closed(Response),
+}
+
+fn unlock_cookie_name(s: &Share) -> String {
+    format!("cf_share_{}", s.id)
+}
+
+fn unlock_value(app: &App, s: &Share, exp: i64) -> String {
+    let mac = blake3::keyed_hash(&app.secret, format!("share:{}:{exp}", s.id).as_bytes());
+    format!("{exp}.{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.as_bytes()))
+}
+
+fn unlocked(app: &App, s: &Share, headers: &HeaderMap) -> bool {
+    let name = unlock_cookie_name(s);
+    let val = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(|v| {
+        v.split(';').find_map(|kv| {
+            let (k, val) = kv.trim().split_once('=')?;
+            (k == name).then(|| val.to_string())
+        })
+    });
+    let Some(val) = val else { return false };
+    let Some((exp, _)) = val.split_once('.') else { return false };
+    let Ok(exp) = exp.parse::<i64>() else { return false };
+    exp > now_ms() && unlock_value(app, s, exp) == val
+}
+
+async fn gate(app: &Arc<App>, token: &str, headers: &HeaderMap) -> ApiResult<Gate> {
+    let t = token.to_string();
+    let s = app
+        .state
+        .read(move |c| Ok(c.query_row(&format!("SELECT {SHARE_COLS} FROM shares WHERE token = ?1"), [t], row_share).optional()?))
+        .await?;
+    let Some(s) = s else {
+        return Ok(Gate::Closed(message(StatusCode::NOT_FOUND, "Link not found", "This link doesn't exist. Check that you copied all of it.")));
+    };
+    if s.revoked {
+        return Ok(Gate::Closed(message(StatusCode::GONE, "Link turned off", "The person who shared this turned the link off.")));
+    }
+    if s.expires_at.is_some_and(|e| e <= now_ms()) {
+        return Ok(Gate::Closed(message(StatusCode::GONE, "Link expired", "This link has expired. Ask for a new one.")));
+    }
+    let Some(owner) = owner_caller(app, s.owner_id).await? else {
+        return Ok(Gate::Closed(message(StatusCode::GONE, "Link unavailable", "This link no longer works.")));
+    };
+    if s.password_hash.is_some() && !unlocked(app, &s, headers) {
+        return Ok(Gate::Locked(s));
+    }
+    Ok(Gate::Open(s, owner))
+}
+
+async fn page(State(app): S, ClientInfo(client): ClientInfo, Path(token): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, owner) = match gate(&app, &token, &headers).await? {
+        Gate::Open(s, o) => (s, o),
+        Gate::Locked(s) => return Ok(private_headers(Html(templates::password_page(&s.title, &s.token, false)).into_response())),
+        Gate::Closed(r) => return Ok(r),
+    };
+    let sid = s.id;
+    app.state.write(move |c| Ok(c.execute("UPDATE shares SET views = views + 1 WHERE id = ?1", [sid])?)).await?;
+    let base = net::base_url(&app, &headers, &client);
+    let server = app.settings().server_name;
+    if let ShareTarget::File { library_id, path } = &s.target {
+        let lib_id = *library_id;
+        let lib = app.state.read(move |c| library::load(c, lib_id)).await?;
+        let size = lib.and_then(|l| safe_join(&l.path, path).ok()).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+        let name = path.rsplit('/').next().unwrap_or("file");
+        return Ok(private_headers(Html(templates::file_share_page(&s.title, &s.token, name, size, s.allow_download, &server)).into_response()));
+    }
+    let items = share_items(&app, &s, &owner).await?;
+    let og_image = (s.password_hash.is_none()).then(|| items.first().map(|i| format!("{base}/s/{}/p/{}?size=1080", s.token, i.uid))).flatten();
+    let html = templates::share_page(&templates::SharePage {
+        title: &s.title,
+        token: &s.token,
+        url: &format!("{base}/s/{}", s.token),
+        items: &items,
+        allow_download: s.allow_download,
+        og_image: og_image.as_deref(),
+        og: s.password_hash.is_none(),
+        server: &server,
+    });
+    Ok(private_headers(Html(html).into_response()))
+}
+
+#[derive(Deserialize)]
+struct UnlockForm {
+    password: String,
+}
+
+async fn unlock(State(app): S, ClientInfo(client): ClientInfo, Path(token): Path<String>, headers: HeaderMap, Form(f): Form<UnlockForm>) -> ApiResult<Response> {
+    let key = format!("share-pw:{}", client.ip);
+    app.limiter.check(&key)?;
+    let s = match gate(&app, &token, &headers).await? {
+        Gate::Open(s, _) | Gate::Locked(s) => s,
+        Gate::Closed(r) => return Ok(r),
+    };
+    let ok = s.password_hash.as_deref().map(|h| verify_password(h, &f.password)).unwrap_or(true);
+    if !ok {
+        app.limiter.fail(&key);
+        return Ok(private_headers(Html(templates::password_page(&s.title, &s.token, true)).into_response()));
+    }
+    app.limiter.ok(&key);
+    let exp = now_ms() + 24 * 3600 * 1000;
+    let cookie = format!(
+        "{}={}; Path=/s/{}; HttpOnly; SameSite=Lax; Max-Age=86400{}",
+        unlock_cookie_name(&s),
+        unlock_value(&app, &s, exp),
+        s.token,
+        if client.https { "; Secure" } else { "" }
+    );
+    Ok(private_headers(([(header::SET_COOKIE, cookie)], Redirect::to(&format!("/s/{}", s.token))).into_response()))
+}
+
+async fn open(app: &Arc<App>, token: &str, headers: &HeaderMap) -> ApiResult<(Share, Caller)> {
+    match gate(app, token, headers).await? {
+        Gate::Open(s, o) => Ok((s, o)),
+        _ => Err(AppError::not_found("Not available.")),
+    }
+}
+
+async fn s_thumb(State(app): S, Path((token, uid)): Path<(String, String)>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    let (f, _) = item_in_share(&app, &s, &owner, &uid).await?;
+    Ok(private_headers(library_api::thumb_response(&app, &f).await?))
+}
+
+#[derive(Deserialize)]
+struct SizeQ {
+    size: Option<u32>,
+}
+
+async fn s_preview(State(app): S, Path((token, uid)): Path<(String, String)>, Query(q): Query<SizeQ>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    let (f, lib) = item_in_share(&app, &s, &owner, &uid).await?;
+    Ok(private_headers(library_api::preview_response(&app, &f, &lib, q.size.unwrap_or(1600)).await?))
+}
+
+#[derive(Deserialize)]
+struct DlQ {
+    download: Option<u8>,
+}
+
+/// Originals: videos always stream (never transcoded); downloads only when allowed.
+/// Location is stripped unless the owner turned "show location" on.
+async fn s_original(State(app): S, Path((token, uid)): Path<(String, String)>, Query(q): Query<DlQ>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    let (f, lib) = item_in_share(&app, &s, &owner, &uid).await?;
+    let download = q.download == Some(1);
+    if !s.allow_download && (download || f.kind != MediaKind::Video) {
+        return Err(AppError::forbidden("Downloads are turned off for this link."));
+    }
+    let path = safe_join(&lib.path, &f.path)?;
+    if download && !headers.contains_key(header::RANGE) {
+        let sid = s.id;
+        app.state.write(move |c| Ok(c.execute("UPDATE shares SET downloads = downloads + 1 WHERE id = ?1", [sid])?)).await?;
+    }
+    let r = if s.show_location {
+        media::serve_original(&path, &headers, download, &f.name).await
+    } else {
+        let p2 = path.clone();
+        let patches = tokio::task::spawn_blocking(move || cf_media::gps_patches(&p2).unwrap_or_default()).await.unwrap_or_default();
+        media::serve_patched(&path, patches, &headers, download, &f.name).await
+    };
+    Ok(private_headers(r))
+}
+
+async fn s_file(State(app): S, Path(token): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, _) = open(&app, &token, &headers).await?;
+    let ShareTarget::File { library_id, path } = &s.target else { return Err(AppError::not_found("Not a file link.")) };
+    if !s.allow_download {
+        return Err(AppError::forbidden("Downloads are turned off for this link."));
+    }
+    let lib_id = *library_id;
+    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.ok_or_else(|| AppError::not_found("Gone."))?;
+    let p = safe_join(&lib.path, path)?;
+    let name = path.rsplit('/').next().unwrap_or("file").to_string();
+    if !headers.contains_key(header::RANGE) {
+        let sid = s.id;
+        app.state.write(move |c| Ok(c.execute("UPDATE shares SET downloads = downloads + 1 WHERE id = ?1", [sid])?)).await?;
+    }
+    Ok(private_headers(media::serve_original(&p, &headers, true, &name).await))
+}
+
+/// "Download all": a zip streamed straight from the folders (stored, not recompressed).
+async fn s_zip(State(app): S, Path(token): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    if !s.allow_download {
+        return Err(AppError::forbidden("Downloads are turned off for this link."));
+    }
+    let items = share_items(&app, &s, &owner).await?;
+    let libs: Vec<library::Library> = app.state.read(library::all).await?;
+    let mut files = vec![];
+    for it in &items {
+        if let Some(lib) = libs.iter().find(|l| l.id == it.library_id) {
+            if let Ok(p) = safe_join(&lib.path, &it.path) {
+                files.push(p);
+            }
+        }
+    }
+    let sid = s.id;
+    app.state.write(move |c| Ok(c.execute("UPDATE shares SET downloads = downloads + 1 WHERE id = ?1", [sid])?)).await?;
+    let strip = !s.show_location;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(8);
+    tokio::task::spawn_blocking(move || {
+        let w = ChannelWriter { tx: tx.clone(), buf: Vec::with_capacity(256 * 1024) };
+        if let Err(e) = write_zip(w, &files, strip) {
+            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+        }
+    });
+    let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) });
+    let name = format!("{}.zip", library::sanitize_name(&s.title));
+    let r = Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, media::disposition(true, &name))
+        .body(Body::from_stream(stream))
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    Ok(private_headers(r))
+}
+
+struct ChannelWriter {
+    tx: tokio::sync::mpsc::Sender<std::io::Result<bytes::Bytes>>,
+    buf: Vec<u8>,
+}
+
+impl Write for ChannelWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= 256 * 1024 {
+            self.flush()?;
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let chunk = bytes::Bytes::from(std::mem::take(&mut self.buf));
+            self.tx.blocking_send(Ok(chunk)).map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))?;
+        }
+        Ok(())
+    }
+}
+
+fn write_zip(w: ChannelWriter, files: &[std::path::PathBuf], strip_gps: bool) -> anyhow::Result<()> {
+    use zip::write::SimpleFileOptions;
+    let mut z = zip::ZipWriter::new_stream(w);
+    let mut used = std::collections::HashSet::new();
+    for p in files {
+        let Ok(md) = std::fs::metadata(p) else { continue };
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let mut entry = name.clone();
+        let mut n = 2;
+        while !used.insert(entry.to_lowercase()) {
+            let (stem, ext) = library::split_ext(&name);
+            entry = format!("{stem} ({n}){ext}");
+            n += 1;
+        }
+        let opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(md.len() >= 0xFFFF_FFFF);
+        z.start_file(entry, opts)?;
+        let patches = if strip_gps { cf_media::gps_patches(p).unwrap_or_default() } else { vec![] };
+        let mut f = std::fs::File::open(p)?;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut pos = 0u64;
+        loop {
+            let k = std::io::Read::read(&mut f, &mut buf)?;
+            if k == 0 {
+                break;
+            }
+            for patch in &patches {
+                patch.apply(&mut buf[..k], pos);
+            }
+            z.write_all(&buf[..k])?;
+            pos += k as u64;
+        }
+    }
+    let mut w = z.finish()?.into_inner();
+    w.flush()?;
+    Ok(())
+}
+
+async fn asset(Path(asset): Path<String>) -> Response {
+    let (body, ct): (&'static str, &'static str) = match asset.as_str() {
+        "share.css" => (templates::SHARE_CSS, "text/css; charset=utf-8"),
+        "share.js" => (templates::SHARE_JS, "text/javascript; charset=utf-8"),
+        "tokens.css" => (templates::TOKENS_CSS, "text/css; charset=utf-8"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response()
+}

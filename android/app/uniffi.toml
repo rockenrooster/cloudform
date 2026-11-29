@@ -1,0 +1,8 @@
+# Android-side overrides for the cf-ffi bindings, merged over crates/cf-ffi/uniffi.toml (passed with --config).
+[crates.cf_ffi.bindings.kotlin]
+# Records are values: `val` fields keep Compose stable and skipping.
+generate_immutable_records = true
+
+[crates.cf_ffi.bindings.kotlin.rename]
+# `Library` clashes with the `com.sun.jna.Library` import in the generated file.
+Library = "MediaLibrary"

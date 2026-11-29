@@ -1,0 +1,478 @@
+//! Gallery routes: listing sync, timeline, folders, items, search, favorites, media bytes, backup.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use cf_proto::*;
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+
+use crate::app::App;
+use crate::auth::{Caller, Device};
+use crate::cache::{self, Filter};
+use crate::db::now_ms;
+use crate::error::{ApiResult, AppError};
+use crate::library;
+use crate::{albums, ingest, media, scanner};
+
+type S = State<Arc<App>>;
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/library/changes", get(changes))
+        .route("/timeline/buckets", get(buckets))
+        .route("/timeline/bucket/{key}", get(bucket))
+        .route("/folders", get(folders))
+        .route("/items/{uid}", get(item_detail))
+        .route("/search", get(search))
+        .route("/favorites", get(favorites))
+        .route("/favorites/{uid}", put(favorite_on).delete(favorite_off))
+        .route("/media/{uid}/thumb", get(thumb))
+        .route("/media/{uid}/preview", get(preview))
+        .route("/media/{uid}/original", get(original))
+        .route("/backup/check", post(backup_check))
+        .route("/backup/uploads", post(backup_start))
+        .route("/backup/uploads/{id}", put(backup_chunk))
+        .route("/backup/uploads/{id}/commit", post(backup_commit))
+        .route("/backup/verify", post(backup_verify))
+        .merge(albums::routes())
+}
+
+// ---------------------------------------------------------------------------
+// Listing sync for phones
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ChangesQ {
+    #[serde(default)]
+    cache_id: String,
+    #[serde(default)]
+    since: i64,
+    limit: Option<u32>,
+}
+
+async fn changes(State(app): S, caller: Caller, Query(q): Query<ChangesQ>) -> ApiResult<Json<ChangesResponse>> {
+    let limit = q.limit.unwrap_or(2000).clamp(1, 5000) as i64;
+    let reset = q.cache_id != app.cache_id;
+    let since = if reset { 0 } else { q.since };
+    let (uid, libs) = (caller.user.id, caller.lib_sql());
+    let cache_id = app.cache_id.clone();
+    let current = app.seq.load(std::sync::atomic::Ordering::SeqCst);
+    let resp = app
+        .cache
+        .read(move |c| {
+            let mut st = c.prepare(&format!(
+                "SELECT seq, uid, 0 FROM items WHERE seq > ?1 AND library_id IN ({libs})
+                 UNION ALL SELECT seq, uid, 1 FROM tombstones WHERE seq > ?1 AND ?3 = 0
+                 ORDER BY 1 LIMIT ?2"
+            ))?;
+            let page: Vec<(i64, String, bool)> = st
+                .query_map(params![since, limit, reset as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            let more = page.len() as i64 == limit;
+            let next = if more { page.last().map(|p| p.0).unwrap_or(since) } else { current.max(since) };
+            let (dels, adds): (Vec<_>, Vec<_>) = page.into_iter().partition(|p| p.2);
+            let uids: Vec<String> = adds.into_iter().map(|p| p.1).collect();
+            let items = cache::items_by_uids(c, uid, &libs, &uids)?;
+            Ok(ChangesResponse { cache_id, reset, items, deleted: dels.into_iter().map(|d| d.1).collect(), next, more })
+        })
+        .await?;
+    Ok(Json(resp))
+}
+
+// ---------------------------------------------------------------------------
+// Timeline
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct TimelineQ {
+    device: Option<i64>,
+    kind: Option<String>,
+}
+
+impl TimelineQ {
+    fn filter(&self) -> Filter {
+        Filter {
+            kind: match self.kind.as_deref() {
+                Some("image") => Some(MediaKind::Image),
+                Some("video") => Some(MediaKind::Video),
+                _ => None,
+            },
+            device: self.device,
+        }
+    }
+}
+
+async fn buckets(State(app): S, caller: Caller, Query(q): Query<TimelineQ>) -> ApiResult<Json<Buckets>> {
+    let (libs, f) = (caller.lib_sql(), q.filter().sql());
+    let buckets = app
+        .cache
+        .read(move |c| {
+            let mut st = c.prepare(&format!(
+                "SELECT i.month, COUNT(*) FROM items i WHERE i.library_id IN ({libs}){f} GROUP BY i.month ORDER BY i.month DESC"
+            ))?;
+            let rows = st.query_map([], |r| Ok(Bucket { key: r.get(0)?, count: r.get::<_, i64>(1)? as u64 }))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    Ok(Json(Buckets { buckets }))
+}
+
+async fn bucket(State(app): S, caller: Caller, Path(key): Path<String>, Query(q): Query<TimelineQ>) -> ApiResult<Json<ItemList>> {
+    if key.len() != 7 || !key.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return Err(AppError::bad("Bucket keys look like 2026-11."));
+    }
+    let (uid, libs, f) = (caller.user.id, caller.lib_sql(), q.filter().sql());
+    let items = app
+        .cache
+        .read(move |c| cache::query(c, uid, &format!("i.month = ?2 AND i.library_id IN ({libs}){f}"), &[&key], "ORDER BY i.taken_at DESC, i.uid"))
+        .await?;
+    Ok(Json(ItemList { items }))
+}
+
+// ---------------------------------------------------------------------------
+// Folders
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct FoldersQ {
+    library_id: Option<i64>,
+    #[serde(default)]
+    dir: String,
+}
+
+async fn folders(State(app): S, caller: Caller, Query(q): Query<FoldersQ>) -> ApiResult<Json<FolderListing>> {
+    let Some(lib_id) = q.library_id else {
+        // Top level: one folder per library.
+        let libs: Vec<library::Library> = app.state.read(library::all).await?;
+        let libs_sql = caller.lib_sql();
+        let stats: HashMap<i64, (u64, Option<String>, Option<u32>, Option<i64>)> = app
+            .cache
+            .read(move |c| {
+                let mut st = c.prepare(&format!(
+                    "SELECT library_id, COUNT(*), uid, thumb_v, MAX(taken_at) FROM items WHERE library_id IN ({libs_sql}) GROUP BY library_id"
+                ))?;
+                let rows = st.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get::<_, Option<i64>>(3)?.map(|v| v as u32), r.get(4)?)))
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await?;
+        let dirs = libs
+            .iter()
+            .filter(|l| caller.can_see(l.id))
+            .map(|l| {
+                let s = stats.get(&l.id).cloned().unwrap_or((0, None, None, None));
+                DirSummary { name: l.name.clone(), dir: format!("#{}", l.id), count: s.0, cover: s.1, cover_thumb_v: s.2, latest: s.3 }
+            })
+            .collect();
+        return Ok(Json(FolderListing { library_id: None, dir: String::new(), crumbs: vec![], dirs, items: vec![] }));
+    };
+    caller.check_lib(lib_id)?;
+    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+    let dir = library::norm_rel(&q.dir);
+    library::safe_join(&lib.path, &dir)?;
+    let uid = caller.user.id;
+    let d2 = dir.clone();
+    let (dirs, items) = app
+        .cache
+        .read(move |c| {
+            // Newest item and count per folder below `dir`, rolled up to the direct children.
+            let mut st = c.prepare(&format!(
+                "SELECT i.dir, COUNT(*), i.uid, i.thumb_v, MAX(i.taken_at) FROM items i
+                 WHERE i.library_id = ?1 AND {} GROUP BY i.dir",
+                cache::under("?2")
+            ))?;
+            let rows: Vec<(String, u64, String, u32, i64)> = st
+                .query_map(params![lib_id, d2], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get::<_, i64>(3)? as u32, r.get(4)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            let prefix = if d2.is_empty() { String::new() } else { format!("{d2}/") };
+            let mut children: HashMap<String, DirSummary> = HashMap::new();
+            for (d, n, cover, v, latest) in rows {
+                if d == d2 {
+                    continue;
+                }
+                let Some(rest) = d.strip_prefix(&prefix) else { continue };
+                let child = rest.split('/').next().unwrap_or(rest).to_string();
+                let e = children.entry(child.clone()).or_insert_with(|| DirSummary {
+                    name: child.clone(),
+                    dir: format!("{prefix}{child}"),
+                    count: 0,
+                    cover: None,
+                    cover_thumb_v: None,
+                    latest: None,
+                });
+                e.count += n;
+                if e.latest.is_none_or(|l| latest > l) {
+                    e.latest = Some(latest);
+                    e.cover = Some(cover);
+                    e.cover_thumb_v = Some(v);
+                }
+            }
+            let mut dirs: Vec<DirSummary> = children.into_values().collect();
+            dirs.sort_by_key(|d| d.name.to_lowercase());
+            let items = cache::query(c, uid, "i.library_id = ?2 AND i.dir = ?3", &[&lib_id, &d2], "ORDER BY i.taken_at DESC, i.uid")?;
+            Ok((dirs, items))
+        })
+        .await?;
+    let mut crumbs = vec![Crumb { name: lib.name.clone(), dir: String::new() }];
+    let mut acc = String::new();
+    for seg in dir.split('/').filter(|s| !s.is_empty()) {
+        acc = if acc.is_empty() { seg.to_string() } else { format!("{acc}/{seg}") };
+        crumbs.push(Crumb { name: seg.to_string(), dir: acc.clone() });
+    }
+    Ok(Json(FolderListing { library_id: Some(lib_id), dir, crumbs, dirs, items }))
+}
+
+// ---------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------
+
+async fn item_detail(State(app): S, caller: Caller, Path(uid): Path<String>) -> ApiResult<Json<ItemDetail>> {
+    let (user, libs) = (caller.user.id, caller.lib_sql());
+    let u2 = uid.clone();
+    let row = app
+        .cache
+        .read(move |c| {
+            let Some(item) = cache::item(c, user, &libs, &u2)? else { return Ok(None) };
+            let extra: (String, i64, String, Option<String>, Option<f64>, Option<f64>) = c.query_row(
+                "SELECT name, mtime, date_source, camera, lat, lon FROM items WHERE uid = ?1",
+                [&u2],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            let mut st = c.prepare("SELECT album_id FROM st.album_items WHERE uid = ?1")?;
+            let albums: Vec<String> = st.query_map([&u2], |r| r.get::<_, i64>(0))?.map(|r| r.map(|i| format!("c{i}"))).collect::<Result<_, _>>()?;
+            Ok(Some((item, extra, albums)))
+        })
+        .await?;
+    let Some((item, (name, mtime, date_source, camera, lat, lon), mut album_ids)) = row else {
+        return Err(AppError::not_found("That photo isn't there anymore."));
+    };
+    let (lib_id, origin) = (item.library_id, item.origin_device);
+    let (library_name, origin_device_name) = app
+        .state
+        .read(move |c| {
+            let l: Option<String> = c.query_row("SELECT name FROM libraries WHERE id = ?1", [lib_id], |r| r.get(0)).optional()?;
+            let d: Option<String> = match origin {
+                Some(d) => c.query_row("SELECT name FROM devices WHERE id = ?1", [d], |r| r.get(0)).optional()?,
+                None => None,
+            };
+            Ok((l.unwrap_or_default(), d))
+        })
+        .await?;
+    if let Some(fa) = albums::folder_album_id(item.library_id, &item.path) {
+        album_ids.push(fa);
+    }
+    Ok(Json(ItemDetail { item, name, library_name, modified_at: mtime, date_source, camera, lat, lon, origin_device_name, album_ids }))
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    #[serde(default)]
+    q: String,
+    from: Option<i64>,
+    to: Option<i64>,
+    kind: Option<String>,
+    limit: Option<u32>,
+}
+
+async fn search(State(app): S, caller: Caller, Query(q): Query<SearchQ>) -> ApiResult<Json<SearchResults>> {
+    let term = q.q.trim().to_string();
+    let limit = q.limit.unwrap_or(500).min(2000) as i64;
+    let (uid, libs) = (caller.user.id, caller.lib_sql());
+    let kind = match q.kind.as_deref() {
+        Some("image") => " AND i.kind = 1",
+        Some("video") => " AND i.kind = 2",
+        _ => "",
+    };
+    let (from, to) = (q.from.unwrap_or(i64::MIN), q.to.unwrap_or(i64::MAX));
+    let res = app
+        .cache
+        .read(move |c| {
+            let like = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            let items = cache::query(
+                c,
+                uid,
+                &format!(
+                    "i.library_id IN ({libs}) AND (?2 = '%%' OR i.path LIKE ?2 ESCAPE '\\') AND i.taken_at >= ?3 AND i.taken_at <= ?4{kind}"
+                ),
+                &[&like, &from, &to],
+                &format!("ORDER BY i.taken_at DESC LIMIT {limit}"),
+            )?;
+            let mut st = c.prepare(&format!(
+                "SELECT library_id, dir, COUNT(*) FROM items WHERE library_id IN ({libs}) AND ?1 != '%%' AND dir LIKE ?1 ESCAPE '\\'
+                 GROUP BY library_id, dir ORDER BY COUNT(*) DESC LIMIT 50"
+            ))?;
+            let dirs = st
+                .query_map([&like], |r| Ok(SearchDir { library_id: r.get(0)?, dir: r.get(1)?, count: r.get::<_, i64>(2)? as u64 }))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(SearchResults { items, dirs })
+        })
+        .await?;
+    Ok(Json(res))
+}
+
+async fn favorites(State(app): S, caller: Caller) -> ApiResult<Json<ItemList>> {
+    let (uid, libs) = (caller.user.id, caller.lib_sql());
+    let items = app
+        .cache
+        .read(move |c| cache::query(c, uid, &format!("f.uid IS NOT NULL AND i.library_id IN ({libs})"), &[], "ORDER BY i.taken_at DESC"))
+        .await?;
+    Ok(Json(ItemList { items }))
+}
+
+async fn set_fav(app: &Arc<App>, caller: &Caller, uid: String, on: bool) -> ApiResult<StatusCode> {
+    let (user, libs) = (caller.user.id, caller.lib_sql());
+    let u2 = uid.clone();
+    if app.cache.read(move |c| cache::item(c, user, &libs, &u2)).await?.is_none() {
+        return Err(AppError::not_found("That photo isn't there anymore."));
+    }
+    let u3 = uid.clone();
+    app.state
+        .write(move |c| {
+            if on {
+                c.execute("INSERT OR IGNORE INTO favorites(user_id, uid, created_at) VALUES (?1, ?2, ?3)", params![user, u3, now_ms()])?;
+            } else {
+                c.execute("DELETE FROM favorites WHERE user_id = ?1 AND uid = ?2", params![user, u3])?;
+            }
+            Ok(())
+        })
+        .await?;
+    // Bump the item so phones pick up the new heart on their next sync.
+    let app2 = app.clone();
+    app.cache.write(move |c| Ok(c.execute("UPDATE items SET seq = ?2 WHERE uid = ?1", params![uid, app2.next_seq()])?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn favorite_on(State(app): S, caller: Caller, Path(uid): Path<String>) -> ApiResult<StatusCode> {
+    set_fav(&app, &caller, uid, true).await
+}
+
+async fn favorite_off(State(app): S, caller: Caller, Path(uid): Path<String>) -> ApiResult<StatusCode> {
+    set_fav(&app, &caller, uid, false).await
+}
+
+// ---------------------------------------------------------------------------
+// Media bytes
+// ---------------------------------------------------------------------------
+
+/// Looks up an item the caller may see, plus its library.
+pub async fn visible_item(app: &Arc<App>, caller: &Caller, uid: &str) -> ApiResult<(cache::ItemFile, library::Library)> {
+    let u2 = uid.to_string();
+    let f = app.cache.read(move |c| cache::item_file(c, &u2)).await?.ok_or_else(|| AppError::not_found("That photo isn't there anymore."))?;
+    caller.check_lib(f.library_id)?;
+    let lib_id = f.library_id;
+    let lib = app.state.read(move |c| library::load(c, lib_id)).await?.ok_or_else(|| AppError::not_found("Library gone."))?;
+    Ok((f, lib))
+}
+
+/// Grid thumbnail for an item (shared by the API and share pages).
+pub async fn thumb_response(app: &Arc<App>, f: &cache::ItemFile) -> ApiResult<Response> {
+    let fmt = app.settings().thumbs.format;
+    let path = app.media.thumb_path(&f.uid, fmt);
+    if f.work == 0 && path.exists() {
+        return Ok(media::serve_cached(&path, fmt).await);
+    }
+    match scanner::thumb_now(app, &f.uid).await? {
+        Some(p) => Ok(media::serve_cached(&p, fmt).await),
+        None => Err(AppError::not_found("No thumbnail for that file.")),
+    }
+}
+
+/// Viewer preview at a standard size, made on first request and kept under the cache cap.
+pub async fn preview_response(app: &Arc<App>, f: &cache::ItemFile, lib: &library::Library, want: u32) -> ApiResult<Response> {
+    let size = media::preview_size(want);
+    let fmt = app.settings().thumbs.format;
+    let out = app.media.preview_path(&f.uid, size, f.thumb_v, fmt);
+    if !out.exists() {
+        if !lib.online() {
+            return Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, codes::LIBRARY_OFFLINE, "That drive isn't connected."));
+        }
+        let src = library::safe_join(&lib.path, &f.path)?;
+        app.media.render(&src, media::spec(app, size), &out).await.map_err(|e| {
+            tracing::info!("preview {}: {e:#}", f.uid);
+            AppError::not_found("That file can't be previewed.")
+        })?;
+    }
+    let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as i64;
+    let uid = f.uid.clone();
+    let _ = app
+        .cache
+        .write(move |c| {
+            c.execute(
+                "INSERT INTO previews(uid, size, bytes, last_access) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(uid, size) DO UPDATE SET bytes = excluded.bytes, last_access = excluded.last_access",
+                params![uid, size, bytes, now_ms()],
+            )?;
+            Ok(())
+        })
+        .await;
+    Ok(media::serve_cached(&out, fmt).await)
+}
+
+async fn thumb(State(app): S, caller: Caller, Path(uid): Path<String>) -> ApiResult<Response> {
+    let (f, _) = visible_item(&app, &caller, &uid).await?;
+    thumb_response(&app, &f).await
+}
+
+#[derive(Deserialize)]
+struct PreviewQ {
+    size: Option<u32>,
+}
+
+async fn preview(State(app): S, caller: Caller, Path(uid): Path<String>, Query(q): Query<PreviewQ>) -> ApiResult<Response> {
+    let (f, lib) = visible_item(&app, &caller, &uid).await?;
+    preview_response(&app, &f, &lib, q.size.unwrap_or(1600)).await
+}
+
+#[derive(Deserialize)]
+struct OriginalQ {
+    download: Option<u8>,
+}
+
+async fn original(State(app): S, caller: Caller, Path(uid): Path<String>, Query(q): Query<OriginalQ>, headers: HeaderMap) -> ApiResult<Response> {
+    let (f, lib) = visible_item(&app, &caller, &uid).await?;
+    if !lib.online() {
+        return Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, codes::LIBRARY_OFFLINE, "That drive isn't connected."));
+    }
+    let path = library::safe_join(&lib.path, &f.path)?;
+    Ok(media::serve_original(&path, &headers, q.download == Some(1), &f.name).await)
+}
+
+// ---------------------------------------------------------------------------
+// Backup (device token)
+// ---------------------------------------------------------------------------
+
+async fn backup_check(State(app): S, Device(caller): Device, Json(req): Json<CheckRequest>) -> ApiResult<Json<CheckResponse>> {
+    Ok(Json(ingest::check(&app, &caller, req).await?))
+}
+
+async fn backup_start(State(app): S, Device(caller): Device, Json(req): Json<UploadStart>) -> ApiResult<Json<UploadState>> {
+    Ok(Json(ingest::start_backup(&app, &caller, req).await?))
+}
+
+#[derive(Deserialize)]
+pub struct OffsetQ {
+    pub offset: u64,
+}
+
+async fn backup_chunk(State(app): S, Device(caller): Device, Path(id): Path<String>, Query(q): Query<OffsetQ>, body: bytes::Bytes) -> ApiResult<Json<UploadState>> {
+    Ok(Json(ingest::chunk(&app, &caller, &id, "backup", q.offset, body).await?))
+}
+
+async fn backup_commit(State(app): S, Device(caller): Device, Path(id): Path<String>) -> ApiResult<Json<CommitResult>> {
+    Ok(Json(ingest::commit_backup(&app, &caller, &id).await?))
+}
+
+async fn backup_verify(State(app): S, Device(caller): Device, Json(req): Json<VerifyRequest>) -> ApiResult<Json<VerifyResponse>> {
+    Ok(Json(ingest::verify(&app, &caller, req).await?))
+}
+
+

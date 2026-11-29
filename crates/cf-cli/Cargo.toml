@@ -1,0 +1,27 @@
+[package]
+name = "cf-cli"
+description = "Cloudform test client (same backup engine as the phone) and release tooling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cf-cli"
+path = "src/main.rs"
+
+[dependencies]
+cf-core.workspace = true
+cf-proto.workspace = true
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+base64.workspace = true
+hex.workspace = true
+rand.workspace = true
+ed25519-dalek.workspace = true
+walkdir = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

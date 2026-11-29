@@ -1,0 +1,756 @@
+// Mirror of crates/cf-proto/src/lib.rs (the source of truth). JSON is snake_case and
+// timestamps are milliseconds since the Unix epoch, UTC. Rust `Option<T>` arrives as `T | null`;
+// optional request fields (`?`) may be left out.
+
+export const API_VERSION = 1;
+/** Largest accepted upload chunk, in bytes. */
+export const MAX_CHUNK = 8 * 1024 * 1024;
+export const VERSION_HEADER = 'x-cloudform-version';
+
+export type Uid = string;
+
+// ---- Errors ---------------------------------------------------------------
+
+export interface ApiErrorBody {
+	error: string;
+	message: string;
+	detail?: unknown;
+}
+
+export type ErrorCode =
+	| 'bad_request'
+	| 'unauthorized'
+	| 'forbidden'
+	| 'not_found'
+	| 'conflict'
+	| 'rate_limited'
+	| 'home_only'
+	| 'mfa_setup_required'
+	| 'offset_mismatch'
+	| 'hash_mismatch'
+	| 'disk_full'
+	| 'library_offline'
+	| 'read_only'
+	| 'needs_setup'
+	| 'password_required'
+	| 'expired'
+	| 'internal';
+
+// ---- Server info and health -----------------------------------------------
+
+export interface ServerInfo {
+	server_id: string;
+	name: string;
+	version: string;
+	api: number;
+	needs_setup: boolean;
+	/** True when the caller is on the home network or VPN. */
+	home: boolean;
+	min_app_version_code: number;
+}
+
+export interface HealthPing {
+	status: string;
+	version: string;
+}
+
+export type Level = 'ok' | 'warn' | 'error';
+
+export interface HealthCheck {
+	id: string;
+	title: string;
+	level: Level;
+	detail: string;
+	fix?: string | null;
+}
+
+export interface HealthReport {
+	overall: Level;
+	checks: HealthCheck[];
+	generated_at: number;
+}
+
+export interface Alert {
+	id: number;
+	key: string;
+	level: Level;
+	title: string;
+	detail: string;
+	created_at: number;
+}
+
+// ---- First-run setup ------------------------------------------------------
+
+export interface NewLibrary {
+	name: string;
+	/** Absolute folder path on the PC. */
+	path: string;
+	writable: boolean;
+}
+
+export interface SetupRequest {
+	username: string;
+	display_name: string;
+	password: string;
+	server_name: string | null;
+	libraries: NewLibrary[];
+}
+
+export interface BrowseResponse {
+	/** Empty string lists drives. */
+	path: string;
+	parent: string | null;
+	entries: BrowseEntry[];
+}
+
+export interface BrowseEntry {
+	name: string;
+	path: string;
+}
+
+// ---- Auth and accounts ----------------------------------------------------
+
+export interface DeviceHello {
+	name: string;
+	platform: string;
+	app_version: string;
+	app_version_code: number;
+}
+
+export interface LoginRequest {
+	username: string;
+	password: string;
+	device?: DeviceHello | null;
+}
+
+export type LoginStatus = 'ok' | 'mfa_required';
+export type MfaMethod = 'totp' | 'passkey' | 'recovery';
+
+export interface LoginResponse {
+	status: LoginStatus;
+	user: UserInfo | null;
+	mfa_token: string | null;
+	/** Available second factors. */
+	methods: MfaMethod[];
+	device: PairResponse | null;
+}
+
+export interface MfaRequest {
+	mfa_token: string;
+	method: MfaMethod;
+	code?: string | null;
+	/** WebAuthn assertion (`PublicKeyCredential` JSON) for passkeys. */
+	passkey?: unknown;
+}
+
+export interface PasskeyOptionsRequest {
+	mfa_token: string;
+}
+
+export interface UserInfo {
+	id: number;
+	username: string;
+	display_name: string;
+	is_admin: boolean;
+	has_totp: boolean;
+	passkeys: number;
+	recovery_codes_left: number;
+}
+
+export interface Me {
+	user: UserInfo;
+	home: boolean;
+	libraries: LibraryInfo[];
+	server_name: string;
+	version: string;
+}
+
+export interface TotpBegin {
+	secret: string;
+	otpauth_url: string;
+	/** QR code of `otpauth_url` as an inline SVG document. */
+	qr_svg: string;
+}
+
+export interface CodeRequest {
+	code: string;
+}
+
+export interface RecoveryCodes {
+	codes: string[];
+}
+
+export interface PasswordChange {
+	current: string;
+	new: string;
+}
+
+export interface PasswordConfirm {
+	password: string;
+}
+
+export interface SessionInfo {
+	id: string;
+	created_at: number;
+	last_seen_at: number;
+	ip: string;
+	user_agent: string;
+	current: boolean;
+}
+
+export interface PasskeyInfo {
+	id: number;
+	name: string;
+	created_at: number;
+	last_used_at: number | null;
+}
+
+export interface PasskeyRegister {
+	name: string;
+	/** `PublicKeyCredential` JSON from `navigator.credentials.create`. */
+	credential: unknown;
+}
+
+/** WebAuthn options as the server sends them: binary fields are base64url strings. */
+export interface WebAuthnOptions {
+	publicKey: Record<string, unknown>;
+	mediation?: string;
+}
+
+// ---- Libraries and users (admin) ------------------------------------------
+
+export interface LibraryInfo {
+	id: number;
+	name: string;
+	/** Full PC path; only sent to admins. */
+	path: string | null;
+	writable: boolean;
+	online: boolean;
+	item_count: number;
+	free_bytes: number | null;
+	total_bytes: number | null;
+}
+
+export interface LibraryPatch {
+	name?: string | null;
+	writable?: boolean | null;
+}
+
+export interface AdminUser {
+	user: UserInfo;
+	library_ids: number[];
+	disabled: boolean;
+	created_at: number;
+}
+
+export interface NewUser {
+	username: string;
+	display_name: string;
+	password: string;
+	is_admin: boolean;
+	library_ids: number[];
+}
+
+export interface UserPatch {
+	display_name?: string | null;
+	password?: string | null;
+	is_admin?: boolean | null;
+	disabled?: boolean | null;
+	library_ids?: number[] | null;
+	/** Clears TOTP, passkeys and recovery codes (for a lost phone). */
+	reset_mfa?: boolean;
+}
+
+// ---- Devices and pairing --------------------------------------------------
+
+export interface PairCode {
+	code: string;
+	expires_at: number;
+	/** `cloudform://pair?server=<url>&code=<code>`; the QR code encodes this. */
+	pair_url: string;
+	server_url: string;
+	qr_svg: string;
+	/** Where phones download the app for a first install. */
+	app_url: string;
+}
+
+export interface PairRequest {
+	code: string;
+	device: DeviceHello;
+}
+
+export interface PairResponse {
+	device_id: number;
+	token: string;
+	server_id: string;
+	server_name: string;
+	user: UserInfo;
+}
+
+export interface DeviceInfo {
+	id: number;
+	name: string;
+	platform: string;
+	owner: string;
+	app_version: string;
+	app_version_code: number;
+	created_at: number;
+	last_seen_at: number | null;
+	last_backup_at: number | null;
+	backed_up_count: number;
+	revoked: boolean;
+	dest_library_id: number | null;
+	/** Folder template, e.g. `{year}` or `{year}/{month}`. Tokens: year, month, device, source. */
+	dest_template: string;
+}
+
+export interface DevicePatch {
+	name?: string | null;
+	dest_library_id?: number | null;
+	dest_template?: string | null;
+}
+
+export interface DeviceStatus {
+	device: DeviceInfo;
+	server_version: string;
+	alerts: Alert[];
+	app_update: AppRelease | null;
+	backup_ready: boolean;
+	backup_blocked_reason: string | null;
+}
+
+// ---- Backup ingest (device token; not used by the web app) -----------------
+
+export interface CheckItem {
+	hash: string;
+	size: number;
+	name: string;
+	taken_at: number | null;
+	local_id: string;
+}
+
+export interface CheckRequest {
+	items: CheckItem[];
+}
+
+export type CheckStatus = 'have' | 'need';
+
+export interface CheckResult {
+	local_id: string;
+	hash: string;
+	status: CheckStatus;
+	rel_path: string | null;
+}
+
+export interface CheckResponse {
+	results: CheckResult[];
+}
+
+export interface UploadStart {
+	hash: string;
+	size: number;
+	name: string;
+	taken_at: number | null;
+	modified_at: number | null;
+	mime: string | null;
+	local_id: string;
+	source_dir: string | null;
+}
+
+/** Returned by upload start and by each chunk PUT. */
+export interface UploadState {
+	upload_id: string;
+	/** Bytes the server holds; send the next chunk from here. */
+	offset: number;
+	chunk_size: number;
+}
+
+export type CommitStatus = 'committed' | 'duplicate';
+
+export interface CommitResult {
+	status: CommitStatus;
+	library_id: number;
+	rel_path: string;
+}
+
+// ---- Library items --------------------------------------------------------
+
+export type MediaKind = 'image' | 'video';
+
+export interface ItemSummary {
+	uid: Uid;
+	library_id: number;
+	/** Path relative to the library root, `/`-separated. */
+	path: string;
+	kind: MediaKind;
+	/** Date taken, ms UTC. */
+	taken_at: number;
+	/** Offset of the local time where it was taken, in minutes, when known. */
+	tz: number | null;
+	width: number;
+	height: number;
+	size: number;
+	duration_ms: number | null;
+	/** Base64 thumbhash for instant blurred placeholders. */
+	thumbhash: string | null;
+	/** Thumbnail version; part of thumbnail URLs so caches stay correct. */
+	thumb_v: number;
+	mime: string;
+	origin_device: number | null;
+	favorite: boolean;
+}
+
+export interface ChangesResponse {
+	cache_id: string;
+	reset: boolean;
+	items: ItemSummary[];
+	deleted: Uid[];
+	next: number;
+	more: boolean;
+}
+
+export interface Buckets {
+	buckets: Bucket[];
+}
+
+export interface Bucket {
+	/** `YYYY-MM` in the photo's local time. */
+	key: string;
+	count: number;
+}
+
+export interface ItemList {
+	items: ItemSummary[];
+}
+
+export interface Crumb {
+	name: string;
+	dir: string;
+}
+
+export interface DirSummary {
+	name: string;
+	/** Path relative to the library root. */
+	dir: string;
+	/** Media items in this folder and below. */
+	count: number;
+	cover: Uid | null;
+	cover_thumb_v: number | null;
+	latest: number | null;
+	/**
+	 * NOT in cf-proto yet: the root listing (no `library_id`) returns libraries as dirs,
+	 * and the web app needs each one's id. Falls back to matching `Me.libraries` by name.
+	 */
+	library_id?: number | null;
+}
+
+export interface FolderListing {
+	library_id: number | null;
+	dir: string;
+	crumbs: Crumb[];
+	dirs: DirSummary[];
+	items: ItemSummary[];
+}
+
+export type DateSource = 'exif' | 'video' | 'filename' | 'file';
+
+export interface ItemDetail {
+	item: ItemSummary;
+	name: string;
+	library_name: string;
+	modified_at: number;
+	date_source: DateSource | string;
+	camera: string | null;
+	lat: number | null;
+	lon: number | null;
+	origin_device_name: string | null;
+	album_ids: string[];
+}
+
+export interface SearchResults {
+	items: ItemSummary[];
+	dirs: SearchDir[];
+}
+
+export interface SearchDir {
+	library_id: number;
+	dir: string;
+	count: number;
+}
+
+// ---- Albums ---------------------------------------------------------------
+
+export type AlbumKind = 'curated' | 'folder';
+
+export interface AlbumSummary {
+	/** `c<id>` for curated albums, `f<library_id>:<dir>` for folder albums. */
+	id: string;
+	kind: AlbumKind;
+	name: string;
+	count: number;
+	cover: Uid | null;
+	cover_thumb_v: number | null;
+	start: number | null;
+	end: number | null;
+	library_id: number | null;
+	dir: string | null;
+	owner: string | null;
+	editable: boolean;
+}
+
+export interface AlbumCreate {
+	name: string;
+	items: Uid[];
+	/** Move the photos into a real subfolder of their year folder. */
+	move_into_folder?: boolean;
+}
+
+export interface AlbumDetail {
+	album: AlbumSummary;
+	items: ItemSummary[];
+}
+
+export interface AlbumItemsChange {
+	add?: Uid[];
+	remove?: Uid[];
+}
+
+export interface AlbumPatch {
+	name?: string | null;
+	cover?: Uid | null;
+}
+
+export interface AlbumConvert {
+	to: AlbumKind;
+}
+
+// ---- Files view -----------------------------------------------------------
+
+export interface FileEntry {
+	name: string;
+	is_dir: boolean;
+	size: number;
+	modified_at: number;
+	/** Set when the file is a photo or video known to the gallery. */
+	uid: Uid | null;
+	thumb_v: number | null;
+}
+
+export interface FileListing {
+	library_id: number;
+	path: string;
+	writable: boolean;
+	entries: FileEntry[];
+}
+
+export interface MkdirRequest {
+	library_id: number;
+	path: string;
+	name: string;
+}
+
+export interface RenameRequest {
+	library_id: number;
+	path: string;
+	new_name: string;
+}
+
+export interface MoveRequest {
+	library_id: number;
+	paths: string[];
+	/** Destination folder, relative to the library root. */
+	dest: string;
+}
+
+export interface DeleteRequest {
+	library_id: number;
+	paths: string[];
+}
+
+export interface FileUploadStart {
+	library_id: number;
+	dir: string;
+	name: string;
+	size: number;
+}
+
+export interface FileUploadDone {
+	library_id: number;
+	path: string;
+}
+
+export interface TrashEntry {
+	id: number;
+	library_id: number;
+	original_path: string;
+	is_dir: boolean;
+	size: number;
+	deleted_at: number;
+	purge_at: number;
+}
+
+// ---- Share links ----------------------------------------------------------
+
+export type ShareTarget =
+	| { type: 'items'; uids: Uid[] }
+	| { type: 'album'; album_id: string }
+	| { type: 'folder'; library_id: number; dir: string }
+	| { type: 'file'; library_id: number; path: string };
+
+export interface ShareCreate {
+	target: ShareTarget;
+	title?: string | null;
+	password?: string | null;
+	expires_at?: number | null;
+	allow_download?: boolean;
+	show_location?: boolean;
+}
+
+/** `password: ""` removes the password; `expires_at: 0` removes the expiry. */
+export interface SharePatch {
+	title?: string | null;
+	password?: string | null;
+	expires_at?: number | null;
+	allow_download?: boolean | null;
+	show_location?: boolean | null;
+}
+
+export interface ShareInfo {
+	id: number;
+	token: string;
+	url: string;
+	target: ShareTarget;
+	title: string;
+	has_password: boolean;
+	expires_at: number | null;
+	allow_download: boolean;
+	show_location: boolean;
+	created_at: number;
+	views: number;
+	downloads: number;
+	revoked: boolean;
+	count: number;
+	cover: Uid | null;
+	cover_thumb_v: number | null;
+}
+
+// ---- Settings (admin) -----------------------------------------------------
+
+export type ThumbFormat = 'webp' | 'jpeg';
+
+export interface ThumbSettings {
+	/** Grid thumbnail long edge, 160..=720. */
+	grid_px: number;
+	format: ThumbFormat;
+	/** 1..=100. */
+	quality: number;
+	preview_cap_gb: number;
+}
+
+export interface BackupSettings {
+	free_space_floor_gb: number;
+	default_template: string;
+	default_library_id: number | null;
+}
+
+export interface UpdateSettings {
+	auto_install: boolean;
+	/** Local hour (0-23) for installing updates. */
+	quiet_hour: number;
+	beta: boolean;
+	/** `owner/name` of the GitHub repo with signed releases. */
+	github_repo: string;
+	feed_url: string | null;
+}
+
+export interface SnapshotSettings {
+	dir: string | null;
+	keep: number;
+	hour: number;
+}
+
+export interface Settings {
+	server_name: string;
+	public_url: string | null;
+	home_networks: string[];
+	trusted_proxies: string[];
+	thumbs: ThumbSettings;
+	backup: BackupSettings;
+	trash_retention_days: number;
+	snapshots: SnapshotSettings;
+	updates: UpdateSettings;
+	keep_awake: boolean;
+	rescan_hour: number;
+	albums_move_by_default: boolean;
+}
+
+// ---- Updates --------------------------------------------------------------
+
+export interface ReleaseManifest {
+	version: string;
+	released_at: number;
+	notes: string;
+	assets: ReleaseAsset[];
+	android: AndroidBuild | null;
+}
+
+export interface ReleaseAsset {
+	name: string;
+	kind: string;
+	size: number;
+	blake3: string;
+}
+
+export interface AndroidBuild {
+	version_code: number;
+	version_name: string;
+	min_sdk: number;
+}
+
+export type UpdateState = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'failed';
+
+export interface ReleaseInfo {
+	version: string;
+	notes: string;
+	released_at: number;
+}
+
+export interface UpdateStatus {
+	current: string;
+	state: UpdateState;
+	latest: ReleaseInfo | null;
+	last_check: number | null;
+	last_error: string | null;
+	/** True when running under the supervisor, which can swap versions and roll back. */
+	supervised: boolean;
+	history: UpdateEvent[];
+}
+
+export interface UpdateEvent {
+	at: number;
+	from: string;
+	to: string;
+	/** "installed", "rolled_back", "failed". */
+	outcome: string;
+	detail: string;
+}
+
+export interface AppRelease {
+	version_code: number;
+	version_name: string;
+	size: number;
+	blake3: string;
+	url: string;
+	notes: string;
+}
+
+// ---- Audit ----------------------------------------------------------------
+
+export interface AuditEntry {
+	id: number;
+	at: number;
+	user: string | null;
+	ip: string;
+	action: string;
+	detail: string;
+}

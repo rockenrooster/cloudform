@@ -1,0 +1,289 @@
+//! Thumbnails, previews and originals. All decoding happens in isolated worker processes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
+use cf_media::pool::WorkerPool;
+use cf_media::worker::{Request as WReq, Response as WResp};
+use cf_media::{MediaMeta, ThumbSpec};
+use cf_proto::ThumbFormat;
+use tower::ServiceExt;
+
+use crate::app::{App, Paths};
+
+pub const PREVIEW_SIZES: [u32; 4] = [1080, 1600, 2160, 4096];
+const WORKER_MEM_MB: u64 = 1536;
+
+pub struct Media {
+    /// Background work (scanner backlog).
+    bg: WorkerPool,
+    /// Requests a person is waiting on (a thumbnail not made yet, a preview).
+    fg: WorkerPool,
+    thumbs: PathBuf,
+    previews: PathBuf,
+}
+
+pub fn ext(f: ThumbFormat) -> &'static str {
+    match f {
+        ThumbFormat::Webp => "webp",
+        ThumbFormat::Jpeg => "jpg",
+    }
+}
+
+fn content_type(f: ThumbFormat) -> &'static str {
+    match f {
+        ThumbFormat::Webp => "image/webp",
+        ThumbFormat::Jpeg => "image/jpeg",
+    }
+}
+
+impl Media {
+    pub fn new(paths: &Paths, program: PathBuf) -> Self {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let bg_workers = (cores / 2).saturating_sub(1).clamp(1, 4);
+        let args = vec!["worker".to_string()];
+        Self {
+            bg: WorkerPool::new(program.clone(), args.clone(), bg_workers, WORKER_MEM_MB, Duration::from_secs(120)),
+            fg: WorkerPool::new(program, args, 2, WORKER_MEM_MB, Duration::from_secs(60)),
+            thumbs: paths.thumbs(),
+            previews: paths.previews(),
+        }
+    }
+
+    pub fn thumb_path(&self, uid: &str, f: ThumbFormat) -> PathBuf {
+        self.thumbs.join(&uid[..2.min(uid.len())]).join(format!("{uid}.{}", ext(f)))
+    }
+
+    pub fn preview_path(&self, uid: &str, size: u32, v: u32, f: ThumbFormat) -> PathBuf {
+        self.previews.join(size.to_string()).join(&uid[..2.min(uid.len())]).join(format!("{uid}-{v}.{}", ext(f)))
+    }
+
+    /// Metadata of a file (used at backup commit to pick the year folder). `None` if unreadable.
+    pub async fn probe(&self, path: &Path) -> Option<MediaMeta> {
+        match self.fg.call(WReq::Probe { path: path.to_path_buf() }).await {
+            Ok(WResp::Probed { meta }) => Some(meta),
+            Ok(WResp::Error { message }) => {
+                tracing::debug!("probe {}: {message}", path.display());
+                None
+            }
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!("probe {}: {e:#}", path.display());
+                None
+            }
+        }
+    }
+
+    /// Metadata + grid thumbnail + thumbhash.
+    pub async fn process(&self, path: &Path, spec: ThumbSpec, out: &Path, interactive: bool) -> Result<(MediaMeta, Option<String>)> {
+        if let Some(d) = out.parent() {
+            tokio::fs::create_dir_all(d).await?;
+        }
+        let pool = if interactive { &self.fg } else { &self.bg };
+        match pool.call(WReq::Process { path: path.to_path_buf(), grid: spec, out: out.to_path_buf() }).await? {
+            WResp::Processed { meta, thumbhash } => Ok((meta, thumbhash)),
+            WResp::Error { message } => bail!(message),
+            other => bail!("unexpected worker reply {other:?}"),
+        }
+    }
+
+    pub async fn render(&self, path: &Path, spec: ThumbSpec, out: &Path) -> Result<()> {
+        if let Some(d) = out.parent() {
+            tokio::fs::create_dir_all(d).await?;
+        }
+        match self.fg.call(WReq::Render { path: path.to_path_buf(), spec, out: out.to_path_buf() }).await? {
+            WResp::Rendered => Ok(()),
+            WResp::Error { message } => bail!(message),
+            other => bail!("unexpected worker reply {other:?}"),
+        }
+    }
+}
+
+/// Serves a cached thumbnail or preview file: immutable, since its URL carries the version.
+pub async fn serve_cached(path: &Path, f: ThumbFormat) -> Response<Body> {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, content_type(f))
+            .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => StatusCode::NOT_FOUND.into_response_body(),
+    }
+}
+
+trait IntoBodyResponse {
+    fn into_response_body(self) -> Response<Body>;
+}
+
+impl IntoBodyResponse for StatusCode {
+    fn into_response_body(self) -> Response<Body> {
+        Response::builder().status(self).body(Body::empty()).unwrap()
+    }
+}
+
+/// Serves an original with Range support. Never rendered as HTML: nosniff, media types only,
+/// attachment unless it is an image or video.
+pub async fn serve_original(path: &Path, req_headers: &HeaderMap, download: bool, file_name: &str) -> Response<Body> {
+    let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
+    for h in [header::RANGE, header::IF_RANGE, header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE] {
+        if let Some(v) = req_headers.get(&h) {
+            req.headers_mut().insert(h, v.clone());
+        }
+    }
+    let mime = cf_media::mime_for(path);
+    let inline_ok = mime.starts_with("image/") || mime.starts_with("video/");
+    let svc = tower_http::services::ServeFile::new_with_mime(path, &mime.parse().unwrap_or(mime_guess::mime::APPLICATION_OCTET_STREAM));
+    let resp = match svc.oneshot(req).await {
+        Ok(r) => r.map(Body::new),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response_body(),
+    };
+    let mut resp = resp;
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    h.insert(header::CONTENT_DISPOSITION, disposition(download || !inline_ok, file_name));
+    resp
+}
+
+pub fn disposition(attachment: bool, name: &str) -> HeaderValue {
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_ ()".contains(c) { c } else { '_' }).collect();
+    let enc = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>().replace('+', "%20");
+    let kind = if attachment { "attachment" } else { "inline" };
+    HeaderValue::from_str(&format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{enc}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+/// Streams a file with location patches applied (share links without "show location").
+pub async fn serve_patched(path: &Path, patches: Vec<cf_media::Patch>, req_headers: &HeaderMap, download: bool, name: &str) -> Response<Body> {
+    use tokio::io::AsyncSeekExt;
+    let Ok(mut f) = tokio::fs::File::open(path).await else { return StatusCode::NOT_FOUND.into_response_body() };
+    let len = match f.metadata().await {
+        Ok(m) => m.len(),
+        Err(_) => return StatusCode::NOT_FOUND.into_response_body(),
+    };
+    let (start, end, partial) = match parse_range(req_headers.get(header::RANGE), len) {
+        Some(Ok((s, e))) => (s, e, true),
+        Some(Err(())) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .unwrap();
+        }
+        None => (0, len.saturating_sub(1), false),
+    };
+    if len > 0 && f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response_body();
+    }
+    let total = if len == 0 { 0 } else { end - start + 1 };
+    let patches = Arc::new(patches);
+    let stream = async_stream(f, start, total, patches);
+    let mime = cf_media::mime_for(path);
+    let mut b = Response::builder()
+        .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, total)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::CONTENT_DISPOSITION, disposition(download, name));
+    if partial {
+        b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    b.body(Body::from_stream(stream)).unwrap()
+}
+
+fn async_stream(
+    f: tokio::fs::File,
+    start: u64,
+    total: u64,
+    patches: Arc<Vec<cf_media::Patch>>,
+) -> impl futures::Stream<Item = std::io::Result<bytes::Bytes>> {
+    use tokio::io::AsyncReadExt;
+    futures::stream::unfold((f, start, total), move |(mut f, pos, left)| {
+        let patches = patches.clone();
+        async move {
+            if left == 0 {
+                return None;
+            }
+            let n = left.min(256 * 1024) as usize;
+            let mut buf = vec![0u8; n];
+            match f.read_exact(&mut buf).await {
+                Ok(_) => {
+                    for p in patches.iter() {
+                        p.apply(&mut buf, pos);
+                    }
+                    Some((Ok(bytes::Bytes::from(buf)), (f, pos + n as u64, left - n as u64)))
+                }
+                Err(e) => Some((Err(e), (f, pos, 0))),
+            }
+        }
+    })
+}
+
+/// Parses a single `bytes=a-b` range. `None` = no/ignored header, `Err` = unsatisfiable.
+pub fn parse_range(h: Option<&HeaderValue>, len: u64) -> Option<Result<(u64, u64), ()>> {
+    let s = h?.to_str().ok()?.strip_prefix("bytes=")?;
+    if s.contains(',') {
+        return None;
+    }
+    let (a, b) = s.split_once('-')?;
+    if len == 0 {
+        return Some(Err(()));
+    }
+    let r = match (a.trim(), b.trim()) {
+        ("", suffix) => {
+            let n: u64 = suffix.parse().ok()?;
+            if n == 0 {
+                return Some(Err(()));
+            }
+            (len.saturating_sub(n), len - 1)
+        }
+        (a, "") => (a.parse().ok()?, len - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(len - 1)),
+    };
+    if r.0 > r.1 || r.0 >= len { Some(Err(())) } else { Some(Ok(r)) }
+}
+
+/// Thumbnail version: changes when the file or the thumbnail settings change.
+pub fn thumb_version(uid: &str, size: u64, mtime: i64, generation: u32) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    h.update(uid.as_bytes());
+    h.update(&size.to_le_bytes());
+    h.update(&mtime.to_le_bytes());
+    h.update(&generation.to_le_bytes());
+    (h.finalize() & 0x7fff_ffff).max(1)
+}
+
+/// Picks the smallest standard preview at least `want` px (capped at the largest).
+pub fn preview_size(want: u32) -> u32 {
+    *PREVIEW_SIZES.iter().find(|s| **s >= want).unwrap_or(&4096)
+}
+
+pub fn spec(app: &Arc<App>, max_px: u32) -> ThumbSpec {
+    let t = app.settings().thumbs;
+    ThumbSpec { max_px, format: t.format, quality: t.quality }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_parse() {
+        let h = |s: &'static str| HeaderValue::from_static(s);
+        assert_eq!(parse_range(Some(&h("bytes=0-99")), 1000), Some(Ok((0, 99))));
+        assert_eq!(parse_range(Some(&h("bytes=900-")), 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_range(Some(&h("bytes=-100")), 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_range(Some(&h("bytes=990-2000")), 1000), Some(Ok((990, 999))));
+        assert_eq!(parse_range(Some(&h("bytes=2000-")), 1000), Some(Err(())));
+        assert_eq!(parse_range(None, 1000), None);
+        assert_eq!(preview_size(1200), 1600);
+        assert_eq!(preview_size(9000), 4096);
+    }
+}

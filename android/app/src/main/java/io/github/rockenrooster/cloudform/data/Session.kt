@@ -1,0 +1,216 @@
+package io.github.rockenrooster.cloudform.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.provider.Settings.Global
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.util.Log
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.edit
+import io.github.rockenrooster.cloudform.BuildConfig
+import io.github.rockenrooster.cloudform.Graph
+import io.github.rockenrooster.cloudform.core.DeviceHello
+import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.core.Pairing
+import io.github.rockenrooster.cloudform.work.Scheduler
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** User settings and small app state, persisted in SharedPreferences and observable from Compose. */
+class Settings(context: Context) {
+    private val p: SharedPreferences = context.getSharedPreferences("cloudform", Context.MODE_PRIVATE)
+    private val all = mutableListOf<Pref<*>>() // declared before the prefs: each registers itself on init
+
+    // Session (the token itself is stored encrypted; see Session)
+    var serverUrl by string("server_url", "")
+    var tokenEncrypted by string("token_enc", "")
+    var serverName by string("server_name", "")
+    var userName by string("user_name", "")
+    var deviceId by long("device_id", 0)
+    var onboarded by bool("onboarded", false)
+    var signedOutReason by string("signed_out_reason", "")
+
+    // Backup
+    var buckets by stringSet("buckets", emptySet())
+    var backupMobileData by bool("backup_mobile", false)
+    var backupChargingOnly by bool("backup_charging", false)
+    var mediaGenerations by stringSet("media_gen", emptySet()) // "volume|version|generation"
+    var lastBackupAt by long("last_backup_at", 0)
+    var lastRunAt by long("last_run_at", 0)
+    var pausedReason by string("paused_reason", "")
+    var lastRunError by string("last_run_error", "")
+    var notifiedAlerts by stringSet("notified_alerts", emptySet())
+    var stallWarnedAt by long("stall_warned_at", 0)
+    var batteryDone by stringSet("battery_done", emptySet())
+
+    // Viewing
+    var qualityWifi by string("quality_wifi", "original")
+    var qualityMobile by string("quality_mobile", "1600")
+    var prefetchWifi by int("prefetch_wifi", 3)
+    var prefetchMobile by int("prefetch_mobile", 1)
+    var gridColumns by int("grid_columns", 4)
+    var theme by string("theme", "dark") // dark | light | system
+
+    // Updates
+    var unknownSourcesExplained by bool("unknown_sources_explained", false)
+
+    fun clearSession() = p.edit {
+        listOf("server_url", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
+            "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
+    }.also { reloadAll() }
+
+    private fun reloadAll() = all.forEach { it.reload() }
+
+    private inner class Pref<T>(
+        private val key: String,
+        private val default: T,
+        private val read: SharedPreferences.(String, T) -> T,
+        private val write: SharedPreferences.Editor.(String, T) -> Unit,
+    ) : ReadWriteProperty<Any?, T> {
+        private val state = mutableStateOf(p.read(key, default))
+        init { all += this }
+        fun reload() { state.value = p.read(key, default) }
+        override fun getValue(thisRef: Any?, property: KProperty<*>): T = state.value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+            state.value = value
+            p.edit { write(key, value) }
+        }
+    }
+
+    private fun bool(k: String, d: Boolean) = Pref(k, d, { a, b -> getBoolean(a, b) }, { a, b -> putBoolean(a, b) })
+    private fun int(k: String, d: Int) = Pref(k, d, { a, b -> getInt(a, b) }, { a, b -> putInt(a, b) })
+    private fun long(k: String, d: Long) = Pref(k, d, { a, b -> getLong(a, b) }, { a, b -> putLong(a, b) })
+    private fun string(k: String, d: String) = Pref(k, d, { a, b -> getString(a, b) ?: b }, { a, b -> putString(a, b) })
+    private fun stringSet(k: String, d: Set<String>) =
+        Pref(k, d, { a, b -> getStringSet(a, b)?.toSet() ?: b }, { a, b -> putStringSet(a, b) })
+}
+
+/** Pairing state. The device token lives only encrypted (Android Keystore AES-GCM) and in memory. */
+class Session(private val g: Graph) {
+    sealed interface State {
+        data object Unpaired : State
+        data class Paired(val serverUrl: String, val serverName: String, val userName: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Unpaired)
+    val state: StateFlow<State> = _state
+
+    @Volatile var token: String? = null
+        private set
+    @Volatile var serverUrl: String? = null
+        private set
+
+    val isPaired get() = token != null
+
+    /** On app start: decrypt the token and hand it to the core. */
+    fun restore() {
+        val s = g.settings
+        if (s.serverUrl.isEmpty() || s.tokenEncrypted.isEmpty()) return
+        val t = runCatching { TokenCrypto.decrypt(s.tokenEncrypted) }.getOrElse {
+            Log.w(TAG, "Stored token can't be decrypted; pairing again", it)
+            s.clearSession()
+            return
+        }
+        runCatching { g.core.setSession(s.serverUrl, t) }.onFailure { Log.w(TAG, "setSession failed", it); return }
+        token = t
+        serverUrl = s.serverUrl
+        _state.value = State.Paired(s.serverUrl, s.serverName, s.userName)
+    }
+
+    fun save(p: Pairing) {
+        val s = g.settings
+        g.core.setSession(p.serverUrl, p.token)
+        s.serverUrl = p.serverUrl
+        s.tokenEncrypted = TokenCrypto.encrypt(p.token)
+        s.serverName = p.serverName
+        s.userName = p.userName
+        s.deviceId = p.deviceId
+        s.signedOutReason = ""
+        token = p.token
+        serverUrl = p.serverUrl
+        _state.value = State.Paired(p.serverUrl, p.serverName, p.userName)
+        Scheduler.ensure(g.app)
+    }
+
+    /** Sign out (or the server revoked this phone). Photos on the PC are untouched. */
+    fun signOut(reason: String = "") {
+        g.core.cancelBackup()
+        runCatching { g.core.clearSession() }
+        Scheduler.cancelAll(g.app)
+        g.settings.clearSession()
+        g.settings.signedOutReason = reason
+        token = null
+        serverUrl = null
+        _state.value = State.Unpaired
+    }
+
+    /** Central handling for errors from the core: a revoked token sends the app back to pairing. */
+    fun check(e: Throwable) {
+        if (e is FfiException.Unauthorized && isPaired) {
+            signOut("This phone was signed out from Cloudform on your PC. Pair it again to keep backing up.")
+        }
+    }
+
+    fun hello() = DeviceHello(
+        name = Global.getString(g.app.contentResolver, Global.DEVICE_NAME) ?: "${Build.MANUFACTURER} ${Build.MODEL}",
+        platform = "android",
+        appVersion = BuildConfig.VERSION_NAME,
+        appVersionCode = BuildConfig.VERSION_CODE.toLong(),
+    )
+
+    private companion object {
+        const val TAG = "Session"
+    }
+}
+
+private object TokenCrypto {
+    private const val ALIAS = "cloudform-device-token"
+    private const val GCM = "AES/GCM/NoPadding"
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    fun encrypt(plain: String): String {
+        val c = Cipher.getInstance(GCM).apply { init(Cipher.ENCRYPT_MODE, key()) }
+        return Base64.encodeToString(c.iv + c.doFinal(plain.toByteArray()), Base64.NO_WRAP)
+    }
+
+    fun decrypt(stored: String): String {
+        val b = Base64.decode(stored, Base64.NO_WRAP)
+        val c = Cipher.getInstance(GCM).apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12)) }
+        return String(c.doFinal(b, 12, b.size - 12))
+    }
+}
+
+/** Plain-words message for an error from the core or the network. */
+fun Throwable.plain(): String = when (this) {
+    is FfiException.Network -> "Can't reach your Cloudform server. Check that the PC is on and this phone is online."
+    is FfiException.Unauthorized -> "This phone isn't signed in any more. Pair it again."
+    is FfiException.NotPaired -> "This phone isn't paired yet."
+    is FfiException.Paused -> reason
+    is FfiException.Server -> reason
+    is FfiException.Other -> reason
+    is java.io.IOException -> "Can't reach your Cloudform server. Check that the PC is on and this phone is online."
+    else -> message ?: "Something went wrong."
+}

@@ -1,0 +1,194 @@
+//! Windows service: install (copies itself into the install folder, registers an auto-start service
+//! under the low-privilege virtual account `NT SERVICE\Cloudform`), uninstall, folder grants, and the
+//! SCM entry point that runs the supervisor.
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(not(windows))]
+pub fn run_service() -> anyhow::Result<()> {
+    anyhow::bail!("the service mode only exists on Windows; use `cloudform supervise`")
+}
+
+pub const SERVICE_NAME: &str = "Cloudform";
+pub const SERVICE_ACCOUNT: &str = r"NT SERVICE\Cloudform";
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::OsString;
+    use std::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use anyhow::{Context, Result};
+    use windows_service::service::{
+        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
+        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    };
+    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    use windows_service::{define_windows_service, service_dispatcher};
+
+    use super::{SERVICE_ACCOUNT, SERVICE_NAME};
+    use crate::supervisor;
+
+    pub struct ServiceArgs {
+        pub data: PathBuf,
+        pub install: PathBuf,
+        pub listen: SocketAddr,
+    }
+
+    static ARGS: OnceLock<ServiceArgs> = OnceLock::new();
+
+    define_windows_service!(ffi_service_main, service_main);
+
+    /// Entry point when the Service Control Manager starts `cloudform.exe service ...`.
+    pub fn run_service_with(args: ServiceArgs) -> Result<()> {
+        let _ = ARGS.set(args);
+        service_dispatcher::start(SERVICE_NAME, ffi_service_main).context("not started by the Service Control Manager")?;
+        Ok(())
+    }
+
+    fn service_main(_args: Vec<OsString>) {
+        if let Err(e) = run() {
+            tracing::error!("service failed: {e:#}");
+        }
+    }
+
+    fn run() -> Result<()> {
+        let args = ARGS.get().context("service args")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = service_control_handler::register(SERVICE_NAME, move |ev| match ev {
+            ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
+                stop2.store(true, Ordering::SeqCst);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        })?;
+        let status = |state, accept| ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: accept,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::from_secs(30),
+            process_id: None,
+        };
+        handle.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN))?;
+        let r = supervisor::run(
+            supervisor::Config { install: args.install.clone(), data: args.data.clone(), listen: args.listen, console: false },
+            stop,
+        );
+        handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
+        r
+    }
+
+    fn icacls(path: &Path, rights: &str) -> Result<()> {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .arg("/grant")
+            .arg(format!("{SERVICE_ACCOUNT}:{rights}"))
+            .arg("/T")
+            .arg("/C")
+            .arg("/Q")
+            .output()
+            .context("run icacls")?;
+        if !out.status.success() {
+            anyhow::bail!("icacls failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        Ok(())
+    }
+
+    /// Lets the service account read (or modify) a library folder.
+    pub fn grant(path: &Path, write: bool) -> Result<()> {
+        icacls(path, if write { "(OI)(CI)M" } else { "(OI)(CI)RX" })?;
+        println!("Cloudform can now {} {}", if write { "read and write" } else { "read" }, path.display());
+        Ok(())
+    }
+
+    /// Installs and starts the service. Needs an administrator terminal.
+    pub fn install(install: &Path, data: &Path, listen: SocketAddr) -> Result<()> {
+        let version = crate::app::VERSION;
+        supervisor::lay_out(install, version)?;
+        // Bundle ffmpeg/ffprobe next to the supervisor if they're on PATH now (the service account's PATH may lack them).
+        for tool in ["ffmpeg", "ffprobe"] {
+            let file = format!("{tool}.exe");
+            if let Some(found) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(&file)).find(|p| p.is_file()) {
+                let _ = std::fs::copy(found, install.join(&file));
+            }
+        }
+        std::fs::create_dir_all(data)?;
+        let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
+            .context("open the service manager (run this in an administrator terminal)")?;
+        let info = ServiceInfo {
+            name: SERVICE_NAME.into(),
+            display_name: "Cloudform".into(),
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: install.join("cloudform.exe"),
+            launch_arguments: vec![
+                "service".into(),
+                "--data-dir".into(),
+                data.as_os_str().to_owned(),
+                "--install-dir".into(),
+                install.as_os_str().to_owned(),
+                "--listen".into(),
+                listen.to_string().into(),
+            ],
+            dependencies: vec![],
+            account_name: Some(SERVICE_ACCOUNT.into()),
+            account_password: None,
+        };
+        let access = ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
+        let service = match mgr.open_service(SERVICE_NAME, access) {
+            Ok(s) => {
+                s.change_config(&info)?;
+                s
+            }
+            Err(_) => mgr.create_service(&info, access)?,
+        };
+        service.set_description("Photo backup, gallery and sharing for your family. Keeps your folders as the library.")?;
+        service.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86400)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![
+                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(10) },
+                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(30) },
+                ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(120) },
+            ]),
+        })?;
+        // The virtual account exists once the service does: give it its folders.
+        icacls(data, "(OI)(CI)M")?;
+        icacls(install, "(OI)(CI)M")?;
+        let started = service.start::<&str>(&[]);
+        match started {
+            Ok(()) => println!("Cloudform is installed and running. Open http://localhost:{}/ to finish setup.", listen.port()),
+            Err(e) => println!("Cloudform is installed but didn't start yet ({e}). Start it from Services or reboot."),
+        }
+        Ok(())
+    }
+
+    pub fn uninstall() -> Result<()> {
+        let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let svc = mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)?;
+        if svc.query_status()?.current_state != ServiceState::Stopped {
+            let _ = svc.stop();
+            for _ in 0..60 {
+                if svc.query_status()?.current_state == ServiceState::Stopped {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        svc.delete()?;
+        println!("Cloudform service removed. Your folders and its data folder were left untouched.");
+        Ok(())
+    }
+}

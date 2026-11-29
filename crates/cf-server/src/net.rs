@@ -1,0 +1,151 @@
+//! Who is calling: real client IP behind a trusted reverse proxy, and whether that counts as home.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::ConnectInfo;
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
+use ipnet::IpNet;
+
+use crate::app::App;
+use crate::db::now_ms;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Client {
+    pub ip: IpAddr,
+    /// On a home network / VPN range.
+    pub home: bool,
+    /// The connection is HTTPS (directly or at the trusted proxy).
+    pub https: bool,
+}
+
+fn nets(list: &[String]) -> Vec<IpNet> {
+    list.iter()
+        .filter_map(|s| {
+            let s = s.trim();
+            s.parse::<IpNet>().ok().or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
+        })
+        .collect()
+}
+
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+/// Resolves the caller. Forwarding headers are believed only from `trusted_proxies`; a request that
+/// carries them from anyone else is treated as coming from outside (fail closed).
+pub fn resolve(peer: IpAddr, headers: &HeaderMap, home_networks: &[String], trusted_proxies: &[String]) -> (Client, bool) {
+    let peer = canonical(peer);
+    let trusted = nets(trusted_proxies);
+    let home = nets(home_networks);
+    let is_trusted = |ip: &IpAddr| trusted.iter().any(|n| n.contains(ip));
+    let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    let has_fwd = forwarded.is_some() || headers.contains_key("forwarded") || headers.contains_key("x-real-ip");
+
+    if is_trusted(&peer) {
+        // Walk X-Forwarded-For right to left, skipping our own proxies.
+        let mut ip = peer;
+        if let Some(f) = forwarded {
+            for hop in f.split(',').rev() {
+                match hop.trim().parse::<IpAddr>() {
+                    Ok(h) => {
+                        ip = canonical(h);
+                        if !is_trusted(&ip) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        let https = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|p| p.eq_ignore_ascii_case("https"))
+            .unwrap_or(false);
+        let home = home.iter().any(|n| n.contains(&ip));
+        return (Client { ip, home, https }, false);
+    }
+    if has_fwd {
+        // An unknown proxy: we can't see the real client, so never treat it as home.
+        return (Client { ip: peer, home: false, https: false }, true);
+    }
+    (Client { ip: peer, home: home.iter().any(|n| n.contains(&peer)), https: false }, false)
+}
+
+pub fn client(app: &App, parts: &Parts) -> Client {
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(IpAddr::from([127, 0, 0, 1]));
+    client_from(app, peer, &parts.headers)
+}
+
+pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
+    let s = app.settings.read().unwrap_or_else(|p| p.into_inner());
+    let (c, untrusted) = resolve(peer, headers, &s.home_networks, &s.trusted_proxies);
+    drop(s);
+    if untrusted {
+        *app.untrusted_proxy.lock().unwrap_or_else(|p| p.into_inner()) = Some((canonical(peer), now_ms()));
+    }
+    c
+}
+
+/// Base URL for links (share links, QR codes): the configured public URL, else the request's host.
+pub fn base_url(app: &App, headers: &HeaderMap, client: &Client) -> String {
+    if let Some(u) = app.settings().public_url.filter(|u| !u.trim().is_empty()) {
+        return u.trim().trim_end_matches('/').to_string();
+    }
+    let host = headers
+        .get("x-forwarded-host")
+        .filter(|_| client.https)
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{}://{}", if client.https { "https" } else { "http" }, host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn defaults() -> Vec<String> {
+        cf_proto::Settings::default().home_networks
+    }
+
+    #[test]
+    fn direct_lan_is_home() {
+        let (c, u) = resolve("192.168.1.20".parse().unwrap(), &HeaderMap::new(), &defaults(), &[]);
+        assert!(c.home && !u);
+        let (c, _) = resolve("203.0.113.9".parse().unwrap(), &HeaderMap::new(), &defaults(), &[]);
+        assert!(!c.home);
+    }
+
+    #[test]
+    fn untrusted_proxy_fails_closed() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.30"));
+        let (c, u) = resolve("192.168.1.2".parse().unwrap(), &h, &defaults(), &[]);
+        assert!(!c.home && u);
+    }
+
+    #[test]
+    fn trusted_proxy_reveals_internet_client() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 192.168.1.2"));
+        h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let (c, u) = resolve("192.168.1.2".parse().unwrap(), &h, &defaults(), &["192.168.1.2".into()]);
+        assert_eq!(c.ip, "203.0.113.9".parse::<IpAddr>().unwrap());
+        assert!(!c.home && c.https && !u);
+        // Spoofed left-most entries don't matter: the right-most untrusted hop wins.
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.50, 203.0.113.9"));
+        let (c, _) = resolve("192.168.1.2".parse().unwrap(), &h, &defaults(), &["192.168.1.2".into()]);
+        assert!(!c.home);
+    }
+}

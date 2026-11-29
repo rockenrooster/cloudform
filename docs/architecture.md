@@ -1,0 +1,78 @@
+# Cloudform architecture
+
+One Rust service on a Windows PC serves phones (Android app), browsers (web app) and share links.
+The library is plain NTFS folders; Cloudform keeps only a rebuildable cache and a small state database.
+
+## Repository
+
+| Path | What |
+| --- | --- |
+| `crates/cf-proto` | API types shared by server, phone core and CLI (`docs/api.md` has the routes) |
+| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service |
+| `crates/cf-media` | Media pipeline used inside the isolated worker process: decode, resize, encode, thumbhash, metadata, GPS stripping |
+| `crates/cf-core` | Phone engine: API client, BLAKE3 hashing, resumable uploads, local listing copy (rusqlite) |
+| `crates/cf-ffi` | UniFFI bindings over cf-core for Android |
+| `crates/cf-cli` | Test client (pair, backup a folder), release signing |
+| `web/` | SvelteKit static web app, embedded in `cloudform.exe` |
+| `android/` | Kotlin + Jetpack Compose app |
+| `design/` | Design tokens → `web/src/lib/styles/tokens.css` and the Compose `Tokens.kt` |
+
+SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLite.
+
+## Data on the PC
+
+```
+<data dir>                       default C:\ProgramData\Cloudform
+  state\cloudform.db             accounts, devices, ledger, albums, links, settings (snapshotted nightly)
+  cache\metadata.db              disposable index of every media file (delete → rescan rebuilds)
+  cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
+  logs\                          rotating daily logs
+  snapshots\                     nightly state snapshots (point this at a folder your backups cover)
+<install dir>                    default C:\Program Files\Cloudform
+  cloudform.exe                  supervisor (runs as the Windows service)
+  versions\<version>\cloudform.exe + cloudform.apk
+  current, previous              version pointers
+<each library folder>\.cloudform\
+  library.json                   marker: proves the drive is the right one and mounted
+  tmp\                           in-flight uploads (same drive → atomic rename)
+  trash\                         deleted files, kept 30 days
+```
+
+## Item identity
+
+An item's `uid` is derived from the NTFS volume serial + file ID, so it survives renames, moves within a
+drive and cache rebuilds. Favorites and curated albums store uids. Thumbnails are keyed by uid +
+size/mtime + thumbnail settings.
+
+## Backup rules
+
+1. Phone hashes (BLAKE3), asks `/backup/check`, uploads only what is missing in ≤ 8 MiB chunks.
+2. Server appends chunks to `<library>\.cloudform\tmp\<upload>.part`; the resume offset is the real
+   file length.
+3. Commit re-hashes the temp file; mismatch → discard. Match → compute the destination from the folder
+   template (`{year}` from EXIF date, else a date in the file name, else the phone's date), flush, rename
+   without replacing. Name clash → `name (Phone name).ext`, then `(2)`… Identical file already there →
+   `duplicate`.
+4. Only then a ledger row (device, hash) is written and the phone marks the item backed up.
+5. Device tokens cannot delete. Missing drive marker or free space below the floor → pause + alert.
+
+## Updates
+
+Releases on GitHub carry `manifest.json` + `manifest.json.sig` (Ed25519 over the manifest bytes) and
+assets listed in the manifest with BLAKE3 hashes. The public key is compiled into `cloudform.exe`
+(`crates/cf-server/release-key.pub`). The server zip holds `cloudform.exe` and the matching
+`cloudform.apk`.
+
+Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
+exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a
+healthy `/health` reporting the new version → keeps it, or kills it, restores the snapshot and
+restarts the previous version (and never retries that version).
+
+Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
+`USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).
+
+## Network trust
+
+Client IP = socket peer, or the X-Forwarded-For hop just before a trusted proxy. A request carrying
+forwarding headers from an untrusted peer is treated as **not home** (fail closed) and raises a health
+warning. Home = `home_networks` CIDRs. Admin routes are home-only; outside logins need MFA.

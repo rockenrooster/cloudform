@@ -1,0 +1,137 @@
+package io.github.rockenrooster.cloudform.ui.folders
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import io.github.rockenrooster.cloudform.core.Folder
+import io.github.rockenrooster.cloudform.core.MediaLibrary
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.Loading
+import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.StateMessage
+import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
+import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
+import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
+import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
+import io.github.rockenrooster.cloudform.ui.thumbRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.net.Uri
+
+fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
+
+/** Libraries → folders, from the local listing copy, so it works offline. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FoldersScreen(padding: PaddingValues) {
+    val g = LocalContext.current.graph
+    val nav = LocalNav.current
+    val libraries by produceState<List<MediaLibrary>?>(null) { value = withContext(Dispatchers.IO) { g.core.libraries() } }
+    Scaffold(modifier = Modifier.padding(bottom = padding.calculateBottomPadding()), topBar = { TopAppBar(title = { Text("Folders") }) }) { pad ->
+        val libs = libraries
+        when {
+            libs == null -> Loading(Modifier.padding(pad))
+            libs.isEmpty() -> StateMessage(
+                Icons.Outlined.FolderOff, "No folders yet",
+                "Your PC's library folders show up here after the first sync. Open Photos while connected to your PC.",
+                Modifier.padding(pad),
+            )
+            else -> LazyColumn(contentPadding = pad) {
+                items(libs, key = { it.id }) { lib ->
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Storage, null) },
+                        headlineContent = { Text(lib.name) },
+                        supportingContent = {
+                            Text("${lib.itemCount} items" + (if (!lib.online) " · drive not connected on the PC" else "") + (if (!lib.writable) " · read-only" else ""))
+                        },
+                        modifier = Modifier.clickable { nav.navigate(folderRoute(lib.id, "")) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolderScreen(libraryId: Long, dir: String) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val nav = LocalNav.current
+    val server = g.session.serverUrl ?: return
+    val folder by produceState<Folder?>(null, libraryId, dir) {
+        value = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
+    }
+    val libraryName by produceState("Folder", libraryId) {
+        value = withContext(Dispatchers.IO) { g.core.libraries().firstOrNull { it.id == libraryId }?.name } ?: "Folder"
+    }
+    val title = dir.substringAfterLast('/').ifEmpty { libraryName }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            )
+        },
+    ) { pad ->
+        val f = folder
+        when {
+            f == null -> Loading(Modifier.padding(pad))
+            f.dirs.isEmpty() && f.items.isEmpty() -> StateMessage(Icons.Outlined.Folder, "This folder is empty", null, Modifier.padding(pad))
+            else -> PhotoGrid(f.items, server, contentPadding = pad) {
+                if (f.dirs.isNotEmpty()) {
+                    fullWidth("dirs-h") { SectionHeader("Folders") }
+                    f.dirs.forEach { d ->
+                        fullWidth("dir:${d.dir}") {
+                            ListItem(
+                                leadingContent = {
+                                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.size(56.dp)) {
+                                        val cover = d.cover
+                                        if (cover != null) {
+                                            AsyncImage(thumbRequest(ctx, server, cover, 192), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null) }
+                                        }
+                                    }
+                                },
+                                headlineContent = { Text(d.name) },
+                                supportingContent = { Text(if (d.count == 1uL) "1 item" else "${d.count} items") },
+                                modifier = Modifier.clickable { nav.navigate(folderRoute(libraryId, d.dir)) },
+                            )
+                        }
+                    }
+                    if (f.items.isNotEmpty()) fullWidth("items-h") { SectionHeader("Photos and videos here") }
+                }
+            }
+        }
+    }
+}

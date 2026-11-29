@@ -1,0 +1,357 @@
+//! The supervisor: a small, stable process (the Windows service) that runs the current version,
+//! swaps to a downloaded one on request, health-checks it, and rolls back if it isn't healthy.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use cf_proto::UpdateEvent;
+
+use crate::app::{EXIT_UPDATE, Paths};
+use crate::db::now_ms;
+use crate::updates::{append_history, exe_name};
+
+const HEALTH_WAIT: Duration = Duration::from_secs(60);
+const CRASH_WINDOW: Duration = Duration::from_secs(600);
+
+pub struct Config {
+    pub install: PathBuf,
+    pub data: PathBuf,
+    pub listen: SocketAddr,
+    /// Inherit stdout/stderr (console) or discard them (service; the server logs to files).
+    pub console: bool,
+}
+
+fn read_ptr(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn write_ptr(p: &Path, v: &str) -> Result<()> {
+    crate::fsutil::write_atomic(p, v.as_bytes())
+}
+
+/// The version to run: `current`, else the newest folder in `versions\`.
+fn current_version(install: &Path) -> Result<String> {
+    if let Some(v) = read_ptr(&install.join("current")) {
+        if install.join("versions").join(&v).join(exe_name()).is_file() {
+            return Ok(v);
+        }
+    }
+    let mut best: Option<(semver::Version, String)> = None;
+    for e in std::fs::read_dir(install.join("versions")).context("no versions folder")?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Ok(v) = semver::Version::parse(&name) {
+            if e.path().join(exe_name()).is_file() && best.as_ref().is_none_or(|b| v > b.0) {
+                best = Some((v, name));
+            }
+        }
+    }
+    best.map(|b| b.1).context("no installed version found")
+}
+
+fn spawn(cfg: &Config, version: &str) -> Result<Child> {
+    let exe = cfg.install.join("versions").join(version).join(exe_name());
+    let mut cmd = Command::new(&exe);
+    cmd.arg("serve")
+        .arg("--data-dir")
+        .arg(&cfg.data)
+        .arg("--listen")
+        .arg(cfg.listen.to_string())
+        .env("CLOUDFORM_SUPERVISED", "1")
+        .env("CLOUDFORM_INSTALL_DIR", &cfg.install)
+        .stdin(Stdio::piped());
+    for (var, tool) in [("CLOUDFORM_FFMPEG", "ffmpeg"), ("CLOUDFORM_FFPROBE", "ffprobe")] {
+        let p = cfg.install.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+        if p.is_file() && std::env::var_os(var).is_none() {
+            cmd.env(var, p);
+        }
+    }
+    if !cfg.console {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    tracing::info!("supervisor: starting {version}");
+    cmd.spawn().with_context(|| format!("start {}", exe.display()))
+}
+
+/// Asks the child to stop (closing its stdin), then kills it if it lingers.
+fn stop(mut child: Child) {
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// GET /health on the loopback address; true when it reports `version`.
+pub fn healthy(listen: SocketAddr, version: &str) -> bool {
+    let addr = SocketAddr::new(
+        if listen.ip().is_unspecified() {
+            if listen.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() }
+        } else {
+            listen.ip()
+        },
+        listen.port(),
+    );
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    if s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let Some((head, body)) = buf.split_once("\r\n\r\n") else { return false };
+    if !head.starts_with("HTTP/1.1 200") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(body.trim())
+        .ok()
+        .map(|v| v["status"] == "ok" && v["version"] == version)
+        .unwrap_or(false)
+}
+
+fn wait_healthy(child: &mut Child, listen: SocketAddr, version: &str) -> bool {
+    let deadline = Instant::now() + HEALTH_WAIT;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            tracing::warn!("supervisor: {version} exited during its health check ({status})");
+            return false;
+        }
+        if healthy(listen, version) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+fn db_files(state_db: &Path) -> [PathBuf; 3] {
+    let s = state_db.display().to_string();
+    [state_db.to_path_buf(), PathBuf::from(format!("{s}-wal")), PathBuf::from(format!("{s}-shm"))]
+}
+
+fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
+    let dir = paths.data.join("update-snapshots").join(format!("pre-{target}-{}", now_ms()));
+    std::fs::create_dir_all(&dir)?;
+    for f in db_files(&paths.state_db) {
+        if f.is_file() {
+            std::fs::copy(&f, dir.join(f.file_name().context("name")?))?;
+        }
+    }
+    // Keep the last five pre-update snapshots.
+    let root = paths.data.join("update-snapshots");
+    let mut all: Vec<_> = std::fs::read_dir(&root)?.flatten().map(|e| e.path()).collect();
+    all.sort();
+    while all.len() > 5 {
+        let _ = std::fs::remove_dir_all(all.remove(0));
+    }
+    Ok(dir)
+}
+
+fn restore_state(paths: &Paths, snap: &Path) -> Result<()> {
+    for f in db_files(&paths.state_db) {
+        let _ = std::fs::remove_file(&f);
+        let src = snap.join(f.file_name().context("name")?);
+        if src.is_file() {
+            std::fs::copy(&src, &f)?;
+        }
+    }
+    Ok(())
+}
+
+fn log(paths: &Paths, from: &str, to: &str, outcome: &str, detail: &str) {
+    tracing::info!("supervisor: {from} -> {to}: {outcome} {detail}");
+    append_history(
+        &paths.update_log(),
+        &UpdateEvent { at: now_ms(), from: from.into(), to: to.into(), outcome: outcome.into(), detail: detail.into() },
+    );
+}
+
+fn mark_bad(paths: &Paths, v: &str) {
+    let mut bad = crate::updates::bad_versions(&paths.bad_versions());
+    if !bad.iter().any(|b| b == v) {
+        bad.push(v.to_string());
+        let _ = std::fs::write(paths.bad_versions(), bad.join("\n"));
+    }
+}
+
+/// Swaps to `target`: snapshot state, start it, wait for health; otherwise roll back to `from`.
+/// Returns the running child and its version.
+fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(Child, String)> {
+    if !cfg.install.join("versions").join(target).join(exe_name()).is_file() {
+        log(paths, from, target, "failed", "the new version's files are missing");
+        return Ok((spawn(cfg, from)?, from.to_string()));
+    }
+    let snap = snapshot_state(paths, target)?;
+    write_ptr(&cfg.install.join("previous"), from)?;
+    write_ptr(&cfg.install.join("current"), target)?;
+    let mut child = spawn(cfg, target)?;
+    if wait_healthy(&mut child, cfg.listen, target) {
+        log(paths, from, target, "installed", "");
+        refresh_root_exe(cfg, target);
+        return Ok((child, target.to_string()));
+    }
+    // Roll back: stop the new one, restore the state DB, return to the previous version.
+    stop(child);
+    restore_state(paths, &snap)?;
+    write_ptr(&cfg.install.join("current"), from)?;
+    mark_bad(paths, target);
+    log(paths, from, target, "rolled_back", "the new version wasn't healthy within a minute; the previous version and its data were restored");
+    Ok((spawn(cfg, from)?, from.to_string()))
+}
+
+/// The supervisor exe itself only changes through this copy: the running file is renamed aside,
+/// the new one takes its name, and it runs from the next service start.
+fn refresh_root_exe(cfg: &Config, version: &str) {
+    let src = cfg.install.join("versions").join(version).join(exe_name());
+    let dst = cfg.install.join(exe_name());
+    if !dst.is_file() {
+        return;
+    }
+    let old = cfg.install.join(format!("{}.old", exe_name()));
+    let _ = std::fs::remove_file(&old);
+    if std::fs::rename(&dst, &old).is_ok() && std::fs::copy(&src, &dst).is_err() {
+        let _ = std::fs::rename(&old, &dst);
+    }
+}
+
+/// Runs until `stop_flag` is set. Restarts crashes with backoff; a version that keeps crashing
+/// right after an update is rolled back.
+pub fn run(cfg: Config, stop_flag: Arc<AtomicBool>) -> Result<()> {
+    let paths = Paths::new(&cfg.data, None, Some(cfg.install.clone()));
+    std::fs::create_dir_all(&cfg.data)?;
+    let mut version = current_version(&cfg.install)?;
+    // A request left over from a crash mid-swap: finish it now.
+    let mut child = match pending_request(&cfg) {
+        Some(t) if t != version => {
+            let (c, v) = do_update(&cfg, &paths, &version, &t)?;
+            version = v;
+            c
+        }
+        _ => spawn(&cfg, &version)?,
+    };
+    let mut started = Instant::now();
+    let mut crashes: Vec<Instant> = vec![];
+    let mut updated_at: Option<Instant> = None;
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            stop(child);
+            return Ok(());
+        }
+        match child.try_wait()? {
+            None => {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            Some(status) => {
+                let code = status.code().unwrap_or(-1);
+                if code == EXIT_UPDATE {
+                    if let Some(target) = pending_request(&cfg) {
+                        let from = version.clone();
+                        let (c, v) = do_update(&cfg, &paths, &from, &target)?;
+                        updated_at = (v == target).then(Instant::now);
+                        child = c;
+                        version = v;
+                        started = Instant::now();
+                        crashes.clear();
+                        continue;
+                    }
+                }
+                if code == 0 && stop_flag.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                tracing::warn!("supervisor: {version} exited with {status}; restarting");
+                crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
+                crashes.push(Instant::now());
+                let just_updated = updated_at.is_some_and(|t| t.elapsed() < CRASH_WINDOW);
+                if just_updated && crashes.len() >= 3 {
+                    if let Some(prev) = read_ptr(&cfg.install.join("previous")) {
+                        mark_bad(&paths, &version);
+                        write_ptr(&cfg.install.join("current"), &prev)?;
+                        log(&paths, &version, &prev, "rolled_back", "the new version kept crashing after the update");
+                        version = prev;
+                        updated_at = None;
+                        crashes.clear();
+                    }
+                }
+                let backoff = match crashes.len() {
+                    0 | 1 => 1,
+                    2 => 5,
+                    _ => 30,
+                };
+                if started.elapsed() < Duration::from_secs(backoff) {
+                    std::thread::sleep(Duration::from_secs(backoff));
+                }
+                if stop_flag.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                child = spawn(&cfg, &version)?;
+                started = Instant::now();
+            }
+        }
+    }
+}
+
+fn pending_request(cfg: &Config) -> Option<String> {
+    let p = cfg.install.join("update-request.json");
+    let s = std::fs::read_to_string(&p).ok()?;
+    let _ = std::fs::remove_file(&p);
+    serde_json::from_str::<serde_json::Value>(&s).ok()?["version"].as_str().map(str::to_string)
+}
+
+/// Lays out an install folder for the current exe: `<install>\cloudform.exe` (supervisor) and
+/// `<install>\versions\<version>\` with this exe and the APK next to it, if present.
+pub fn lay_out(install: &Path, version: &str) -> Result<()> {
+    let me = std::env::current_exe()?;
+    let vdir = install.join("versions").join(version);
+    std::fs::create_dir_all(&vdir)?;
+    let target = vdir.join(exe_name());
+    if me != target {
+        std::fs::copy(&me, &target).with_context(|| format!("copy to {}", target.display()))?;
+    }
+    if let Some(dir) = me.parent() {
+        for extra in ["cloudform.apk", "cloudform.apk.json"] {
+            let p = dir.join(extra);
+            if p.is_file() {
+                std::fs::copy(&p, vdir.join(extra))?;
+            }
+        }
+    }
+    let root = install.join(exe_name());
+    if me != root {
+        if root.exists() {
+            let old = install.join(format!("{}.old", exe_name()));
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&root, &old)?;
+        }
+        std::fs::copy(&me, &root)?;
+    }
+    write_ptr(&install.join("current"), version)?;
+    Ok(())
+}
+
+pub fn ensure_not_running_twice(listen: SocketAddr) -> Result<()> {
+    if TcpStream::connect_timeout(&listen_loopback(listen), Duration::from_millis(300)).is_ok() {
+        bail!("something is already listening on {listen}; is Cloudform already running?");
+    }
+    Ok(())
+}
+
+fn listen_loopback(listen: SocketAddr) -> SocketAddr {
+    if listen.ip().is_unspecified() { SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), listen.port()) } else { listen }
+}

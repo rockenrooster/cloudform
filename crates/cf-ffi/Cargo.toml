@@ -1,0 +1,26 @@
+[package]
+name = "cf-ffi"
+description = "UniFFI bindings over cf-core for the Android app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "cf_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+cf-core.workspace = true
+cf-proto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi = { version = "0.33", features = ["tokio"] }

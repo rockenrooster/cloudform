@@ -1,0 +1,632 @@
+//! Local SQLite: hash cache, backup queue and "done" records, and the compact library listing copy.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use cf_proto::{ChangesResponse, ItemSummary, MediaKind};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::Result;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hash_cache (
+  local_id TEXT PRIMARY KEY, size INTEGER NOT NULL, modified_at INTEGER NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queue (
+  local_id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  taken_at INTEGER, mime TEXT, source_dir TEXT, enqueued_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+CREATE TABLE IF NOT EXISTS done (
+  local_id TEXT NOT NULL, hash TEXT NOT NULL, rel_path TEXT, backed_up_at INTEGER NOT NULL,
+  PRIMARY KEY (local_id, hash));
+CREATE INDEX IF NOT EXISTS done_hash ON done(hash);
+CREATE TABLE IF NOT EXISTS uploads (hash TEXT PRIMARY KEY, upload_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS items (
+  uid TEXT PRIMARY KEY, library_id INTEGER NOT NULL, path TEXT NOT NULL, kind INTEGER NOT NULL,
+  taken_at INTEGER NOT NULL, tz INTEGER, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  size INTEGER NOT NULL, duration_ms INTEGER, thumbhash TEXT, thumb_v INTEGER NOT NULL,
+  mime TEXT NOT NULL, origin_device INTEGER, favorite INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS items_taken ON items(taken_at DESC, uid);
+CREATE INDEX IF NOT EXISTS items_path ON items(library_id, path);
+"#;
+
+/// A phone file waiting for backup, as Kotlin (or the CLI) describes it.
+#[derive(Debug, Clone)]
+pub struct LocalItem {
+    /// MediaStore id (phone) or absolute path (CLI).
+    pub local_id: String,
+    pub name: String,
+    pub size: u64,
+    pub modified_at: i64,
+    pub taken_at: Option<i64>,
+    pub mime: Option<String>,
+    pub source_dir: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedItem {
+    pub item: LocalItem,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct QueueStats {
+    pub pending: u64,
+    pub pending_bytes: u64,
+    pub failed: u64,
+    pub done: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListFilter {
+    pub kind: Option<MediaKind>,
+    pub favorites_only: bool,
+    pub device: Option<i64>,
+    pub library_id: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MonthCount {
+    pub key: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderView {
+    pub dirs: Vec<FolderDir>,
+    pub items: Vec<ItemSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderDir {
+    pub name: String,
+    pub dir: String,
+    pub count: u64,
+    pub cover: Option<ItemSummary>,
+}
+
+/// Items failed this many times are parked until the user retries.
+pub const MAX_ATTEMPTS: u32 = 5;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn kind_code(k: MediaKind) -> i64 {
+    match k {
+        MediaKind::Image => 1,
+        MediaKind::Video => 2,
+    }
+}
+
+fn kind_from(c: i64) -> MediaKind {
+    if c == 2 { MediaKind::Video } else { MediaKind::Image }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // --- key/value ----------------------------------------------------------
+
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.c().query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO kv(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete(&self, key: &str) -> Result<()> {
+        self.c().execute("DELETE FROM kv WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    // --- hash cache ---------------------------------------------------------
+
+    pub fn cached_hash(&self, local_id: &str, size: u64, modified_at: i64) -> Result<Option<String>> {
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT hash FROM hash_cache WHERE local_id = ?1 AND size = ?2 AND modified_at = ?3",
+                params![local_id, size as i64, modified_at],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn put_hash(&self, local_id: &str, size: u64, modified_at: i64, hash: &str) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO hash_cache(local_id, size, modified_at, hash) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(local_id) DO UPDATE SET size = excluded.size, modified_at = excluded.modified_at, hash = excluded.hash",
+            params![local_id, size as i64, modified_at, hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_hash(&self, local_id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM hash_cache WHERE local_id = ?1", [local_id])?;
+        Ok(())
+    }
+
+    // --- queue --------------------------------------------------------------
+
+    /// Adds items to the backup queue. Items whose current version is already backed up are skipped.
+    /// Returns how many were queued.
+    pub fn enqueue(&self, items: &[LocalItem]) -> Result<u64> {
+        let mut conn = self.c();
+        let tx = conn.transaction()?;
+        let mut n = 0;
+        {
+            let mut already = tx.prepare(
+                "SELECT 1 FROM hash_cache h JOIN done d ON d.local_id = h.local_id AND d.hash = h.hash
+                 WHERE h.local_id = ?1 AND h.size = ?2 AND h.modified_at = ?3",
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO queue(local_id, name, size, modified_at, taken_at, mime, source_dir, enqueued_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(local_id) DO UPDATE SET name = excluded.name, size = excluded.size,
+                   modified_at = excluded.modified_at, taken_at = excluded.taken_at, mime = excluded.mime,
+                   source_dir = excluded.source_dir,
+                   attempts = CASE WHEN queue.size != excluded.size OR queue.modified_at != excluded.modified_at
+                                   THEN 0 ELSE queue.attempts END",
+            )?;
+            let now = now_ms();
+            for it in items {
+                let done: Option<i64> =
+                    already.query_row(params![it.local_id, it.size as i64, it.modified_at], |r| r.get(0)).optional()?;
+                if done.is_some() {
+                    continue;
+                }
+                ins.execute(params![
+                    it.local_id,
+                    it.name,
+                    it.size as i64,
+                    it.modified_at,
+                    it.taken_at,
+                    it.mime,
+                    it.source_dir,
+                    now
+                ])?;
+                n += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Next items to back up, newest first (so today's photos land before an old backlog).
+    pub fn next_batch(&self, limit: u32) -> Result<Vec<QueuedItem>> {
+        let conn = self.c();
+        let mut st = conn.prepare(
+            "SELECT local_id, name, size, modified_at, taken_at, mime, source_dir, attempts FROM queue
+             WHERE attempts < ?1 ORDER BY COALESCE(taken_at, modified_at) DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![MAX_ATTEMPTS, limit], |r| {
+            Ok(QueuedItem {
+                item: LocalItem {
+                    local_id: r.get(0)?,
+                    name: r.get(1)?,
+                    size: r.get::<_, i64>(2)? as u64,
+                    modified_at: r.get(3)?,
+                    taken_at: r.get(4)?,
+                    mime: r.get(5)?,
+                    source_dir: r.get(6)?,
+                },
+                attempts: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mark_done(&self, local_id: &str, hash: &str, rel_path: Option<&str>) -> Result<()> {
+        let mut conn = self.c();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO done(local_id, hash, rel_path, backed_up_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(local_id, hash) DO UPDATE SET rel_path = COALESCE(excluded.rel_path, done.rel_path)",
+            params![local_id, hash, rel_path, now_ms()],
+        )?;
+        tx.execute("DELETE FROM queue WHERE local_id = ?1", [local_id])?;
+        tx.execute("DELETE FROM uploads WHERE hash = ?1", [hash])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_failed(&self, local_id: &str, error: &str) -> Result<()> {
+        self.c().execute(
+            "UPDATE queue SET attempts = attempts + 1, last_error = ?2 WHERE local_id = ?1",
+            params![local_id, error],
+        )?;
+        Ok(())
+    }
+
+    /// The file disappeared from the phone before it was backed up: nothing left to do.
+    pub fn drop_queued(&self, local_id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM queue WHERE local_id = ?1", [local_id])?;
+        Ok(())
+    }
+
+    /// Gives parked items another chance (the "Retry" button).
+    pub fn retry_failed(&self) -> Result<u64> {
+        Ok(self.c().execute("UPDATE queue SET attempts = 0, last_error = NULL WHERE attempts > 0", [])? as u64)
+    }
+
+    pub fn queue_stats(&self) -> Result<QueueStats> {
+        let conn = self.c();
+        let (pending, pending_bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM queue WHERE attempts < ?1",
+            [MAX_ATTEMPTS],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let failed: i64 =
+            conn.query_row("SELECT COUNT(*) FROM queue WHERE attempts >= ?1", [MAX_ATTEMPTS], |r| r.get(0))?;
+        let done: i64 = conn.query_row("SELECT COUNT(DISTINCT local_id) FROM done", [], |r| r.get(0))?;
+        let last_error: Option<String> = conn
+            .query_row(
+                "SELECT last_error FROM queue WHERE last_error IS NOT NULL ORDER BY attempts DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(QueueStats {
+            pending: pending as u64,
+            pending_bytes: pending_bytes as u64,
+            failed: failed as u64,
+            done: done as u64,
+            last_error,
+        })
+    }
+
+    pub fn upload_id(&self, hash: &str) -> Result<Option<String>> {
+        Ok(self.c().query_row("SELECT upload_id FROM uploads WHERE hash = ?1", [hash], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_upload_id(&self, hash: &str, upload_id: &str) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO uploads(hash, upload_id) VALUES (?1, ?2) ON CONFLICT(hash) DO UPDATE SET upload_id = excluded.upload_id",
+            params![hash, upload_id],
+        )?;
+        Ok(())
+    }
+
+    /// For each id: is its current version backed up? (badges on the phone's own photos)
+    pub fn backed_up(&self, local_ids: &[String]) -> Result<Vec<bool>> {
+        let conn = self.c();
+        let mut st = conn.prepare(
+            "SELECT EXISTS(SELECT 1 FROM done d JOIN hash_cache h ON h.local_id = d.local_id AND h.hash = d.hash
+                           WHERE d.local_id = ?1)",
+        )?;
+        local_ids.iter().map(|id| Ok(st.query_row([id], |r| r.get::<_, bool>(0))?)).collect()
+    }
+
+    /// Hash of the backed-up version of an item, for "Free up space".
+    pub fn done_hash(&self, local_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT d.hash FROM done d JOIN hash_cache h ON h.local_id = d.local_id AND h.hash = d.hash
+                 WHERE d.local_id = ?1",
+                [local_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    // --- listing copy -------------------------------------------------------
+
+    pub fn apply_changes(&self, ch: &ChangesResponse) -> Result<()> {
+        let mut conn = self.c();
+        let tx = conn.transaction()?;
+        if ch.reset {
+            tx.execute("DELETE FROM items", [])?;
+        }
+        {
+            let mut up = tx.prepare(
+                "INSERT INTO items(uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms,
+                                   thumbhash, thumb_v, mime, origin_device, favorite)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(uid) DO UPDATE SET library_id = excluded.library_id, path = excluded.path,
+                   kind = excluded.kind, taken_at = excluded.taken_at, tz = excluded.tz, width = excluded.width,
+                   height = excluded.height, size = excluded.size, duration_ms = excluded.duration_ms,
+                   thumbhash = excluded.thumbhash, thumb_v = excluded.thumb_v, mime = excluded.mime,
+                   origin_device = excluded.origin_device, favorite = excluded.favorite",
+            )?;
+            for it in &ch.items {
+                up.execute(params![
+                    it.uid,
+                    it.library_id,
+                    it.path,
+                    kind_code(it.kind),
+                    it.taken_at,
+                    it.tz,
+                    it.width,
+                    it.height,
+                    it.size as i64,
+                    it.duration_ms.map(|d| d as i64),
+                    it.thumbhash,
+                    it.thumb_v,
+                    it.mime,
+                    it.origin_device,
+                    it.favorite,
+                ])?;
+            }
+            let mut del = tx.prepare("DELETE FROM items WHERE uid = ?1")?;
+            for uid in &ch.deleted {
+                del.execute([uid])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO kv(key, value) VALUES ('listing_cache_id', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&ch.cache_id],
+        )?;
+        tx.execute(
+            "INSERT INTO kv(key, value) VALUES ('listing_seq', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [ch.next.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_favorite_local(&self, uid: &str, on: bool) -> Result<()> {
+        self.c().execute("UPDATE items SET favorite = ?2 WHERE uid = ?1", params![uid, on])?;
+        Ok(())
+    }
+
+    fn where_clause(f: &ListFilter) -> (String, Vec<rusqlite::types::Value>) {
+        use rusqlite::types::Value;
+        let mut w = vec!["1=1".to_string()];
+        let mut p: Vec<Value> = vec![];
+        if let Some(k) = f.kind {
+            w.push(format!("kind = ?{}", p.len() + 1));
+            p.push(Value::Integer(kind_code(k)));
+        }
+        if f.favorites_only {
+            w.push("favorite = 1".into());
+        }
+        if let Some(d) = f.device {
+            w.push(format!("origin_device = ?{}", p.len() + 1));
+            p.push(Value::Integer(d));
+        }
+        if let Some(l) = f.library_id {
+            w.push(format!("library_id = ?{}", p.len() + 1));
+            p.push(Value::Integer(l));
+        }
+        (w.join(" AND "), p)
+    }
+
+    pub fn item_count(&self, f: &ListFilter) -> Result<u64> {
+        let (w, p) = Self::where_clause(f);
+        let n: i64 = self.c().query_row(
+            &format!("SELECT COUNT(*) FROM items WHERE {w}"),
+            rusqlite::params_from_iter(p),
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
+    }
+
+    /// Month buckets in the photos' local time, newest first.
+    pub fn month_counts(&self, f: &ListFilter) -> Result<Vec<MonthCount>> {
+        let (w, p) = Self::where_clause(f);
+        let conn = self.c();
+        let mut st = conn.prepare(&format!(
+            "SELECT strftime('%Y-%m', (taken_at + COALESCE(tz, 0) * 60000) / 1000, 'unixepoch') AS m, COUNT(*)
+             FROM items WHERE {w} GROUP BY m ORDER BY m DESC"
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(p), |r| {
+            Ok(MonthCount { key: r.get::<_, Option<String>>(0)?.unwrap_or_default(), count: r.get::<_, i64>(1)? as u64 })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn items(&self, f: &ListFilter, offset: u64, limit: u32) -> Result<Vec<ItemSummary>> {
+        let (w, mut p) = Self::where_clause(f);
+        let n = p.len();
+        p.push(rusqlite::types::Value::Integer(limit as i64));
+        p.push(rusqlite::types::Value::Integer(offset as i64));
+        let conn = self.c();
+        let mut st = conn.prepare(&format!(
+            "SELECT {COLS} FROM items WHERE {w} ORDER BY taken_at DESC, uid LIMIT ?{} OFFSET ?{}",
+            n + 1,
+            n + 2
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(p), row_to_item)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn item(&self, uid: &str) -> Result<Option<ItemSummary>> {
+        Ok(self.c().query_row(&format!("SELECT {COLS} FROM items WHERE uid = ?1"), [uid], row_to_item).optional()?)
+    }
+
+    /// Folder view from the local copy: works offline.
+    pub fn folder(&self, library_id: i64, dir: &str) -> Result<FolderView> {
+        let dir = dir.trim_matches('/');
+        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        let conn = self.c();
+        let mut st = conn.prepare(&format!(
+            "SELECT {COLS} FROM items WHERE library_id = ?1 AND substr(path, 1, ?2) = ?3 ORDER BY taken_at DESC, uid"
+        ))?;
+        let rows = st.query_map(params![library_id, prefix.len() as i64, prefix], row_to_item)?;
+        let mut dirs: Vec<FolderDir> = vec![];
+        let mut index = std::collections::HashMap::<String, usize>::new();
+        let mut items = vec![];
+        for r in rows {
+            let it = r?;
+            let rest = &it.path[prefix.len()..];
+            match rest.split_once('/') {
+                None => items.push(it),
+                Some((child, _)) => {
+                    let i = *index.entry(child.to_string()).or_insert_with(|| {
+                        dirs.push(FolderDir {
+                            name: child.to_string(),
+                            dir: format!("{prefix}{child}"),
+                            count: 0,
+                            cover: None,
+                        });
+                        dirs.len() - 1
+                    });
+                    let d = &mut dirs[i];
+                    d.count += 1;
+                    if d.cover.is_none() {
+                        d.cover = Some(it);
+                    }
+                }
+            }
+        }
+        dirs.sort_by_key(|d| d.name.to_lowercase());
+        Ok(FolderView { dirs, items })
+    }
+
+    pub fn libraries_in_listing(&self) -> Result<Vec<i64>> {
+        let conn = self.c();
+        let mut st = conn.prepare("SELECT DISTINCT library_id FROM items ORDER BY library_id")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn reset_listing(&self) -> Result<()> {
+        let conn = self.c();
+        conn.execute("DELETE FROM items", [])?;
+        conn.execute("DELETE FROM kv WHERE key IN ('listing_cache_id', 'listing_seq')", [])?;
+        Ok(())
+    }
+}
+
+const COLS: &str = "uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms, thumbhash, thumb_v, mime, origin_device, favorite";
+
+fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
+    Ok(ItemSummary {
+        uid: r.get(0)?,
+        library_id: r.get(1)?,
+        path: r.get(2)?,
+        kind: kind_from(r.get(3)?),
+        taken_at: r.get(4)?,
+        tz: r.get(5)?,
+        width: r.get(6)?,
+        height: r.get(7)?,
+        size: r.get::<_, i64>(8)? as u64,
+        duration_ms: r.get::<_, Option<i64>>(9)?.map(|d| d as u64),
+        thumbhash: r.get(10)?,
+        thumb_v: r.get(11)?,
+        mime: r.get(12)?,
+        origin_device: r.get(13)?,
+        favorite: r.get(14)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, size: u64) -> LocalItem {
+        LocalItem {
+            local_id: id.into(),
+            name: format!("{id}.jpg"),
+            size,
+            modified_at: 1000,
+            taken_at: Some(1000),
+            mime: Some("image/jpeg".into()),
+            source_dir: Some("DCIM/Camera".into()),
+        }
+    }
+
+    #[test]
+    fn queue_skips_done_items_until_they_change() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.enqueue(&[item("a", 10), item("b", 20)]).unwrap(), 2);
+        s.put_hash("a", 10, 1000, "h1").unwrap();
+        s.mark_done("a", "h1", Some("2026/a.jpg")).unwrap();
+        // Same version again: skipped.
+        assert_eq!(s.enqueue(&[item("a", 10)]).unwrap(), 0);
+        // Edited (new size): queued again.
+        assert_eq!(s.enqueue(&[item("a", 11)]).unwrap(), 1);
+        assert_eq!(s.backed_up(&["a".into(), "b".into()]).unwrap(), vec![true, false]);
+        let st = s.queue_stats().unwrap();
+        assert_eq!((st.pending, st.done), (2, 1));
+    }
+
+    #[test]
+    fn failures_park_after_max_attempts() {
+        let s = Store::open_in_memory().unwrap();
+        s.enqueue(&[item("a", 10)]).unwrap();
+        for _ in 0..MAX_ATTEMPTS {
+            s.mark_failed("a", "boom").unwrap();
+        }
+        assert!(s.next_batch(10).unwrap().is_empty());
+        assert_eq!(s.queue_stats().unwrap().failed, 1);
+        s.retry_failed().unwrap();
+        assert_eq!(s.next_batch(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn folder_view_groups_children() {
+        let s = Store::open_in_memory().unwrap();
+        let mk = |uid: &str, path: &str, t: i64| ItemSummary {
+            uid: uid.into(),
+            library_id: 1,
+            path: path.into(),
+            kind: MediaKind::Image,
+            taken_at: t,
+            tz: Some(0),
+            width: 1,
+            height: 1,
+            size: 1,
+            duration_ms: None,
+            thumbhash: None,
+            thumb_v: 1,
+            mime: "image/jpeg".into(),
+            origin_device: None,
+            favorite: false,
+        };
+        s.apply_changes(&ChangesResponse {
+            cache_id: "c1".into(),
+            reset: true,
+            items: vec![
+                mk("1", "2026/a.jpg", 3),
+                mk("2", "2026/Beach/b.jpg", 2),
+                mk("3", "2026/Beach/c.jpg", 1),
+                mk("4", "2025/d.jpg", 0),
+            ],
+            deleted: vec![],
+            next: 4,
+            more: false,
+        })
+        .unwrap();
+        let root = s.folder(1, "").unwrap();
+        assert_eq!(root.dirs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["2025", "2026"]);
+        let y = s.folder(1, "2026").unwrap();
+        assert_eq!(y.items.len(), 1);
+        assert_eq!(y.dirs[0].count, 2);
+        assert_eq!(s.month_counts(&ListFilter::default()).unwrap()[0].key, "1970-01");
+    }
+}

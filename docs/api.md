@@ -1,0 +1,188 @@
+# Cloudform HTTP API (v1)
+
+Types are defined in `crates/cf-proto/src/lib.rs` (the source of truth). All JSON is snake_case,
+timestamps are milliseconds since the Unix epoch (UTC), errors are `ApiError { error, message, detail? }`.
+
+## Auth
+
+| Caller | How |
+| --- | --- |
+| Web app | `cf_session` cookie (HttpOnly, SameSite=Lax, Secure on HTTPS), set by `/auth/login` or `/auth/mfa` |
+| Phone / CLI | `Authorization: Bearer <device token>` from `/pair` or a device login |
+| Share page | `cf_share_<id>` cookie after a share password is entered |
+
+- Every mutating request (POST/PUT/PATCH/DELETE) with a cookie must send `X-Cloudform: 1`
+  (CSRF guard). Bearer-token requests don't need it.
+- Device tokens may: back up, browse, read media, add to albums (including "move into a folder").
+  They can never delete, rename or move arbitrary files, or reach admin routes.
+- **home** = request comes from a home network / VPN range (settings `home_networks`). Admin routes
+  answer only at home. Logins from outside need MFA.
+- Every API response carries `X-Cloudform-Version`. When it changes, web tabs reload on their next
+  page change.
+
+Legend: P = public, S = signed-in user (cookie or device), W = web session only, D = device token only,
+A = admin + home.
+
+## Server
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| GET | `/health` | P | → `HealthPing` (`{"status":"ok","version":"0.1.0"}`) |
+| GET | `/api/v1/info` | P | → `ServerInfo` |
+| GET | `/api/v1/me` | S | → `Me` |
+| GET | `/api/v1/alerts` | S | → `Alert[]` (admins see server alerts, users see their own) |
+| POST | `/api/v1/alerts/{id}/dismiss` | S | → 204 |
+
+## First-run setup
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| POST | `/api/v1/setup` | P + home, only while no account exists | `SetupRequest` → `Me` + session cookie |
+| GET | `/api/v1/admin/fs/browse?path=` | A (also allowed during setup) | → `BrowseResponse` (empty path = drives) |
+
+## Sign-in and account
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| POST | `/api/v1/auth/login` | P (rate-limited) | `LoginRequest` → `LoginResponse` |
+| POST | `/api/v1/auth/mfa` | P (rate-limited) | `MfaRequest` → `LoginResponse` |
+| POST | `/api/v1/auth/passkey/options` | P | `PasskeyOptionsRequest` → WebAuthn `PublicKeyCredentialRequestOptions` JSON (`{publicKey:{...}}`, binary fields base64url) |
+| POST | `/api/v1/auth/logout` | W | → 204 |
+| POST | `/api/v1/account/password` | W | `PasswordChange` → 204 |
+| POST | `/api/v1/account/totp/begin` | W | → `TotpBegin` |
+| POST | `/api/v1/account/totp/confirm` | W | `CodeRequest` → `RecoveryCodes` |
+| DELETE | `/api/v1/account/totp` | W | `PasswordConfirm` → 204 |
+| POST | `/api/v1/account/recovery-codes` | W | `PasswordConfirm` → `RecoveryCodes` |
+| GET | `/api/v1/account/sessions` | W | → `SessionInfo[]` |
+| DELETE | `/api/v1/account/sessions/{id}` | W | → 204 |
+| GET | `/api/v1/account/passkeys` | W | → `PasskeyInfo[]` |
+| POST | `/api/v1/account/passkeys/options` | W | → WebAuthn `PublicKeyCredentialCreationOptions` JSON (`{publicKey:{...}}`, base64url) |
+| POST | `/api/v1/account/passkeys/finish` | W | `PasskeyRegister` → `PasskeyInfo` |
+| DELETE | `/api/v1/account/passkeys/{id}` | W | → 204 |
+
+`LoginResponse.status = "mfa_required"` → show the second-factor step (`methods`). A 403
+`mfa_setup_required` means: outside the home network and no MFA set up yet ("Set up MFA at home first").
+
+## Admin
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| GET | `/api/v1/libraries` | S | → `LibraryInfo[]` (only granted ones; `path` only for admins) |
+| POST | `/api/v1/admin/libraries` | A | `NewLibrary` → `LibraryInfo` |
+| PATCH | `/api/v1/admin/libraries/{id}` | A | `LibraryPatch` → `LibraryInfo` |
+| DELETE | `/api/v1/admin/libraries/{id}` | A | → 204 (files untouched) |
+| POST | `/api/v1/admin/libraries/{id}/rescan` | A | → 202 |
+| GET | `/api/v1/admin/users` | A | → `AdminUser[]` |
+| POST | `/api/v1/admin/users` | A | `NewUser` → `AdminUser` |
+| PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` |
+| DELETE | `/api/v1/admin/users/{id}` | A | → 204 |
+| GET | `/api/v1/admin/settings` | A | → `Settings` |
+| PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
+| GET | `/api/v1/admin/health` | A | → `HealthReport` |
+| GET | `/api/v1/admin/updates` | A | → `UpdateStatus` |
+| POST | `/api/v1/admin/updates/check` | A | → `UpdateStatus` |
+| POST | `/api/v1/admin/updates/install` | A | → `UpdateStatus` (installs now if an update is ready) |
+| GET | `/api/v1/admin/audit?limit=` | A | → `AuditEntry[]` |
+| GET | `/api/v1/admin/diagnostics` | A | → zip download (logs, health, settings; no secrets) |
+
+## Devices
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| POST | `/api/v1/devices/pair-code` | W | → `PairCode` (valid 5 minutes, single use) |
+| POST | `/api/v1/pair` | P (rate-limited) | `PairRequest` → `PairResponse` |
+| GET | `/api/v1/devices` | W | → `DeviceInfo[]` (own; admins see all) |
+| PATCH | `/api/v1/devices/{id}` | W | `DevicePatch` → `DeviceInfo` |
+| DELETE | `/api/v1/devices/{id}` | W | → 204 (revokes the token) |
+| GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen) |
+
+## Backup (device token)
+
+| Method | Path | Body → Response |
+| --- | --- | --- |
+| POST | `/api/v1/backup/check` | `CheckRequest` (≤500) → `CheckResponse` |
+| POST | `/api/v1/backup/uploads` | `UploadStart` → `UploadState` (resumes an existing upload of the same hash) |
+| PUT | `/api/v1/backup/uploads/{id}?offset=N` | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
+| POST | `/api/v1/backup/uploads/{id}/commit` | → `CommitResult` (422 `hash_mismatch`: restart from 0) |
+| POST | `/api/v1/backup/verify` | `VerifyRequest` → `VerifyResponse` (server re-hashes files on disk; only verified ids may be freed on the phone) |
+
+Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full` (below the free-space floor).
+
+## Library (signed-in user or device)
+
+| Method | Path | Response |
+| --- | --- | --- |
+| GET | `/api/v1/library/changes?cache_id=&since=&limit=` | `ChangesResponse` (phone listing sync; limit ≤ 5000) |
+| GET | `/api/v1/timeline/buckets?device=&kind=` | `Buckets` (newest first) |
+| GET | `/api/v1/timeline/bucket/{YYYY-MM}?device=&kind=` | `ItemList` (newest first) |
+| GET | `/api/v1/folders?library_id=&dir=` | `FolderListing` |
+| GET | `/api/v1/items/{uid}` | `ItemDetail` |
+| GET | `/api/v1/search?q=&from=&to=&kind=&limit=` | `SearchResults` |
+| GET | `/api/v1/favorites` | `ItemList` |
+| PUT | `/api/v1/favorites/{uid}` | 204 |
+| DELETE | `/api/v1/favorites/{uid}` | 204 |
+
+## Media bytes (signed-in user or device)
+
+| Path | Notes |
+| --- | --- |
+| `/api/v1/media/{uid}/thumb?v={thumb_v}` | Grid thumbnail (WebP or JPEG). Immutable per `v`; cache forever. |
+| `/api/v1/media/{uid}/preview?size=1080\|1600\|2160\|4096` | Viewer preview, made on first request. |
+| `/api/v1/media/{uid}/original` | The original file, Range supported (video seeking). `?download=1` forces a download. |
+
+`<img>` tags in the web app work through the session cookie. Phones send the bearer token.
+
+## Albums
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| GET | `/api/v1/albums` | S | → `AlbumSummary[]` (curated + folder albums) |
+| POST | `/api/v1/albums` | S | `AlbumCreate` → `AlbumSummary` |
+| GET | `/api/v1/albums/{id}` | S | → `AlbumDetail` |
+| PATCH | `/api/v1/albums/{id}` | W | `AlbumPatch` → `AlbumSummary` |
+| POST | `/api/v1/albums/{id}/items` | S (devices: add only) | `AlbumItemsChange` → `AlbumSummary` |
+| POST | `/api/v1/albums/{id}/convert` | W | `AlbumConvert` → `AlbumSummary` |
+| DELETE | `/api/v1/albums/{id}` | W | → 204 (folder albums: photos move back to the year folder) |
+
+## Files view (web session)
+
+| Method | Path | Body → Response |
+| --- | --- | --- |
+| GET | `/api/v1/files?library_id=&path=` | → `FileListing` |
+| GET | `/api/v1/files/download?library_id=&path=` | → file (attachment) |
+| POST | `/api/v1/files/mkdir` | `MkdirRequest` → 204 |
+| POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
+| POST | `/api/v1/files/move` | `MoveRequest` → 204 |
+| POST | `/api/v1/files/delete` | `DeleteRequest` → 204 (to trash) |
+| POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState` |
+| PUT | `/api/v1/files/uploads/{id}?offset=N` | raw bytes → `UploadState` |
+| POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone` (name clashes get a suffix) |
+| GET | `/api/v1/trash` | → `TrashEntry[]` |
+| POST | `/api/v1/trash/{id}/restore` | → 204 |
+| DELETE | `/api/v1/trash/{id}` | → 204 (admin: purge now) |
+
+## Share links
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| GET | `/api/v1/shares` | S | → `ShareInfo[]` |
+| POST | `/api/v1/shares` | S | `ShareCreate` → `ShareInfo` |
+| PATCH | `/api/v1/shares/{id}` | S | `SharePatch` → `ShareInfo` |
+| DELETE | `/api/v1/shares/{id}` | S | → 204 (revoke) |
+
+Public share pages are rendered by the server (no SvelteKit): `/s/{token}` (page with Open Graph tags),
+`/s/{token}/unlock` (POST form: password), `/s/{token}/t/{uid}` thumb, `/s/{token}/p/{uid}?size=` preview,
+`/s/{token}/o/{uid}` original, `/s/{token}/zip` download all.
+
+## Phone app distribution
+
+| Path | Notes |
+| --- | --- |
+| `/app` | Landing page with a big download button (first install) |
+| `/app/cloudform.apk` | The APK this server carries |
+| `/api/v1/app/latest` | `AppRelease` (P) |
+
+## Web app routing
+
+The server serves the SvelteKit static build for every non-API GET path (SPA fallback to `index.html`),
+except `/api/*`, `/s/*`, `/app*` and `/health`.

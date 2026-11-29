@@ -1,0 +1,333 @@
+//! Files view (any file, browser sessions only) and the per-drive trash.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use cf_proto::*;
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+
+use crate::app::{App, random_hex};
+use crate::auth::Web;
+use crate::db::now_ms;
+use crate::error::{ApiResult, AppError};
+use crate::library::{self, INTERNAL, Library, free_name, norm_rel, safe_join, sanitize_name};
+use crate::{albums, fsutil, ingest, media, scanner};
+
+type S = State<Arc<App>>;
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/files", get(list))
+        .route("/files/download", get(download))
+        .route("/files/mkdir", post(mkdir))
+        .route("/files/rename", post(rename))
+        .route("/files/move", post(move_files))
+        .route("/files/delete", post(delete_files))
+        .route("/files/uploads", post(upload_start))
+        .route("/files/uploads/{id}", put(upload_chunk))
+        .route("/files/uploads/{id}/commit", post(upload_commit))
+        .route("/trash", get(trash))
+        .route("/trash/{id}/restore", post(restore))
+        .route("/trash/{id}", delete(purge_one))
+}
+
+async fn lib_for(app: &Arc<App>, caller: &crate::auth::Caller, id: i64) -> ApiResult<Library> {
+    caller.check_lib(id)?;
+    let lib = app.state.read(move |c| library::load(c, id)).await?.ok_or_else(|| AppError::not_found("No such library."))?;
+    if !lib.online() {
+        return Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, codes::LIBRARY_OFFLINE, format!("The drive for \"{}\" isn't connected.", lib.name)));
+    }
+    Ok(lib)
+}
+
+#[derive(Deserialize)]
+struct ListQ {
+    library_id: i64,
+    #[serde(default)]
+    path: String,
+}
+
+async fn list(State(app): S, Web(caller): Web, Query(q): Query<ListQ>) -> ApiResult<Json<FileListing>> {
+    let lib = lib_for(&app, &caller, q.library_id).await?;
+    let rel = norm_rel(&q.path);
+    let dir = safe_join(&lib.path, &rel)?;
+    let rd = std::fs::read_dir(&dir).map_err(|_| AppError::not_found("That folder doesn't exist."))?;
+    let mut entries = vec![];
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if rel.is_empty() && name.eq_ignore_ascii_case(INTERNAL) {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        entries.push(FileEntry {
+            name,
+            is_dir: md.is_dir(),
+            size: if md.is_dir() { 0 } else { md.len() },
+            modified_at: fsutil::mtime_ms(&md),
+            uid: None,
+            thumb_v: None,
+        });
+    }
+    // Attach gallery ids so photos show thumbnails.
+    let (lib_id, r2) = (lib.id, rel.clone());
+    let known: std::collections::HashMap<String, (String, u32)> = app
+        .cache
+        .read(move |c| {
+            let mut st = c.prepare("SELECT name, uid, thumb_v FROM items WHERE library_id = ?1 AND dir = ?2")?;
+            let rows = st.query_map(params![lib_id, r2], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get::<_, i64>(2)? as u32))))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await?;
+    for e in &mut entries {
+        if let Some((u, v)) = known.get(&e.name) {
+            e.uid = Some(u.clone());
+            e.thumb_v = Some(*v);
+        }
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(Json(FileListing { library_id: lib.id, path: rel, writable: lib.writable, entries }))
+}
+
+async fn download(State(app): S, Web(caller): Web, Query(q): Query<ListQ>, headers: HeaderMap) -> ApiResult<Response> {
+    let lib = lib_for(&app, &caller, q.library_id).await?;
+    let p = safe_join(&lib.path, &q.path)?;
+    if !p.is_file() {
+        return Err(AppError::not_found("That file doesn't exist."));
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    Ok(media::serve_original(&p, &headers, true, &name).await)
+}
+
+async fn writable(app: &Arc<App>, caller: &crate::auth::Caller, id: i64) -> ApiResult<Library> {
+    let lib = lib_for(app, caller, id).await?;
+    if !lib.writable {
+        return Err(AppError::read_only());
+    }
+    Ok(lib)
+}
+
+async fn mkdir(State(app): S, Web(caller): Web, Json(r): Json<MkdirRequest>) -> ApiResult<StatusCode> {
+    let lib = writable(&app, &caller, r.library_id).await?;
+    let parent = safe_join(&lib.path, &r.path)?;
+    let name = sanitize_name(&r.name);
+    let p = parent.join(&name);
+    if p.exists() {
+        return Err(AppError::conflict("Something with that name is already there."));
+    }
+    std::fs::create_dir_all(&p)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rename(State(app): S, Web(caller): Web, Json(r): Json<RenameRequest>) -> ApiResult<StatusCode> {
+    let lib = writable(&app, &caller, r.library_id).await?;
+    let rel = norm_rel(&r.path);
+    if rel.is_empty() {
+        return Err(AppError::bad("Pick a file or folder."));
+    }
+    let from = safe_join(&lib.path, &rel)?;
+    let parent_rel = rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+    let name = sanitize_name(&r.new_name);
+    let to_rel = if parent_rel.is_empty() { name.clone() } else { format!("{parent_rel}/{name}") };
+    let to = safe_join(&lib.path, &to_rel)?;
+    library::move_no_replace(&from, &to).map_err(|_| AppError::conflict("Something with that name is already there."))?;
+    albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
+    scanner::moved(&app, &lib, &rel, &to_rel).await?;
+    app.audit(Some(caller.user.id), caller.client.ip, "rename", format!("{}: {rel} -> {to_rel}", lib.name)).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn move_files(State(app): S, Web(caller): Web, Json(r): Json<MoveRequest>) -> ApiResult<StatusCode> {
+    let lib = writable(&app, &caller, r.library_id).await?;
+    let dest_rel = norm_rel(&r.dest);
+    let dest = safe_join(&lib.path, &dest_rel)?;
+    if !dest.is_dir() {
+        return Err(AppError::bad("Pick a folder to move into."));
+    }
+    for p in &r.paths {
+        let rel = norm_rel(p);
+        if rel.is_empty() || dest_rel == rel || dest_rel.starts_with(&format!("{rel}/")) {
+            return Err(AppError::bad("A folder can't move into itself."));
+        }
+        let from = safe_join(&lib.path, &rel)?;
+        let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| AppError::bad("Bad path."))?;
+        let target = free_name(&dest, &name, None);
+        library::move_no_replace(&from, &target).map_err(|e| AppError::internal(format!("{e:#}")))?;
+        let to_rel = library::rel_of(&lib.path, &target).unwrap_or_default();
+        albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
+        scanner::moved(&app, &lib, &rel, &to_rel).await?;
+    }
+    app.audit(Some(caller.user.id), caller.client.ip, "move", format!("{} item(s) -> {}/{dest_rel}", r.paths.len(), lib.name)).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn tree_size(p: &std::path::Path) -> u64 {
+    if p.is_file() {
+        return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    }
+    walkdir::WalkDir::new(p).into_iter().filter_map(|e| e.ok()).filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+}
+
+async fn delete_files(State(app): S, Web(caller): Web, Json(r): Json<DeleteRequest>) -> ApiResult<StatusCode> {
+    let lib = writable(&app, &caller, r.library_id).await?;
+    for p in &r.paths {
+        let rel = norm_rel(p);
+        if rel.is_empty() {
+            return Err(AppError::bad("The library root can't be deleted."));
+        }
+        let from = safe_join(&lib.path, &rel)?;
+        if !from.exists() {
+            continue;
+        }
+        let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "item".into());
+        let slot = random_hex(8);
+        let trash_rel = format!("{INTERNAL}/trash/{slot}/{name}");
+        let to = lib.path.join(INTERNAL).join("trash").join(&slot).join(&name);
+        let (is_dir, size) = (from.is_dir(), tree_size(&from));
+        library::move_no_replace(&from, &to).map_err(|e| AppError::internal(format!("{e:#}")))?;
+        let (lib_id, uid, rel2) = (lib.id, caller.user.id, rel.clone());
+        app.state
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO trash(library_id, original_path, trash_path, is_dir, size, deleted_at, deleted_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![lib_id, rel2, trash_rel, is_dir, size as i64, now_ms(), uid],
+                )?;
+                Ok(())
+            })
+            .await?;
+        scanner::remove_prefix(&app, lib.id, &rel).await?;
+        app.audit(Some(caller.user.id), caller.client.ip, "delete", format!("{}: {rel}", lib.name)).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn upload_start(State(app): S, Web(caller): Web, Json(r): Json<FileUploadStart>) -> ApiResult<Json<UploadState>> {
+    Ok(Json(ingest::start_file(&app, &caller, r).await?))
+}
+
+async fn upload_chunk(
+    State(app): S,
+    Web(caller): Web,
+    Path(id): Path<String>,
+    Query(q): Query<crate::library_api::OffsetQ>,
+    body: bytes::Bytes,
+) -> ApiResult<Json<UploadState>> {
+    Ok(Json(ingest::chunk(&app, &caller, &id, "file", q.offset, body).await?))
+}
+
+async fn upload_commit(State(app): S, Web(caller): Web, Path(id): Path<String>) -> ApiResult<Json<FileUploadDone>> {
+    Ok(Json(ingest::commit_file(&app, &caller, &id).await?))
+}
+
+async fn trash(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<TrashEntry>>> {
+    let libs = caller.lib_sql();
+    let keep = app.settings().trash_retention_days as i64 * 24 * 3600 * 1000;
+    Ok(Json(
+        app.state
+            .read(move |c| {
+                let mut st = c.prepare(&format!(
+                    "SELECT id, library_id, original_path, is_dir, size, deleted_at FROM trash WHERE library_id IN ({libs}) ORDER BY deleted_at DESC"
+                ))?;
+                let rows = st.query_map([], |r| {
+                    let deleted_at: i64 = r.get(5)?;
+                    Ok(TrashEntry {
+                        id: r.get(0)?,
+                        library_id: r.get(1)?,
+                        original_path: r.get(2)?,
+                        is_dir: r.get(3)?,
+                        size: r.get::<_, i64>(4)? as u64,
+                        deleted_at,
+                        purge_at: deleted_at + keep,
+                    })
+                })?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await?,
+    ))
+}
+
+async fn trash_row(app: &Arc<App>, id: i64) -> ApiResult<(i64, String, String)> {
+    app.state
+        .read(move |c| {
+            Ok(c.query_row("SELECT library_id, original_path, trash_path FROM trash WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?)
+        })
+        .await?
+        .ok_or_else(|| AppError::not_found("That item isn't in the trash."))
+}
+
+async fn restore(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    let (lib_id, original, trash_path) = trash_row(&app, id).await?;
+    let lib = writable(&app, &caller, lib_id).await?;
+    let from = lib.path.join(trash_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let orig = safe_join(&lib.path, &original)?;
+    let parent = orig.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| lib.path.clone());
+    let name = orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "restored".into());
+    std::fs::create_dir_all(&parent)?;
+    let target = free_name(&parent, &name, None);
+    library::move_no_replace(&from, &target).map_err(|e| AppError::internal(format!("{e:#}")))?;
+    if let Some(slot) = from.parent() {
+        let _ = std::fs::remove_dir(slot);
+    }
+    app.state.write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?)).await?;
+    let rel = library::rel_of(&lib.path, &target).unwrap_or(original);
+    scanner::refresh(&app, &lib, &rel).await?;
+    app.audit(Some(caller.user.id), caller.client.ip, "restore", format!("{}: {rel}", lib.name)).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn purge_one(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    if !caller.user.is_admin {
+        return Err(AppError::forbidden("Only the server owner can empty the trash early."));
+    }
+    let (lib_id, _, trash_path) = trash_row(&app, id).await?;
+    let lib = writable(&app, &caller, lib_id).await?;
+    purge_path(&lib, &trash_path)?;
+    app.state.write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a trash slot for good. Only ever touches paths under `.cloudform/trash`.
+fn purge_path(lib: &Library, trash_path: &str) -> anyhow::Result<()> {
+    let prefix = format!("{INTERNAL}/trash/");
+    let Some(rest) = trash_path.strip_prefix(&prefix) else { anyhow::bail!("not a trash path") };
+    let slot = rest.split('/').next().unwrap_or("");
+    if slot.is_empty() || slot.contains("..") {
+        anyhow::bail!("bad trash slot");
+    }
+    let dir = lib.trash_dir().join(slot);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// Daily: purge trash older than the retention setting (default 30 days).
+pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
+    let cutoff = now_ms() - app.settings().trash_retention_days as i64 * 24 * 3600 * 1000;
+    let rows: Vec<(i64, i64, String)> = app
+        .state
+        .read(move |c| {
+            let mut st = c.prepare("SELECT id, library_id, trash_path FROM trash WHERE deleted_at < ?1")?;
+            let rows = st.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let libs = app.state.read(library::all).await?;
+    let mut n = 0;
+    for (id, lib_id, path) in rows {
+        let Some(lib) = libs.iter().find(|l| l.id == lib_id) else { continue };
+        if !lib.online() {
+            continue;
+        }
+        if purge_path(lib, &path).is_ok() {
+            app.state.write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?)).await?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}

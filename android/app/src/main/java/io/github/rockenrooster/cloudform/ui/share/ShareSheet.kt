@@ -1,0 +1,194 @@
+package io.github.rockenrooster.cloudform.ui.share
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.core.content.FileProvider
+import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.core.MediaItem
+import io.github.rockenrooster.cloudform.core.ShareLink
+import io.github.rockenrooster.cloudform.data.plain
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.originalUrl
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+
+private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, "30 days" to 30L)
+
+/**
+ * One tap makes a link; expiry and password are one more tap away (Options). For a single item, "Send to
+ * other apps" shares the full-quality original instead.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    var options by remember { mutableStateOf(false) }
+    var expiryDays by remember { mutableStateOf<Long?>(null) }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf<ShareLink?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg).padding(bottom = Tokens.Space.xl), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+            val what = when {
+                albumId != null -> "this album"
+                uids.size == 1 -> if (single?.isVideo == true) "this video" else "this photo"
+                else -> "${uids.size} items"
+            }
+            Text("Share $what", style = MaterialTheme.typography.titleLarge)
+            val made = link
+            if (made == null) {
+                Text(
+                    "Anyone with the link can view and download in a browser, no account needed. " +
+                        (expiryDays?.let { "Expires in ${EXPIRY.first { e -> e.second == it }.first.lowercase()}" } ?: "No expiry") +
+                        if (password.isNotEmpty()) ", password protected." else ", no password.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (options) {
+                    Text("Expires", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                        EXPIRY.forEach { (label, days) ->
+                            FilterChip(selected = expiryDays == days, onClick = { expiryDays = days }, label = { Text(label) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = password, onValueChange = { password = it },
+                        label = { Text("Password (optional)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val expires = expiryDays?.let { System.currentTimeMillis() + it * 86_400_000L }
+                                    link = g.core.createShare(uids, albumId, expires, password.ifEmpty { null })
+                                } catch (e: FfiException) {
+                                    g.session.check(e)
+                                    error = e.plain()
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.Link, null)
+                        Text("  Create link")
+                    }
+                    if (!options) TextButton(onClick = { options = true }) { Text("Expiry & password") }
+                }
+            } else {
+                Text(made.url, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                    FilledTonalButton(onClick = {
+                        scope.launch { clipboard.setClipEntry(ClipData.newPlainText("Cloudform link", made.url).toClipEntry()) }
+                        copied = true
+                    }) {
+                        Icon(Icons.Outlined.ContentCopy, null)
+                        Text(if (copied) "  Copied" else "  Copy")
+                    }
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, made.url), null))
+                    }) {
+                        Icon(Icons.Outlined.Share, null)
+                        Text("  Share link")
+                    }
+                }
+            }
+            if (single != null && made == null) {
+                OutlinedButton(enabled = !busy, onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        try {
+                            sendOriginal(ctx, single)
+                            onDismiss()
+                        } catch (e: Exception) {
+                            error = e.plain()
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) {
+                    Icon(Icons.Outlined.Send, null)
+                    Text("  Send to other apps (full quality)")
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(it, color = LocalExtraColors.current.danger) }
+        }
+    }
+}
+
+/** Downloads the original (with the device token) into cache, then hands it to ACTION_SEND via FileProvider. */
+private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
+    val g = ctx.graph
+    val server = g.session.serverUrl ?: throw IOException("Not paired")
+    val file = withContext(Dispatchers.IO) {
+        val dir = File(ctx.cacheDir, "shared").apply { deleteRecursively(); mkdirs() }
+        val f = File(dir, item.path.substringAfterLast('/').ifEmpty { item.uid })
+        g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("Your PC answered ${r.code}.")
+            r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+        }
+        f
+    }
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+    val send = Intent(Intent.ACTION_SEND).setType(item.mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}

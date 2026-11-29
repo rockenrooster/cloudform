@@ -1,0 +1,118 @@
+//! Read queries over the metadata cache (with the state DB attached as `st`).
+
+use anyhow::Result;
+use cf_proto::{ItemSummary, MediaKind};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+/// Columns for [`row_summary`]; `?U` must be bound to the user id (favorites).
+pub const COLS: &str = "i.uid, i.library_id, i.path, i.kind, i.taken_at, i.tz, i.width, i.height, i.size, i.duration_ms,
+  i.thumbhash, i.thumb_v, i.mime, i.origin_device, (f.uid IS NOT NULL)";
+
+/// `FROM` clause joining favorites for user `?1`.
+pub const FROM: &str = "items i LEFT JOIN st.favorites f ON f.uid = i.uid AND f.user_id = ?1";
+
+pub fn row_summary(r: &Row<'_>) -> rusqlite::Result<ItemSummary> {
+    Ok(ItemSummary {
+        uid: r.get(0)?,
+        library_id: r.get(1)?,
+        path: r.get(2)?,
+        kind: if r.get::<_, i64>(3)? == 2 { MediaKind::Video } else { MediaKind::Image },
+        taken_at: r.get(4)?,
+        tz: r.get(5)?,
+        width: r.get::<_, i64>(6)? as u32,
+        height: r.get::<_, i64>(7)? as u32,
+        size: r.get::<_, i64>(8)? as u64,
+        duration_ms: r.get::<_, Option<i64>>(9)?.map(|d| d as u64),
+        thumbhash: r.get(10)?,
+        thumb_v: r.get::<_, i64>(11)? as u32,
+        mime: r.get(12)?,
+        origin_device: r.get(13)?,
+        favorite: r.get(14)?,
+    })
+}
+
+/// Extra filters shared by timeline queries.
+#[derive(Default, Clone, Debug)]
+pub struct Filter {
+    pub kind: Option<MediaKind>,
+    pub device: Option<i64>,
+}
+
+impl Filter {
+    pub fn sql(&self) -> String {
+        let mut s = String::new();
+        match self.kind {
+            Some(MediaKind::Image) => s.push_str(" AND i.kind = 1"),
+            Some(MediaKind::Video) => s.push_str(" AND i.kind = 2"),
+            None => {}
+        }
+        if let Some(d) = self.device {
+            s.push_str(&format!(" AND i.origin_device = {d}"));
+        }
+        s
+    }
+}
+
+pub fn item(c: &Connection, user_id: i64, libs: &str, uid: &str) -> Result<Option<ItemSummary>> {
+    Ok(c.query_row(
+        &format!("SELECT {COLS} FROM {FROM} WHERE i.uid = ?2 AND i.library_id IN ({libs})"),
+        params![user_id, uid],
+        row_summary,
+    )
+    .optional()?)
+}
+
+pub fn items_by_uids(c: &Connection, user_id: i64, libs: &str, uids: &[String]) -> Result<Vec<ItemSummary>> {
+    let mut out = Vec::with_capacity(uids.len());
+    let mut st = c.prepare(&format!("SELECT {COLS} FROM {FROM} WHERE i.uid = ?2 AND i.library_id IN ({libs})"))?;
+    for u in uids {
+        if let Some(it) = st.query_row(params![user_id, u], row_summary).optional()? {
+            out.push(it);
+        }
+    }
+    out.sort_by(|a, b| b.taken_at.cmp(&a.taken_at).then_with(|| a.uid.cmp(&b.uid)));
+    Ok(out)
+}
+
+pub fn query(c: &Connection, user_id: i64, sql_where: &str, extra: &[&dyn rusqlite::ToSql], order_limit: &str) -> Result<Vec<ItemSummary>> {
+    let mut p: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
+    p.extend_from_slice(extra);
+    let mut st = c.prepare(&format!("SELECT {COLS} FROM {FROM} WHERE {sql_where} {order_limit}"))?;
+    let rows = st.query_map(p.as_slice(), row_summary)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Internal details for one item (path on disk etc.).
+pub struct ItemFile {
+    pub uid: String,
+    pub library_id: i64,
+    pub path: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub thumb_v: u32,
+    pub work: i64,
+}
+
+pub fn item_file(c: &Connection, uid: &str) -> Result<Option<ItemFile>> {
+    Ok(c.query_row(
+        "SELECT uid, library_id, path, name, kind, thumb_v, work FROM items WHERE uid = ?1",
+        [uid],
+        |r| {
+            Ok(ItemFile {
+                uid: r.get(0)?,
+                library_id: r.get(1)?,
+                path: r.get(2)?,
+                name: r.get(3)?,
+                kind: if r.get::<_, i64>(4)? == 2 { MediaKind::Video } else { MediaKind::Image },
+                thumb_v: r.get::<_, i64>(5)? as u32,
+                work: r.get(6)?,
+            })
+        },
+    )
+    .optional()?)
+}
+
+/// SQL condition: item lies in `dir` or below (prefix match without LIKE wildcards).
+pub fn under(dir_param: &str) -> String {
+    format!("(i.dir = {dir_param} OR substr(i.dir, 1, length({dir_param}) + 1) = {dir_param} || '/' OR {dir_param} = '')")
+}

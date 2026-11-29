@@ -1,0 +1,239 @@
+//! Server-rendered pages: share links (with Open Graph tags for chat previews) and the app download page.
+
+use std::sync::OnceLock;
+
+use cf_proto::{AppRelease, ItemSummary, MediaKind};
+use minijinja::{Environment, context};
+
+pub const SHARE_CSS: &str = include_str!("../assets/share.css");
+pub const SHARE_JS: &str = include_str!("../assets/share.js");
+pub const TOKENS_CSS: &str = include_str!("../assets/tokens.css");
+
+const BASE: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0C0E12">
+<title>{{ title }}</title>
+{% block head %}{% endblock %}
+<link rel="stylesheet" href="/_cf/tokens.css">
+<link rel="stylesheet" href="/_cf/share.css">
+</head>
+<body>
+{% block body %}{% endblock %}
+</body>
+</html>"##;
+
+const SHARE: &str = r##"{% extends "base" %}
+{% block head %}
+{% if og %}<meta property="og:type" content="website">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ summary }}">
+<meta property="og:url" content="{{ url }}">
+{% if og_image %}<meta property="og:image" content="{{ og_image }}">
+<meta name="twitter:card" content="summary_large_image">{% endif %}{% endif %}
+{% endblock %}
+{% block body %}
+<header class="top">
+  <div>
+    <h1>{{ title }}</h1>
+    <div class="meta">{{ summary }} · shared from {{ server }}</div>
+  </div>
+  {% if allow_download and count > 0 %}
+  <a class="btn btn-primary" href="/s/{{ token }}/zip" download>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
+    Download all{% if size %} ({{ size }}){% endif %}
+  </a>
+  {% endif %}
+</header>
+{% if count == 0 %}<p class="empty">Nothing here yet.</p>{% endif %}
+<main id="grid" class="grid" aria-label="Photos and videos"></main>
+<div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
+  <div class="bar">
+    <span class="count"></span>
+    {% if allow_download %}<a class="icon" data-act="download" href="#" aria-label="Download original" download>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg></a>{% endif %}
+    <button class="icon" data-act="close" aria-label="Close">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <button class="icon nav prev" aria-label="Previous"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>
+  <button class="icon nav next" aria-label="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg></button>
+  <div class="stage"></div>
+</div>
+<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+<script id="items" type="application/json">{{ items_json }}</script>
+<script src="/_cf/share.js" defer></script>
+{% endblock %}"##;
+
+const FILE: &str = r##"{% extends "base" %}
+{% block body %}
+<div class="center"><div class="card">
+  <h1>{{ title }}</h1>
+  <p>{{ name }}{% if size %} · {{ size }}{% endif %}<br>Shared from {{ server }}</p>
+  {% if allow_download %}<a class="btn btn-primary" href="/s/{{ token }}/file" download>Download</a>
+  {% else %}<p>Downloads are turned off for this link.</p>{% endif %}
+</div></div>
+{% endblock %}"##;
+
+const PASSWORD: &str = r##"{% extends "base" %}
+{% block body %}
+<div class="center"><form class="card" method="post" action="/s/{{ token }}/unlock">
+  <h1>{{ title }}</h1>
+  <p>This link is protected. Enter the password you were given.</p>
+  {% if wrong %}<p class="error" role="alert">That password isn't right. Try again.</p>{% endif %}
+  <label for="pw" class="meta">Password</label>
+  <input id="pw" class="field" type="password" name="password" autocomplete="current-password" autofocus required>
+  <button class="btn btn-primary" type="submit">Open</button>
+</form></div>
+{% endblock %}"##;
+
+const MESSAGE: &str = r##"{% extends "base" %}
+{% block body %}
+<div class="center"><div class="card"><h1>{{ title }}</h1><p>{{ text }}</p></div></div>
+{% endblock %}"##;
+
+const APP: &str = r##"{% extends "base" %}
+{% block body %}
+<div class="center"><div class="card">
+  <h1>Get the {{ server }} app</h1>
+  {% if rel %}
+  <p>Cloudform {{ rel.version_name }} for Android · {{ size }}</p>
+  <a class="btn btn-primary" href="/app/cloudform-{{ rel.version_name }}.apk">Download the app</a>
+  <ol class="steps">
+    <li>Open the downloaded file. If Android asks, allow installs from your browser.</li>
+    <li>Open Cloudform and scan the pairing code shown in the web app (Settings → Devices).</li>
+    <li>After that the app updates itself.</li>
+  </ol>
+  {% else %}
+  <p>This server doesn't carry the phone app yet. It arrives with the next server update.</p>
+  {% endif %}
+</div></div>
+{% endblock %}"##;
+
+fn env() -> &'static Environment<'static> {
+    static ENV: OnceLock<Environment<'static>> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let mut e = Environment::new();
+        // Names end in .html so autoescaping applies.
+        e.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+        for (n, t) in [("base", BASE), ("share", SHARE), ("file", FILE), ("password", PASSWORD), ("message", MESSAGE), ("app", APP)] {
+            e.add_template(n, t).expect("template");
+        }
+        e
+    })
+}
+
+fn render(name: &str, ctx: minijinja::Value) -> String {
+    env().get_template(name).and_then(|t| t.render(ctx)).unwrap_or_else(|e| {
+        tracing::error!("template {name}: {e}");
+        "<!doctype html><title>Error</title><p>Something went wrong.</p>".into()
+    })
+}
+
+pub fn human_size(b: u64) -> String {
+    crate::library::human_bytes(b)
+}
+
+pub struct SharePage<'a> {
+    pub title: &'a str,
+    pub token: &'a str,
+    pub url: &'a str,
+    pub items: &'a [ItemSummary],
+    pub allow_download: bool,
+    pub og_image: Option<&'a str>,
+    pub og: bool,
+    pub server: &'a str,
+}
+
+/// JSON for the page script; `<` is escaped so it can't close the script tag.
+fn items_json(p: &SharePage<'_>) -> String {
+    let items: Vec<serde_json::Value> = p
+        .items
+        .iter()
+        .map(|i| {
+            serde_json::json!({
+                "uid": i.uid, "kind": if i.kind == MediaKind::Video { "video" } else { "image" },
+                "w": i.width, "h": i.height, "thumbhash": i.thumbhash, "thumb_v": i.thumb_v, "duration_ms": i.duration_ms,
+            })
+        })
+        .collect();
+    serde_json::json!({ "token": p.token, "allow_download": p.allow_download, "items": items })
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+pub fn share_page(p: &SharePage<'_>) -> String {
+    let photos = p.items.iter().filter(|i| i.kind == MediaKind::Image).count();
+    let videos = p.items.len() - photos;
+    let mut parts = vec![];
+    if photos > 0 {
+        parts.push(format!("{photos} photo{}", if photos == 1 { "" } else { "s" }));
+    }
+    if videos > 0 {
+        parts.push(format!("{videos} video{}", if videos == 1 { "" } else { "s" }));
+    }
+    let summary = if parts.is_empty() { "Empty".to_string() } else { parts.join(" and ") };
+    let total: u64 = p.items.iter().map(|i| i.size).sum();
+    render(
+        "share",
+        context! {
+            title => p.title, token => p.token, url => p.url, og => p.og, og_image => p.og_image,
+            summary => summary, server => p.server, allow_download => p.allow_download,
+            count => p.items.len(), size => (total > 0).then(|| human_size(total)),
+            items_json => minijinja::Value::from_safe_string(items_json(p)),
+        },
+    )
+}
+
+pub fn file_share_page(title: &str, token: &str, name: &str, size: u64, allow_download: bool, server: &str) -> String {
+    render("file", context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server })
+}
+
+pub fn password_page(title: &str, token: &str, wrong: bool) -> String {
+    render("password", context! { title, token, wrong })
+}
+
+pub fn message_page(title: &str, text: &str) -> String {
+    render("message", context! { title, text })
+}
+
+pub fn app_page(server: &str, rel: Option<&AppRelease>) -> String {
+    render(
+        "app",
+        context! {
+            title => format!("Get the {server} app"), server,
+            rel => rel.map(|r| context! { version_name => r.version_name.clone() }),
+            size => rel.map(|r| human_size(r.size)),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_page_escapes_and_has_og() {
+        let items = vec![];
+        let html = share_page(&SharePage {
+            title: "<b>Beach</b>",
+            token: "tok",
+            url: "https://x/s/tok",
+            items: &items,
+            allow_download: true,
+            og_image: Some("https://x/s/tok/p/1"),
+            og: true,
+            server: "Home",
+        });
+        assert!(html.contains("&lt;b&gt;Beach&lt;") && !html.contains("<b>Beach"));
+        assert!(html.contains("og:image"));
+        let locked = share_page(&SharePage { og: false, og_image: None, ..SharePage { title: "t", token: "tok", url: "u", items: &items, allow_download: false, og_image: None, og: false, server: "s" } });
+        assert!(!locked.contains("og:title"));
+        assert!(app_page("Home", None).contains("doesn't carry"));
+    }
+}

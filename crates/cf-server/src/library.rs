@@ -1,0 +1,289 @@
+//! Library folders: markers, online checks, free space, safe paths and same-drive file moves.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::error::AppError;
+
+/// Hidden folder inside each library root for Cloudform's own files.
+pub const INTERNAL: &str = ".cloudform";
+
+#[derive(Debug, Clone)]
+pub struct Library {
+    pub id: i64,
+    pub name: String,
+    pub path: PathBuf,
+    pub writable: bool,
+    pub marker_id: String,
+}
+
+impl Library {
+    pub fn internal(&self) -> PathBuf {
+        self.path.join(INTERNAL)
+    }
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.internal().join("tmp")
+    }
+    pub fn trash_dir(&self) -> PathBuf {
+        self.internal().join("trash")
+    }
+    fn marker(&self) -> PathBuf {
+        self.internal().join("library.json")
+    }
+
+    /// Writable libraries must hold their marker (right drive, mounted); read-only ones must exist.
+    pub fn online(&self) -> bool {
+        if !self.path.is_dir() {
+            return false;
+        }
+        if !self.writable {
+            return true;
+        }
+        std::fs::read_to_string(self.marker())
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("marker").and_then(|m| m.as_str()).map(|m| m == self.marker_id))
+            .unwrap_or(false)
+    }
+
+    /// Creates `.cloudform` and the marker. Only called when the folder is added or made writable.
+    pub fn write_marker(&self, server_id: &str) -> Result<()> {
+        let dir = self.internal();
+        std::fs::create_dir_all(dir.join("tmp"))?;
+        std::fs::create_dir_all(dir.join("trash"))?;
+        hide(&dir);
+        let body = serde_json::json!({
+            "marker": self.marker_id,
+            "server": server_id,
+            "note": "Cloudform keeps backups in progress and its trash here. Safe to leave alone."
+        });
+        crate::fsutil::write_atomic(&self.marker(), serde_json::to_string_pretty(&body)?.as_bytes())
+    }
+
+    /// Ensures this library can take writes now: writable, online, enough room for `need` more bytes.
+    pub fn check_writable(&self, need: u64, floor_gb: u32) -> Result<(), AppError> {
+        if !self.writable {
+            return Err(AppError::read_only());
+        }
+        if !self.online() {
+            return Err(AppError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                cf_proto::codes::LIBRARY_OFFLINE,
+                format!("The drive for \"{}\" isn't connected to the PC. Backups are paused until it's back.", self.name),
+            ));
+        }
+        if let Some(free) = free_space(&self.path) {
+            let floor = floor_gb as u64 * 1_000_000_000;
+            if free < floor.saturating_add(need) {
+                return Err(AppError::new(
+                    axum::http::StatusCode::INSUFFICIENT_STORAGE,
+                    cf_proto::codes::DISK_FULL,
+                    format!(
+                        "The drive for \"{}\" is nearly full ({} free). Backups are paused; free some space on the PC.",
+                        self.name,
+                        human_bytes(free)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn human_bytes(b: u64) -> String {
+    let gb = b as f64 / 1e9;
+    if gb >= 1000.0 {
+        format!("{:.1} TB", gb / 1000.0)
+    } else if gb >= 1.0 {
+        format!("{gb:.1} GB")
+    } else {
+        format!("{:.0} MB", b as f64 / 1e6)
+    }
+}
+
+pub fn load(c: &Connection, id: i64) -> Result<Option<Library>> {
+    Ok(c.query_row("SELECT id, name, path, writable, marker_id FROM libraries WHERE id = ?1", [id], row).optional()?)
+}
+
+pub fn all(c: &Connection) -> Result<Vec<Library>> {
+    let mut st = c.prepare("SELECT id, name, path, writable, marker_id FROM libraries ORDER BY id")?;
+    let rows = st.query_map([], row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
+    Ok(Library {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        path: PathBuf::from(r.get::<_, String>(2)?),
+        writable: r.get(3)?,
+        marker_id: r.get(4)?,
+    })
+}
+
+/// Validates a client-supplied relative path and joins it to `root`. Rejects `..`, absolute paths,
+/// drive letters, alternate data streams and Cloudform's internal folder.
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
+    let mut out = root.to_path_buf();
+    for (i, seg) in rel.split(['/', '\\']).filter(|s| !s.is_empty()).enumerate() {
+        if seg == "." || seg == ".." || seg.contains(':') || seg.contains('\0') {
+            return Err(AppError::bad("That path isn't allowed."));
+        }
+        if i == 0 && seg.eq_ignore_ascii_case(INTERNAL) {
+            return Err(AppError::bad("That folder is Cloudform's own."));
+        }
+        out.push(seg);
+    }
+    Ok(out)
+}
+
+/// Normalizes a relative path to `/`-separated without leading/trailing slashes.
+pub fn norm_rel(rel: &str) -> String {
+    rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
+}
+
+/// `path` relative to `root`, `/`-separated.
+pub fn rel_of(root: &Path, path: &Path) -> Option<String> {
+    let r = path.strip_prefix(root).ok()?;
+    Some(r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+
+/// Makes a name safe as a Windows file name.
+pub fn sanitize_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    let s = s.trim_start().to_string();
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if s.is_empty() {
+        "file".into()
+    } else if reserved {
+        format!("_{s}")
+    } else {
+        s.chars().take(200).collect()
+    }
+}
+
+/// Splits `IMG_1.jpg` into (`IMG_1`, `.jpg`).
+pub fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    }
+}
+
+/// First free name in `dir`: `name`, then `stem (tag).ext`, then `stem (tag) (2).ext`, ...
+/// Without a tag: `stem (2).ext`, `stem (3).ext`, ...
+pub fn free_name(dir: &Path, name: &str, tag: Option<&str>) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = split_ext(name);
+    let base = match tag {
+        Some(t) => format!("{stem} ({t})"),
+        None => stem.to_string(),
+    };
+    if tag.is_some() {
+        let p = dir.join(format!("{base}{ext}"));
+        if !p.exists() {
+            return p;
+        }
+    }
+    for n in 2.. {
+        let p = dir.join(format!("{base} ({n}){ext}"));
+        if !p.exists() {
+            return p;
+        }
+    }
+    unreachable!()
+}
+
+/// Moves a file or folder within one drive without ever replacing an existing target.
+pub fn move_no_replace(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if to.exists() {
+        anyhow::bail!("{} already exists", to.display());
+    }
+    crate::fsutil::rename_no_replace(from, to).with_context(|| format!("move {} -> {}", from.display(), to.display()))
+}
+
+pub fn free_space(path: &Path) -> Option<u64> {
+    crate::fsutil::disk_space(path).map(|(free, _)| free)
+}
+
+#[cfg(windows)]
+fn hide(p: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW};
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let a = GetFileAttributesW(w.as_ptr());
+        if a != u32::MAX {
+            SetFileAttributesW(w.as_ptr(), a | FILE_ATTRIBUTE_HIDDEN);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_join_rejects_escapes() {
+        let root = Path::new("D:/Media");
+        assert!(safe_join(root, "2026/a.jpg").is_ok());
+        assert!(safe_join(root, "../x").is_err());
+        assert!(safe_join(root, "a/../../x").is_err());
+        assert!(safe_join(root, "C:/Windows").is_err());
+        assert!(safe_join(root, "a.jpg:stream").is_err());
+        assert!(safe_join(root, ".cloudform/tmp").is_err());
+        assert!(safe_join(root, "x/.cloudform").is_ok());
+    }
+
+    #[test]
+    fn names_are_sanitized() {
+        assert_eq!(sanitize_name("a<b>:c.jpg"), "a_b__c.jpg");
+        assert_eq!(sanitize_name("trailing. "), "trailing");
+        assert_eq!(sanitize_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_name(""), "file");
+    }
+
+    #[test]
+    fn free_name_adds_tag_then_counter() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG.jpg");
+        std::fs::write(d.path().join("IMG.jpg"), b"1").unwrap();
+        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG (Pixel).jpg");
+        std::fs::write(d.path().join("IMG (Pixel).jpg"), b"2").unwrap();
+        assert_eq!(free_name(d.path(), "IMG.jpg", Some("Pixel")).file_name().unwrap(), "IMG (Pixel) (2).jpg");
+        assert_eq!(free_name(d.path(), "IMG.jpg", None).file_name().unwrap(), "IMG (2).jpg");
+    }
+
+    #[test]
+    fn move_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.txt");
+        let b = d.path().join("b.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(move_no_replace(&a, &b).is_err());
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        let c = d.path().join("sub/c.txt");
+        move_no_replace(&a, &c).unwrap();
+        assert!(!a.exists() && c.exists());
+    }
+}

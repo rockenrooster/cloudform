@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# End-to-end smoke test against a local dev server (Git Bash on Windows, or any bash).
+#   scripts/e2e-smoke.sh [work-dir] [port]
+# Builds nothing: run `cargo build -p cf-server -p cf-cli` first. Needs curl, python and ffmpeg.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${1:-$ROOT/dev-data/e2e}"
+PORT="${2:-8431}"
+S="http://127.0.0.1:$PORT"
+BIN="$ROOT/target/debug"
+EXE=""; [[ -f "$BIN/cloudform.exe" ]] && EXE=".exe"
+J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
+pass() { echo "  ok  $*"; }
+fail() { echo "FAIL  $*"; exit 1; }
+
+rm -rf "$WORK"; mkdir -p "$WORK/lib/Media/2025"
+python "$ROOT/scripts/make-test-media.py" "$WORK/phone" 12 >/dev/null 2>&1
+cp "$WORK/phone/DCIM/Camera/IMG_20250608_110100.jpg" "$WORK/lib/Media/2025/"   # "already synced" file
+"$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >"$WORK/server.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do curl -sf "$S/health" >/dev/null && break; sleep 0.5; done
+curl -sf "$S/health" >/dev/null || fail "server didn't start"; pass "server up"
+
+C=(-b "$WORK/cookies.txt" -c "$WORK/cookies.txt" -H "x-cloudform: 1")
+JSON=(-H "content-type: application/json")
+LIBPATH=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib/Media")
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/setup" \
+  -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Media\",\"path\":\"$LIBPATH\",\"writable\":true}]}" >/dev/null
+pass "first-run setup"
+
+LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Test Phone" >/dev/null
+pass "pair cf-cli"
+
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 14, already there 1, failed 0" || fail "backup: $OUT"
+pass "backup: 14 uploaded, pre-existing file matched by hash"
+[[ -f "$WORK/lib/Media/2023/IMG_20240101_100000.jpg" ]] || fail "EXIF date should beat the file name"
+[[ -f "$WORK/lib/Media/2024/IMG_20240422_130300.jpg" ]] || fail "file-name date"
+[[ -f "$WORK/lib/Media/2026/Screenshot_20261231-235900.png.jpg" ]] || fail "New Year's Eve shot must stay in 2026"
+pass "year folders from EXIF, then file name"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" 2>/dev/null)
+echo "$OUT" | grep -q "0 new or changed" || fail "second run should send nothing: $OUT"
+pass "second run sends nothing"
+
+sleep 3
+N=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+[[ "$N" == "15" ]] || fail "timeline count $N"
+pass "timeline lists 15 items"
+
+UIDS=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print(json.dumps([i['uid'] for i in d['items'] if i['kind']=='image'][:2]))")
+V=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['kind']=='video'][0])")
+[[ $(curl -s "${C[@]}" -o /dev/null -w "%{http_code}" "$S/api/v1/media/$V/thumb") == 200 ]] || fail "video poster"
+[[ $(curl -s "${C[@]}" -o /dev/null -w "%{http_code}" -H "Range: bytes=0-9" "$S/api/v1/media/$V/original") == 206 ]] || fail "range"
+pass "thumbnails, video poster, range requests"
+
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Picks\",\"items\":$UIDS}" >/dev/null
+FA=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Ski Trip\",\"items\":$UIDS,\"move_into_folder\":true}" | J "print(d['id'])")
+[[ -d "$WORK/lib/Media/2026/Ski Trip" ]] || fail "folder album folder"
+sleep 2
+CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Picks'][0])")
+[[ "$CNT" == "2" ]] || fail "curated album lost items after the move ($CNT)"
+pass "folder album moved files; curated album kept them"
+ENC=$(python -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FA")
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$ENC" >/dev/null
+[[ ! -d "$WORK/lib/Media/2026/Ski Trip" ]] || fail "deleting the folder album should move photos back"
+pass "deleting a folder album moves photos back"
+
+TOKEN=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2025\"},\"title\":\"Summer\"}" | J "print(d['token'])")
+PAGE=$(curl -sf "$S/s/$TOKEN")
+echo "$PAGE" | grep -q 'og:title' || fail "share page OG tags"
+curl -sf "$S/s/$TOKEN/zip" -o "$WORK/share.zip"
+python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())>=4, z.namelist()" "$WORK/share.zip" || fail "zip"
+pass "share link page + streamed zip"
+PTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2024\"},\"password\":\"open sesame\"}" | J "print(d['token'])")
+curl -sf "$S/s/$PTOK" | grep -q 'type="password"' || fail "password page"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 404 ]] || fail "locked zip must not download"
+curl -s -c "$WORK/share-cookie.txt" -o /dev/null --data-urlencode "password=open sesame" "$S/s/$PTOK/unlock"
+[[ $(curl -s -b "$WORK/share-cookie.txt" -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 200 ]] || fail "unlocked zip"
+pass "password-protected share"
+
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["2025/IMG_20250608_110100.jpg"]}' >/dev/null
+[[ ! -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "delete"
+TID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print(d[0]['id'])")
+curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$TID/restore" >/dev/null
+[[ -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "restore"
+pass "delete to trash and restore"
+
+[[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$S/api/v1/files/delete" -H "content-type: application/json" -b "$WORK/cookies.txt" -d '{}') == 403 ]] || fail "CSRF guard"
+pass "CSRF header required"
+echo "All e2e checks passed."

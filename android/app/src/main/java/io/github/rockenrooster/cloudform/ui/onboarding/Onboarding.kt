@@ -1,0 +1,526 @@
+package io.github.rockenrooster.cloudform.ui.onboarding
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.core.LoginResult
+import io.github.rockenrooster.cloudform.data.Bucket
+import io.github.rockenrooster.cloudform.data.LocalThumb
+import io.github.rockenrooster.cloudform.data.MediaAccess
+import io.github.rockenrooster.cloudform.data.PhoneMedia
+import io.github.rockenrooster.cloudform.data.Session
+import io.github.rockenrooster.cloudform.data.plain
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import io.github.rockenrooster.cloudform.work.Scheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
+
+/** First run: welcome → pair (QR / link / password) → permissions → battery → phone folders → done. */
+@Composable
+fun Onboarding(pendingLink: MutableState<String?>) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val session by g.session.state.collectAsStateWithLifecycle()
+    val paired = session is Session.State.Paired
+    var step by rememberSaveable { mutableStateOf(if (paired) Step.Permissions else Step.Welcome) }
+    var pasted by rememberSaveable { mutableStateOf("") }
+
+    // A cloudform://pair link (QR scanned by the camera app, or tapped) lands here.
+    val link = pendingLink.value
+    LaunchedEffect(link) {
+        if (link != null && link.startsWith("cloudform://pair") && !paired) {
+            pasted = link
+            step = Step.Paste
+        }
+        pendingLink.value = null
+    }
+    LaunchedEffect(paired) {
+        if (paired && step.ordinal < Step.Permissions.ordinal) step = Step.Permissions
+    }
+
+    val back: Step? = when (step) {
+        Step.Scan, Step.Paste, Step.SignIn -> Step.Welcome
+        Step.Battery -> Step.Permissions
+        Step.Folders -> Step.Battery
+        else -> null
+    }
+    BackHandler(enabled = back != null) { back?.let { step = it } }
+
+    AnimatedContent(step, label = "onboarding", modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { s ->
+        when (s) {
+            Step.Welcome -> Welcome(
+                reason = g.settings.signedOutReason,
+                onScan = { step = Step.Scan },
+                onPaste = { step = Step.Paste },
+                onSignIn = { step = Step.SignIn },
+            )
+            Step.Scan -> ScanStep(onBack = { step = Step.Welcome }, onPaste = { step = Step.Paste }) { pasted = it; step = Step.Paste }
+            Step.Paste -> PasteStep(initial = pasted, onBack = { step = Step.Welcome })
+            Step.SignIn -> SignInStep(onBack = { step = Step.Welcome })
+            Step.Permissions -> PermissionsStep { step = Step.Battery }
+            Step.Battery -> Page(title = "Keep backups running", onBack = { step = Step.Permissions }) {
+                BatteryChecklist()
+                Button(onClick = { step = Step.Folders }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+            }
+            Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }) {
+                PhoneFolderPicker(saveLabel = "Start backing up") {
+                    Scheduler.ensure(ctx)
+                    Scheduler.backUpNow(ctx) // the first backlog runs as a user-initiated transfer
+                    step = Step.Done
+                }
+            }
+            Step.Done -> DoneStep { g.settings.onboarded = true }
+        }
+    }
+}
+
+/** Scrollable onboarding page with a title and optional back arrow. */
+@Composable
+private fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        }
+        content()
+    }
+}
+
+@Composable
+private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onSignIn: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Tokens.Space.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg, Alignment.CenterVertically),
+    ) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer) {
+            Icon(Icons.Outlined.Cloud, null, Modifier.padding(Tokens.Space.xl).size(56.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+        Text("Cloudform", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
+        Text(
+            "Back up this phone to your own PC, and browse your whole library here.",
+            style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (reason.isNotEmpty()) Notice(reason, warning = true)
+        Spacer(Modifier.height(Tokens.Space.sm))
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+            Button(onClick = onScan, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Outlined.QrCodeScanner, null)
+                Text("  Scan pairing code")
+            }
+            OutlinedButton(onClick = onSignIn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Outlined.Password, null)
+                Text("  Sign in with password")
+            }
+            TextButton(onClick = onPaste, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Link, null)
+                Text("  Paste a pairing link")
+            }
+        }
+        Text(
+            "On your PC, open Cloudform in a browser and choose Devices → Pair a phone.",
+            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+    var handled by remember { mutableStateOf(false) }
+    Page("Scan the pairing code", onBack) {
+        Text(
+            "In Cloudform on your PC, open Devices → Pair a phone, then point the camera at the code.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
+            if (granted) {
+                QrScanner(onCode = { text ->
+                    if (!handled && text.startsWith("cloudform://pair")) {
+                        handled = true
+                        onCode(text)
+                    }
+                }, modifier = Modifier.fillMaxSize())
+            } else {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxSize()) {
+                    Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Cloudform needs the camera to read the code.", textAlign = TextAlign.Center)
+                        Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
+                    }
+                }
+            }
+        }
+        TextButton(onClick = onPaste) { Text("Paste a pairing link instead") }
+    }
+}
+
+@Composable
+private fun PasteStep(initial: String, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val scope = rememberCoroutineScope()
+    var text by rememberSaveable { mutableStateOf(initial) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun pair() {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                g.session.save(g.core.pair(text.trim(), g.session.hello()))
+            } catch (e: FfiException) {
+                val server = runCatching { Uri.parse(text.trim()).getQueryParameter("server") }.getOrNull()
+                error = if (e is FfiException.Network && server != null) {
+                    "Can't reach Cloudform at $server. Make sure the PC is on and this phone is on the same network."
+                } else e.plain()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    // A scanned or tapped link pairs straight away.
+    LaunchedEffect(Unit) { if (initial.startsWith("cloudform://pair")) pair() }
+    Page("Pair this phone", onBack) {
+        Text("Paste the link shown under the QR code in the web app. It starts with cloudform://pair", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(
+            value = text, onValueChange = { text = it }, label = { Text("Pairing link") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+        )
+        error?.let { Notice(it, warning = true) }
+        Button(enabled = !busy && text.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Pair")
+        }
+    }
+}
+
+@Composable
+private fun SignInStep(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val scope = rememberCoroutineScope()
+    var server by rememberSaveable { mutableStateOf("http://") }
+    var user by rememberSaveable { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var mfaToken by rememberSaveable { mutableStateOf<String?>(null) }
+    var methods by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var recovery by rememberSaveable { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun handle(r: LoginResult) = when (r) {
+        is LoginResult.Paired -> g.session.save(r.pairing)
+        is LoginResult.MfaRequired -> {
+            mfaToken = r.mfaToken
+            methods = r.methods
+            recovery = "totp" !in r.methods && "recovery" in r.methods
+            if ("totp" !in r.methods && "recovery" !in r.methods) {
+                error = "This account signs in with a passkey. Pair with the QR code from the web app instead."
+            }
+        }
+    }
+
+    fun run(block: suspend () -> LoginResult) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                handle(block())
+            } catch (e: FfiException) {
+                error = when {
+                    e is FfiException.Network -> "Can't reach Cloudform at ${server.trim()}. Check the address and that this phone is on the same network as the PC."
+                    e is FfiException.Server && e.code == "mfa_setup_required" -> "Set up two-step sign-in on your PC first, or pair with the QR code while at home."
+                    else -> e.plain()
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val token = mfaToken
+    Page(if (token == null) "Sign in" else "Two-step sign-in", onBack = { if (token != null) mfaToken = null else onBack() }) {
+        if (token == null) {
+            OutlinedTextField(
+                server, { server = it }, label = { Text("Server address") }, singleLine = true,
+                supportingText = { Text("For example http://192.168.1.20:8420") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                user, { user = it }, label = { Text("Username") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                pass, { pass = it }, label = { Text("Password") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let { Notice(it, warning = true) }
+            Button(
+                enabled = !busy && server.length > 8 && user.isNotBlank() && pass.isNotEmpty(),
+                onClick = { run { g.core.login(server.trim(), user.trim(), pass, g.session.hello()) } },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in") }
+        } else {
+            Text(
+                if (recovery) "Enter one of your recovery codes. Each code works once."
+                else "Enter the 6-digit code from your authenticator app.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                code, { code = it }, label = { Text(if (recovery) "Recovery code" else "6-digit code") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let { Notice(it, warning = true) }
+            Button(
+                enabled = !busy && code.isNotBlank(),
+                onClick = { run { g.core.loginMfa(server.trim(), token, if (recovery) "recovery" else "totp", code.trim()) } },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Verify") }
+            if ("totp" in methods && "recovery" in methods) {
+                TextButton(onClick = { recovery = !recovery; code = "" }) {
+                    Text(if (recovery) "Use the authenticator app instead" else "Use a recovery code instead")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsStep(onNext: () -> Unit) {
+    val ctx = LocalContext.current
+    fun notifGranted() = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    var access by remember { mutableStateOf(PhoneMedia.access(ctx)) }
+    var location by remember { mutableStateOf(PhoneMedia.hasLocationAccess(ctx)) }
+    var notifications by remember { mutableStateOf(notifGranted()) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    fun refresh() {
+        access = PhoneMedia.access(ctx)
+        location = PhoneMedia.hasLocationAccess(ctx)
+        notifications = notifGranted()
+    }
+    LifecycleResumeEffect(Unit) {
+        refresh()
+        onPauseOrDispose { }
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh(); asked = true }
+    val wanted = PhoneMedia.mediaPermissions() + if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
+    val allGood = access == MediaAccess.Full && location && notifications
+    fun openAppSettings() = ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+
+    Page("Let Cloudform see your photos") {
+        PermissionRow(
+            Icons.Outlined.PhotoLibrary, "Photos and videos", "Needed to back them up.",
+            when (access) { MediaAccess.Full -> "Allowed"; MediaAccess.Partial -> "Only some"; MediaAccess.None -> "Not allowed" },
+            ok = access == MediaAccess.Full,
+        )
+        if (access == MediaAccess.Partial) {
+            Notice(
+                "Cloudform can only see the photos you picked. New photos won't be backed up. " +
+                    "Tap Allow and choose \"Allow all\".",
+                warning = true,
+            )
+        }
+        PermissionRow(Icons.Outlined.Place, "Photo locations", "Keeps where each photo was taken in the backup.", if (location) "Allowed" else "Not allowed", location)
+        if (Build.VERSION.SDK_INT >= 33) {
+            PermissionRow(Icons.Outlined.Notifications, "Notifications", "Backup progress, and alerts from your PC such as a missing drive.", if (notifications) "Allowed" else "Not allowed", notifications)
+        }
+        if (!allGood) {
+            Button(
+                onClick = { if (asked && access != MediaAccess.Partial) openAppSettings() else launcher.launch(wanted) },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (asked && access != MediaAccess.Partial) "Open settings" else "Allow") }
+        }
+        if (allGood) Button(onClick = onNext, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Continue") }
+        else if (access != MediaAccess.None) TextButton(onClick = onNext, modifier = Modifier.fillMaxWidth()) { Text("Continue anyway") }
+    }
+}
+
+@Composable
+private fun PermissionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String, status: String, ok: Boolean) {
+    val extra = LocalExtraColors.current
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        ListItem(
+            leadingContent = { Icon(icon, null) },
+            headlineContent = { Text(title) },
+            supportingContent = { Text(body) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (ok) Icons.Filled.CheckCircle else Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = if (ok) extra.success else extra.warning)
+                    Text(" $status", style = MaterialTheme.typography.labelLarge)
+                }
+            },
+        )
+    }
+}
+
+/** Inline notice card: warnings get the warning colour and icon. */
+@Composable
+fun Notice(text: String, warning: Boolean = false, modifier: Modifier = Modifier) {
+    val extra = LocalExtraColors.current
+    val color = if (warning) extra.warning else MaterialTheme.colorScheme.primary
+    Surface(color = color.copy(alpha = 0.14f), shape = MaterialTheme.shapes.medium, modifier = modifier.fillMaxWidth()) {
+        Row(Modifier.padding(Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+            Icon(if (warning) Icons.Outlined.Warning else Icons.Outlined.Cloud, null, tint = color)
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+/** Which phone folders back up. Also used from Backup status → Folders. */
+@Composable
+fun PhoneFolderPicker(saveLabel: String, modifier: Modifier = Modifier, onSaved: () -> Unit) {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val buckets by produceState<List<Bucket>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.buckets(ctx) }.getOrDefault(emptyList()) }
+    }
+    var selected by rememberSaveable { mutableStateOf<Set<String>?>(null) }
+    val list = buckets
+    if (list == null) {
+        Box(modifier.fillMaxWidth().padding(Tokens.Space.xl), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val chosen = selected ?: g.settings.buckets.ifEmpty { PhoneMedia.defaultBuckets(list) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+        Text(
+            "New photos and videos in these folders back up automatically. Camera, screenshots and WhatsApp media are chosen for you.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (list.isEmpty()) Notice("No photos or videos found on this phone yet. You can come back here later from Backup.")
+        list.forEach { b ->
+            val on = b.id in chosen
+            ListItem(
+                leadingContent = {
+                    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.size(48.dp)) {
+                        b.cover?.let { AsyncImage(LocalThumb(it, 128), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                    }
+                },
+                headlineContent = { Text(b.name) },
+                supportingContent = { Text("${b.path} · ${b.count} items") },
+                trailingContent = { Checkbox(checked = on, onCheckedChange = null) },
+                modifier = Modifier.clickable(role = Role.Checkbox) { selected = if (on) chosen - b.id else chosen + b.id },
+            )
+        }
+        Button(onClick = {
+            if (chosen != g.settings.buckets) {
+                g.settings.buckets = chosen
+                g.settings.mediaGenerations = emptySet() // rescan everything in the new set (done items are skipped)
+            }
+            onSaved()
+        }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(saveLabel) }
+    }
+}
+
+@Composable
+private fun DoneStep(onDone: () -> Unit) {
+    val extra = LocalExtraColors.current
+    Column(
+        Modifier.fillMaxSize().padding(Tokens.Space.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg, Alignment.CenterVertically),
+    ) {
+        Icon(Icons.Filled.CheckCircle, null, Modifier.size(72.dp), tint = extra.success)
+        Text("You're all set", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        Text(
+            "Your first backup has started. You can close the app: new photos back up on their own over Wi-Fi.",
+            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(onClick = onDone, modifier = Modifier.widthIn(min = 240.dp).height(52.dp)) { Text("Open my photos") }
+    }
+}
