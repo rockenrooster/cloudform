@@ -1,0 +1,223 @@
+package io.github.rockenrooster.cloudform.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.rockenrooster.cloudform.BuildConfig
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.formatBytes
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import io.github.rockenrooster.cloudform.work.Scheduler
+import io.github.rockenrooster.cloudform.work.Updater
+import kotlinx.coroutines.launch
+
+private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen() {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val s = g.settings
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val device by g.backup.device.collectAsStateWithLifecycle()
+    var confirmSignOut by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            )
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+            Section("Server")
+            ListItem(
+                headlineContent = { Text(s.serverName.ifEmpty { "Cloudform" }) },
+                supportingContent = { Text("${s.serverUrl}\nSigned in as ${s.userName}" + (device?.deviceName?.let { " · this phone is “$it”" } ?: "")) },
+            )
+
+            Section("Backup")
+            Toggle("Back up over mobile data", "Off: backups wait for Wi-Fi.", s.backupMobileData) {
+                s.backupMobileData = it
+                Scheduler.ensure(ctx)
+            }
+            Toggle("Only while charging", "Saves battery during big first backups.", s.backupChargingOnly) {
+                s.backupChargingOnly = it
+                Scheduler.ensure(ctx)
+            }
+            Link(Icons.Outlined.CloudSync, "Backup status", "What's backed up, what's waiting, and why") { nav.navigate("backup") }
+            Link(Icons.Outlined.Folder, "Phone folders", "${s.buckets.size} folder(s) back up") { nav.navigate("phone-folders") }
+            Link(Icons.Outlined.BatteryChargingFull, "Battery checklist", "Keep your phone from stopping backups") { nav.navigate("battery") }
+
+            Section("Viewing")
+            Choice("Photos on Wi-Fi", qualities, s.qualityWifi) { s.qualityWifi = it }
+            Choice("Photos on mobile data", qualities, s.qualityMobile) { s.qualityMobile = it }
+            Steps("Load ahead on Wi-Fi", s.prefetchWifi) { s.prefetchWifi = it }
+            Steps("Load ahead on mobile data", s.prefetchMobile) { s.prefetchMobile = it }
+            Text(
+                "Videos always play at full quality, straight from your PC.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs),
+            )
+            Choice("Theme", listOf("dark" to "Dark", "light" to "Light", "system" to "Like the phone"), s.theme) { s.theme = it }
+
+            Section("App")
+            AppUpdates()
+
+            HorizontalDivider(Modifier.padding(vertical = Tokens.Space.md))
+            ListItem(
+                headlineContent = { Text("Sign out of this phone", color = LocalExtraColors.current.danger) },
+                supportingContent = { Text("Photos already on your PC stay there.") },
+                leadingContent = { Icon(Icons.AutoMirrored.Outlined.Logout, null, tint = LocalExtraColors.current.danger) },
+                modifier = Modifier.clickable { confirmSignOut = true },
+            )
+        }
+    }
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("This phone stops backing up until you pair it again. Nothing is deleted on your PC or this phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    scope.launch { g.session.signOut() }
+                }) { Text("Sign out") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun AppUpdates() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by Updater.state.collectAsStateWithLifecycle()
+    Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+        Text("Cloudform ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        when (val st = state) {
+            is Updater.State.Available -> {
+                Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")
+                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update) } }) {
+                    Icon(Icons.Outlined.SystemUpdate, null)
+                    Text("  Update now")
+                }
+            }
+            is Updater.State.Downloading -> {
+                Text("Downloading ${st.update.versionName}…")
+                LinearProgressIndicator(progress = { if (st.total > 0) st.done.toFloat() / st.total else 0f })
+            }
+            Updater.State.Installing -> Text("Installing… Cloudform restarts by itself.")
+            Updater.State.NeedsPermission -> {
+                Text("Android needs your OK once before Cloudform can update itself.")
+                Button(onClick = { ctx.startActivity(Updater.unknownSourcesIntent(ctx)) }) { Text("Allow updates") }
+            }
+            Updater.State.Checking -> Text("Checking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Updater.State.UpToDate -> Text("You have the newest version.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is Updater.State.Failed -> Text(st.message, color = LocalExtraColors.current.warning)
+            Updater.State.Idle -> Text("Updates install by themselves after your PC updates.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (state !is Updater.State.Downloading && state !is Updater.State.Installing) {
+            OutlinedButton(onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = Tokens.Space.lg, top = Tokens.Space.xl, bottom = Tokens.Space.xs).semantics { heading() },
+    )
+}
+
+@Composable
+private fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(body) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
+        modifier = Modifier.clickable { onChange(!checked) },
+    )
+}
+
+@Composable
+private fun Link(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(body) },
+        leadingContent = { Icon(icon, null) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Choice(title: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+    Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+            options.forEach { (key, label) ->
+                FilterChip(selected = value == key, onClick = { onPick(key) }, label = { Text(label) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Steps(title: String, value: Int, onChange: (Int) -> Unit) {
+    Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs)) {
+        Text("$title: $value screen${if (value == 1) "" else "s"}", style = MaterialTheme.typography.bodyLarge)
+        Slider(value = value.toFloat(), onValueChange = { onChange(it.toInt()) }, valueRange = 0f..5f, steps = 4)
+    }
+}

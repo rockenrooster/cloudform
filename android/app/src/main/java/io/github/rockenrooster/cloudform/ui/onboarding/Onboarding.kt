@@ -299,14 +299,16 @@ private fun SignInStep(onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun handle(r: LoginResult) = when (r) {
-        is LoginResult.Paired -> g.session.save(r.pairing)
-        is LoginResult.MfaRequired -> {
-            mfaToken = r.mfaToken
-            methods = r.methods
-            recovery = "totp" !in r.methods && "recovery" in r.methods
-            if ("totp" !in r.methods && "recovery" !in r.methods) {
-                error = "This account signs in with a passkey. Pair with the QR code from the web app instead."
+    fun handle(r: LoginResult) {
+        when (r) {
+            is LoginResult.Paired -> g.session.save(r.pairing)
+            is LoginResult.MfaRequired -> {
+                mfaToken = r.mfaToken
+                methods = r.methods
+                recovery = "totp" !in r.methods && "recovery" in r.methods
+                if ("totp" !in r.methods && "recovery" !in r.methods) {
+                    error = "This account signs in with a passkey. Pair with the QR code from the web app instead."
+                }
             }
         }
     }

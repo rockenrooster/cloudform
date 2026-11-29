@@ -46,7 +46,9 @@ class Graph(val app: Application) {
     val settings = Settings(app)
 
     /** Loads libcf_ffi.so and opens the core database (cheap; first use is on app start). */
-    val core: CloudformCore by lazy { CloudformCore(app.filesDir.absolutePath) }
+    val core: CloudformCore by lazy {
+        CloudformCore(app.filesDir.absolutePath).also { it.setAppInfo(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()) }
+    }
 
     val session = Session(this)
 

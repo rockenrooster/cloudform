@@ -314,7 +314,7 @@ object Scheduler {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .apply { if (!s.backupMobileData) addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
             .build()
-        val pendingBytes = ctx.graph.backup.queue.value?.pendingBytes?.toLong() ?: JobInfo.NETWORK_BYTES_UNKNOWN
+        val pendingBytes = ctx.graph.backup.queue.value?.pendingBytes?.toLong() ?: JobInfo.NETWORK_BYTES_UNKNOWN.toLong()
         val job = JobInfo.Builder(JOB_BACKUP_NOW, ComponentName(ctx, BackupJobService::class.java))
             .setUserInitiated(true)
             .setRequiredNetwork(net)

@@ -67,6 +67,7 @@ pub fn start(app: &Arc<App>) {
                 if let Err(e) = evict_previews(&app).await {
                     tracing::warn!("preview eviction: {e:#}");
                 }
+                scanner::retry_transient(&app).await;
             }
         }
     });

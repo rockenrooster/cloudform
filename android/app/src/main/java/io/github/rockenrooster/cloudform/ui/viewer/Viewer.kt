@@ -145,8 +145,6 @@ class ViewerController {
     }
 }
 
-val LocalViewer = staticCompositionLocalOf<ViewerController> { error("No viewer") }
-
 private fun easing(c: FloatArray) = CubicBezierEasing(c[0], c[1], c[2], c[3])
 private val Emphasized = easing(Tokens.Motion.easeEmphasized)
 private val Standard = easing(Tokens.Motion.easeStandard)

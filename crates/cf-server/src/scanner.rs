@@ -179,10 +179,26 @@ fn skip_dir(name: &str) -> bool {
         || name == "#recycle"
 }
 
+/// Retries items whose worker crashed or timed out last time (and, at startup, ones interrupted
+/// by a stop before this fix existed).
+pub async fn retry_transient(app: &Arc<App>) {
+    let _ = app
+        .cache
+        .write(|c| {
+            c.execute("UPDATE items SET work = 1 WHERE work = 3 OR (work = 2 AND error LIKE 'media worker failed%')", [])?;
+            Ok(())
+        })
+        .await;
+    app.scanner.wake();
+}
+
 /// Starts watchers, the processing loop, and the first full scan of every library.
 pub fn start(app: &Arc<App>) {
     let a = app.clone();
-    tokio::spawn(async move { process_loop(a).await });
+    tokio::spawn(async move {
+        retry_transient(&a).await;
+        process_loop(a).await
+    });
     let a = app.clone();
     tokio::spawn(async move {
         let libs = match a.state.read(library::all).await {
@@ -853,6 +869,17 @@ async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
     let out = app.media.thumb_path(&job.uid, settings.format);
     let generation = app.cache.read(thumb_gen).await.unwrap_or(1);
     let result = app.media.process(&path, spec, &out, false).await;
+    // A worker that crashed, timed out or was stopped with the server says nothing about the file:
+    // try again later (work = 3) instead of marking it unreadable.
+    let transient = matches!(&result, Err(e) if format!("{e:#}").starts_with("media worker failed"));
+    if transient && app.shutdown.is_cancelled() {
+        return Ok(());
+    }
+    // A file whose pixels can't be decoded still gets its date and size, so it sorts correctly.
+    let fallback = match (&result, transient) {
+        (Err(_), false) => app.media.probe(&path).await,
+        _ => None,
+    };
     let app2 = app.clone();
     let uid = job.uid.clone();
     let ok = result.is_ok();
@@ -894,8 +921,32 @@ async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
                         ],
                     )?;
                 }
+                Err(e) if transient => {
+                    c.execute("UPDATE items SET work = 3, error = ?2 WHERE uid = ?1", params![uid, format!("{e:#}")])?;
+                }
                 Err(e) => {
                     c.execute("UPDATE items SET work = 2, error = ?2, seq = ?3 WHERE uid = ?1", params![uid, format!("{e:#}"), seq])?;
+                    if let Some(m) = fallback {
+                        let taken = m.taken_at.unwrap_or(job.mtime);
+                        let tz = m.tz_offset_min.unwrap_or_else(|| local_offset(taken));
+                        c.execute(
+                            "UPDATE items SET taken_at = ?2, tz = ?3, month = ?4, date_source = ?5, width = ?6, height = ?7,
+                               duration_ms = ?8, camera = ?9, lat = ?10, lon = ?11 WHERE uid = ?1",
+                            params![
+                                uid,
+                                taken,
+                                tz,
+                                month_key(taken, tz),
+                                m.date_source,
+                                m.width,
+                                m.height,
+                                m.duration_ms.map(|d| d as i64),
+                                m.camera,
+                                m.lat,
+                                m.lon
+                            ],
+                        )?;
+                    }
                 }
             }
             Ok(())
