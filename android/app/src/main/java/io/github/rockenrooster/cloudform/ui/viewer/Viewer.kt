@@ -443,7 +443,8 @@ private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: 
                     contentDescription = describe(item)
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            // Keep the player's time bar clear of the viewer's action row.
+            modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 96.dp),
         )
     }
 }

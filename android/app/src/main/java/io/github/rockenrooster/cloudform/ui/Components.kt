@@ -165,9 +165,11 @@ fun formatBytes(bytes: Long): String = when {
 }
 
 /** Date taken, in the local time where it was taken when the offset is known. */
+/** Date and time as they were where the photo was taken (no raw UTC offset in the text). */
 fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle.MEDIUM): String {
     val zone = tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()
-    return DateTimeFormatter.ofLocalizedDateTime(style).withZone(zone).format(Instant.ofEpochMilli(takenAt))
+    val local = Instant.ofEpochMilli(takenAt).atZone(zone).toLocalDateTime()
+    return DateTimeFormatter.ofLocalizedDateTime(style, FormatStyle.SHORT).format(local)
 }
 
 fun formatDay(takenAt: Long, tzMinutes: Int?): String {

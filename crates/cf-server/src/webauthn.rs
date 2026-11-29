@@ -273,7 +273,7 @@ mod tests {
         let rp = "photos.example.com";
         let origin = "https://photos.example.com";
         let sk = SigningKey::from_bytes(&[7u8; 32].into()).unwrap();
-        let pt = sk.verifying_key().to_encoded_point(false);
+        let pt = sk.verifying_key().to_sec1_point(false);
         let cose = Value::Map(vec![
             (Value::Integer(1.into()), Value::Integer(2.into())),
             (Value::Integer(3.into()), Value::Integer((-7).into())),

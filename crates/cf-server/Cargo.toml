@@ -51,7 +51,7 @@ file-id = "0.2"
 ipnet = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ciborium = "0.2"
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 crc32fast = "1"
