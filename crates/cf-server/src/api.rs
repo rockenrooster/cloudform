@@ -1587,7 +1587,7 @@ async fn pair_code(
             Ok(())
         })
         .await?;
-    let server_url = net::base_url(&app, &headers, &caller.client);
+    let server_url = net::link_base_url(&app, &headers, &caller.client);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let pair_url = format!(
         "cloudform://pair?server={}&code={}",

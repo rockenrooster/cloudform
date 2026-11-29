@@ -134,6 +134,37 @@ pub fn base_url(app: &App, headers: &HeaderMap, client: &Client) -> String {
     format!("{}://{}", if client.https { "https" } else { "http" }, host)
 }
 
+/// Base URL for links other devices open (pairing QR codes, the app download, share links).
+/// When no public address is set and the browser used `localhost`, phones can't reach that, so the
+/// PC's LAN address is used instead.
+pub fn link_base_url(app: &App, headers: &HeaderMap, client: &Client) -> String {
+    let base = base_url(app, headers, client);
+    let Ok(mut u) = url::Url::parse(&base) else {
+        return base;
+    };
+    let loopback = match u.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match lan_ip() {
+        Some(ip) if loopback && u.set_ip_host(ip).is_ok() => {
+            u.as_str().trim_end_matches('/').to_string()
+        }
+        _ => base,
+    }
+}
+
+/// This PC's address on the local network (the interface the default route uses). Nothing is sent:
+/// connecting a UDP socket only asks the OS which source address it would use.
+fn lan_ip() -> Option<IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

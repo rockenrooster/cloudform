@@ -209,7 +209,7 @@ async fn share_info(
     headers: &HeaderMap,
     client: &net::Client,
 ) -> ApiResult<ShareInfo> {
-    let base = net::base_url(app, headers, client);
+    let base = net::link_base_url(app, headers, client);
     let (count, cover, cover_v) = match owner_caller(app, s.owner_id).await? {
         Some(owner) => {
             let items = share_items(app, s, &owner).await.unwrap_or_default();
