@@ -27,7 +27,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm run build
         working-directory: web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-build
           path: web/build
@@ -68,7 +68,7 @@ jobs:
           CLOUDFORM_KEY_ALIAS: ${{ secrets.CLOUDFORM_KEY_ALIAS }}
           CLOUDFORM_KEY_PASSWORD: ${{ secrets.CLOUDFORM_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${GITHUB_REF_NAME#v}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: apk
           path: android/app/build/outputs/apk/release/app-release.apk
@@ -82,11 +82,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-build
           path: web/build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: apk
           path: apk

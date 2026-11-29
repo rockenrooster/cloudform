@@ -41,12 +41,15 @@ pub fn start(app: &Arc<App>) {
                 app.resolve_alert("https").await;
             }
             loop {
+                // Register before checking, so a save between the check and the wait isn't missed.
+                let changed = app.settings_changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if app.settings().https != cfg {
+                    break;
+                }
                 tokio::select! {
-                    _ = app.settings_changed.notified() => {
-                        if app.settings().https != cfg {
-                            break;
-                        }
-                    }
+                    _ = changed => {}
                     _ = app.shutdown.cancelled() => return,
                 }
             }

@@ -39,7 +39,7 @@ jobs:
         run: cargo install cargo-fuzz --locked
       - name: Fuzz for two minutes
         run: cargo fuzz run media_parsers -- -max_total_time=120 -rss_limit_mb=2048
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-crash
@@ -96,7 +96,7 @@ jobs:
       - name: Build
         working-directory: android
         run: ./gradlew assembleDebug --no-configuration-cache
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cloudform-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk

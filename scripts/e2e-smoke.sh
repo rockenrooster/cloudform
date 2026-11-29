@@ -174,7 +174,7 @@ curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c[
 pass "built-in HTTPS: serves the cached certificate, Secure cookies, health"
 https_settings True "nocert.example.com"
 for _ in $(seq 1 40); do curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert [c for c in d['checks'] if c['id']=='https'][0]['level']=='error'" 2>/dev/null && break; sleep 0.25; done
-curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error', c" || fail "certificate failure not reported"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error' and 'listen' not in c['detail'], c" || fail "certificate failure not reported (or the listener didn't restart)"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='HTTPS certificate' for a in d), d" || fail "no certificate alert"
 https_settings False "$DOMAIN"
 sleep 3

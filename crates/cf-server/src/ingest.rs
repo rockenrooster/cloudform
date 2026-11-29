@@ -994,7 +994,12 @@ pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
         })?;
         let mut res = SelfCheckResult { at: now_ms(), ..Default::default() };
         let mut seen = std::collections::HashSet::new();
+        // ponytail: fixed nightly read budget; scale it with the library if 20 GB samples too little.
+        let mut budget: u64 = 20_000_000_000;
         for (hash, lib_id, rel, received) in rows {
+            if budget == 0 {
+                break;
+            }
             let Some(lib) = libs.iter().find(|l| l.id == lib_id && l.online()) else {
                 continue;
             };
@@ -1010,6 +1015,7 @@ pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
                 continue;
             };
             res.checked += 1;
+            budget = budget.saturating_sub(md.len());
             match fsutil::hash_file(&path) {
                 Ok(h) if h == hash => {}
                 Ok(_) if fsutil::mtime_ms(&md) > received => res.edited += 1,
