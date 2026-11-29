@@ -53,7 +53,11 @@ target\release\cloudform.exe serve --data-dir .\data --listen 0.0.0.0:8420
 ```
 
 Open `http://localhost:8420` on the PC for the first-run wizard (library folders, account, two-step
-sign-in, phone pairing). To run it as a service that starts at boot, from an administrator terminal:
+sign-in, phone pairing).
+
+To install it as a service that starts at boot, double-click `cloudform.exe` (from a release zip or
+`target\release`): it asks Windows for permission, installs or updates the service, opens the
+firewall for phones, and opens the setup page. The same from an administrator terminal:
 
 ```powershell
 target\release\cloudform.exe install

@@ -89,6 +89,9 @@ enum Cmd {
         common: Common,
         #[arg(long, default_value_os_t = default_install_dir())]
         install_dir: PathBuf,
+        /// Keep the window open on errors (double-click setup).
+        #[arg(long, hide = true)]
+        wait: bool,
     },
     /// Remove the Windows service (keeps your folders and the data folder).
     Uninstall,
@@ -166,10 +169,18 @@ fn init_logs(
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(windows)]
+    if cli.cmd.is_none() && service::launched_from_explorer() {
+        return double_click_setup();
+    }
     let cmd = cli.cmd.unwrap_or(Cmd::Serve {
         common: Common {
-            data_dir: default_data_dir(),
-            listen: "0.0.0.0:8420".parse()?,
+            data_dir: std::env::var_os("CLOUDFORM_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_data_dir),
+            listen: std::env::var("CLOUDFORM_LISTEN")
+                .unwrap_or_else(|_| "0.0.0.0:8420".into())
+                .parse()?,
         },
         cache_dir: None,
     });
@@ -224,14 +235,20 @@ fn main() -> Result<()> {
         Cmd::Install {
             common,
             install_dir,
+            wait,
         } => {
             #[cfg(windows)]
             {
-                service::install(&install_dir, &common.data_dir, common.listen)
+                let r = service::install(&install_dir, &common.data_dir, common.listen);
+                if let (true, Err(e)) = (wait, &r) {
+                    println!("\nSetup didn't finish: {e:#}\n\nPress Enter to close.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
+                r
             }
             #[cfg(not(windows))]
             {
-                let _ = (common, install_dir);
+                let _ = (common, install_dir, wait);
                 anyhow::bail!("install is Windows-only")
             }
         }
@@ -349,6 +366,49 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     .await?;
     tracing::info!("Cloudform stopped");
     Ok(app.exit_code.load(Ordering::SeqCst))
+}
+
+/// Double-clicking cloudform.exe installs (or updates) the service, then opens the setup page.
+#[cfg(windows)]
+fn double_click_setup() -> Result<()> {
+    let pause = |msg: &str| {
+        println!("{msg}");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    };
+    println!(
+        "Cloudform {}\n\n\
+         This sets Cloudform up on this PC: it runs in the background, starts with\n\
+         Windows, keeps its data in {}, and phones reach it on port 8420.\n\
+         Your photo folders are never changed by installing.\n",
+        app::VERSION,
+        default_data_dir().display()
+    );
+    println!("Press Enter to install (Windows asks for permission), or close this window.");
+    if std::io::stdin().read_line(&mut String::new())? == 0 {
+        return Ok(()); // no keyboard here: never ask for elevation unattended
+    }
+    match service::run_elevated("install --wait") {
+        Ok(0) => {
+            println!(
+                "Cloudform is running. Opening http://localhost:8420/ to finish setup in your browser."
+            );
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "http://localhost:8420/"])
+                .status();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(())
+        }
+        Ok(code) => {
+            pause(&format!(
+                "Setup didn't finish (code {code}). Press Enter to close."
+            ));
+            Ok(())
+        }
+        Err(e) => {
+            pause(&format!("{e:#}\nPress Enter to close."));
+            Ok(())
+        }
+    }
 }
 
 fn reset_password(data_dir: &std::path::Path, username: &str, reset_mfa: bool) -> Result<()> {

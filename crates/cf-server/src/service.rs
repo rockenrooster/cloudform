@@ -150,6 +150,49 @@ mod imp {
         }
     }
 
+    /// True when Explorer started us (a double-click): nobody else shares our console window.
+    pub fn launched_from_explorer() -> bool {
+        use windows_sys::Win32::System::Console::GetConsoleProcessList;
+        let mut ids = [0u32; 4];
+        // SAFETY: the buffer and its length match.
+        unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 }
+    }
+
+    /// Runs this exe with `args` as administrator (Windows shows its permission prompt) and waits.
+    pub fn run_elevated(args: &str) -> Result<u32> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, INFINITE, WaitForSingleObject,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let exe = wide(std::env::current_exe()?.as_os_str());
+        let (verb, params) = (wide("runas".as_ref()), wide(args.as_ref()));
+        // SAFETY: all-zero is a valid SHELLEXECUTEINFOW; the strings outlive the call.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = 1; // SW_SHOWNORMAL
+        // SAFETY: `info` is fully initialized above.
+        if unsafe { ShellExecuteExW(&mut info) } == 0 || info.hProcess.is_null() {
+            anyhow::bail!("Setup needs administrator permission, and it wasn't given.");
+        }
+        let mut code = 1u32;
+        // SAFETY: hProcess is a live process handle we own (SEE_MASK_NOCLOSEPROCESS).
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hProcess);
+        }
+        Ok(code)
+    }
+
     /// Lets the service account read (or modify) a library folder.
     pub fn grant(path: &Path, write: bool) -> Result<()> {
         icacls(path, if write { "(OI)(CI)M" } else { "(OI)(CI)RX" })?;
