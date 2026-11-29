@@ -1,7 +1,8 @@
 //! Database schemas. Append new migrations; never edit a shipped one.
 
 /// State database: small, precious, snapshotted nightly.
-pub const STATE: &[&str] = &[r#"
+pub const STATE: &[&str] = &[
+    r#"
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE users (
@@ -200,7 +201,23 @@ CREATE TABLE audit (
   action TEXT NOT NULL,
   detail TEXT NOT NULL
 );
-"#];
+"#,
+    r#"
+-- How each library tells files apart, decided once: 'file' (file ids survive renames: normal
+-- NTFS/ReFS drives) or 'path' (drive pools and others). Never switches back to 'file'.
+ALTER TABLE libraries ADD COLUMN id_mode TEXT;
+
+-- Photos whose id isn't derived from their current path (renamed or moved while tracked by
+-- path), so a rebuilt cache gives them the same id and they stay in albums, hearts and links.
+CREATE TABLE path_ids (
+  library_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  PRIMARY KEY (library_id, path)
+);
+CREATE INDEX path_ids_uid ON path_ids(uid);
+"#,
+];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.
 pub const CACHE: &[&str] = &[r#"

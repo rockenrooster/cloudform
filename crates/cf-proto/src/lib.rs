@@ -334,6 +334,10 @@ pub struct LibraryInfo {
     pub item_count: u64,
     pub free_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
+    /// How photos are told apart on this drive, once the first scan decided: `false` on normal
+    /// NTFS/ReFS drives (file ids), `true` on drive pools and others (path, with renames matched).
+    #[serde(default)]
+    pub tracked_by_path: Option<bool>,
 }
 
 /// `PATCH /api/v1/admin/libraries/{id}`.

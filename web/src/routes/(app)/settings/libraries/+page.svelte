@@ -108,6 +108,13 @@
 					</p>
 					<p class="truncate font-code text-caption text-muted" title={l.path ?? ''}>{l.path}</p>
 					<p class="hint mt-1">{plural(l.item_count, 'photo')} and videos{l.online ? '' : ' · plug the drive back in; backups to it are paused until then'}</p>
+					{#if l.tracked_by_path != null}
+						<p class="hint mt-0.5" title="Albums, hearts and share links follow photos you rename or move in Explorer either way.">
+							{l.tracked_by_path
+								? 'Drive pool or similar: renamed photos are matched by name, size and date'
+								: 'Normal drive: renamed photos are followed by their file ID'}
+						</p>
+					{/if}
 					{#if l.total_bytes && l.free_bytes != null}
 						<div class="mt-2 h-1.5 max-w-sm overflow-hidden rounded-full bg-surface3">
 							<div class="h-full rounded-full {l.free_bytes / l.total_bytes < 0.1 ? 'bg-warning' : 'bg-primary'}" style:width="{(1 - l.free_bytes / l.total_bytes) * 100}%"></div>

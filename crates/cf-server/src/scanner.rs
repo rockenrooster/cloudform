@@ -48,6 +48,15 @@ impl Scanner {
         self.wake.notify_one();
     }
 
+    /// `Some(true)` when a library's photos are tracked by path (see `ids_stable`).
+    pub fn tracked_by_path(&self, lib_id: i64) -> Option<bool> {
+        self.stable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&lib_id)
+            .map(|s| !s)
+    }
+
     pub fn is_scanning(&self) -> bool {
         !self
             .scanning
@@ -89,9 +98,13 @@ pub fn path_uid(lib_id: i64, rel: &str) -> String {
     blake3::hash(format!("path:{lib_id}/{rel}").as_bytes()).to_hex()[..32].to_string()
 }
 
-/// Do file ids on this library's drive survive renames? Real NTFS and ReFS do; some drivers that
-/// present themselves as NTFS (drive pools) don't. Writable libraries are probed for real;
-/// read-only ones trust the volume's capability flags.
+/// Do file ids on this library's drive survive renames? Normal NTFS and ReFS drives: yes, and a
+/// photo's id is its file id. Drive pools (e.g. StableBit DrivePool, which presents itself as
+/// NTFS) and other file systems: no, and a photo is tracked by path, with renames carried over.
+///
+/// Decided once per library and remembered: switching from paths to file ids would give every
+/// photo a new id (dropping it from albums and hearts), so that never happens. The other way is
+/// safe and happens if a drive stops keeping file ids.
 pub fn ids_stable(app: &App, lib: &Library) -> bool {
     if let Some(v) = app
         .scanner
@@ -102,12 +115,53 @@ pub fn ids_stable(app: &App, lib: &Library) -> bool {
     {
         return *v;
     }
-    let v = volume_looks_stable(&lib.path) && (!lib.writable || probe_ids(lib));
-    if !v {
-        tracing::info!(
-            "{}: file ids change on rename on this drive; tracking files by path",
-            lib.name
-        );
+    let id = lib.id;
+    let stored: Option<String> = app
+        .state
+        .read_blocking(move |c| {
+            Ok(
+                c.query_row("SELECT id_mode FROM libraries WHERE id = ?1", [id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()?
+                .flatten(),
+            )
+        })
+        .unwrap_or(None);
+    // Some(false): this drive doesn't keep file ids; None: couldn't tell right now.
+    let detect = || -> Option<bool> {
+        if !volume_looks_stable(&lib.path) {
+            return Some(false);
+        }
+        if !lib.writable {
+            return Some(true);
+        }
+        probe_ids(lib)
+    };
+    let v = match stored.as_deref() {
+        Some("path") => false,
+        Some("file") => detect() != Some(false),
+        _ => detect().unwrap_or(false),
+    };
+    if stored.as_deref() != Some(if v { "file" } else { "path" }) {
+        if !v {
+            tracing::info!(
+                "{}: file ids don't survive renames on this drive (a drive pool?); tracking files by path",
+                lib.name
+            );
+            // Keep the ids photos have now, whatever they were derived from.
+            if let Err(e) = snapshot_ids(app, lib.id) {
+                tracing::warn!("{}: saving photo ids: {e:#}", lib.name);
+            }
+        }
+        let mode = if v { "file" } else { "path" };
+        let _ = app.state.write_blocking(move |c| {
+            c.execute(
+                "UPDATE libraries SET id_mode = ?2 WHERE id = ?1",
+                params![id, mode],
+            )?;
+            Ok(())
+        });
     }
     app.scanner
         .stable
@@ -117,11 +171,10 @@ pub fn ids_stable(app: &App, lib: &Library) -> bool {
     v
 }
 
-fn probe_ids(lib: &Library) -> bool {
+/// Renames a scratch file in the library and compares its file id before and after.
+fn probe_ids(lib: &Library) -> Option<bool> {
     let dir = lib.tmp_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
-    }
+    std::fs::create_dir_all(&dir).ok()?;
     let tag = crate::app::random_hex(6);
     let (a, b) = (
         dir.join(format!("idprobe-{tag}-a")),
@@ -133,11 +186,87 @@ fn probe_ids(lib: &Library) -> bool {
         std::fs::rename(&a, &b).ok()?;
         let two = file_id::get_file_id(&b).ok()?;
         Some(one == two)
-    })()
-    .unwrap_or(false);
+    })();
     let _ = std::fs::remove_file(&a);
     let _ = std::fs::remove_file(&b);
     same
+}
+
+/// Writes every photo's current id into `path_ids`, for a library that starts tracking by path.
+fn snapshot_ids(app: &App, lib_id: i64) -> Result<()> {
+    let rows: Vec<(String, String)> = app.cache.read_blocking(|c| {
+        let mut st = c.prepare("SELECT uid, path FROM items WHERE library_id = ?1")?;
+        let rows = st.query_map([lib_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    })?;
+    app.state.write_blocking(|c| {
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM path_ids WHERE library_id = ?1", [lib_id])?;
+        for (uid, path) in &rows {
+            if *uid != path_uid(lib_id, path) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO path_ids(library_id, path, uid) VALUES (?1, ?2, ?3)",
+                    params![lib_id, path, uid],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Records where photos went (`uid` now at `path`), so a rebuilt cache finds them under the same
+/// id. Only ids that differ from what the path alone would give need a row.
+async fn remap(app: &Arc<App>, lib_id: i64, moved: Vec<(String, String)>) -> Result<()> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    app.state
+        .write(move |c| {
+            let tx = c.transaction()?;
+            for (uid, path) in &moved {
+                tx.execute("DELETE FROM path_ids WHERE uid = ?1", [uid])?;
+                tx.execute(
+                    "DELETE FROM path_ids WHERE library_id = ?1 AND path = ?2",
+                    params![lib_id, path],
+                )?;
+                if *uid != path_uid(lib_id, path) {
+                    tx.execute(
+                        "INSERT INTO path_ids(library_id, path, uid) VALUES (?1, ?2, ?3)",
+                        params![lib_id, path, uid],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+}
+
+/// Drops the recorded places of photos that are gone.
+async fn forget(app: &Arc<App>, uids: Vec<String>) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    app.state
+        .write(move |c| {
+            let tx = c.transaction()?;
+            for u in &uids {
+                tx.execute("DELETE FROM path_ids WHERE uid = ?1", [u])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+}
+
+/// Recorded ids by path for one library (see `remap`).
+fn mapped_ids(app: &App, lib_id: i64) -> Result<HashMap<String, String>> {
+    app.state.read_blocking(|c| {
+        let mut st = c.prepare("SELECT path, uid FROM path_ids WHERE library_id = ?1")?;
+        let rows = st.query_map([lib_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    })
 }
 
 #[cfg(windows)]
@@ -207,6 +336,23 @@ fn existing_uid(app: &App, lib_id: i64, rel: &str) -> Option<String> {
         })
         .ok()
         .flatten()
+}
+
+/// The id a file at `rel` already has: its row in the cache, else the id recorded for its path.
+fn known_uid(app: &App, lib_id: i64, rel: &str) -> Option<String> {
+    existing_uid(app, lib_id, rel).or_else(|| {
+        app.state
+            .read_blocking(|c| {
+                Ok(c.query_row(
+                    "SELECT uid FROM path_ids WHERE library_id = ?1 AND path = ?2",
+                    params![lib_id, rel],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+            .ok()
+            .flatten()
+    })
 }
 
 /// Folders never indexed: Cloudform's own, hidden tool folders, recycle bins.
@@ -427,10 +573,12 @@ async fn carry_over(
     Ok(())
 }
 
-/// Rewrites the paths of rows at `from` (a file) or below it (a folder) to `to`, keeping uids.
+/// Rewrites the paths of rows at `from` (a file) or below it (a folder) to `to`, keeping uids,
+/// and records the new places so they survive a cache rebuild.
 async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()> {
     let (app2, from, to) = (app.clone(), from.to_string(), to.to_string());
-    app.cache
+    let moved = app
+        .cache
         .write(move |c| {
             let rows: Vec<(String, String)> = {
                 let mut st = c.prepare(
@@ -441,6 +589,7 @@ async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<
                 rows.collect::<Result<_, _>>()?
             };
             let tx = c.transaction()?;
+            let mut moved = Vec::with_capacity(rows.len());
             for (uid, path) in rows {
                 let new_path = format!("{to}{}", &path[from.len()..]);
                 let (dir, name) = match new_path.rsplit_once('/') {
@@ -452,11 +601,13 @@ async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<
                     "UPDATE items SET path = ?2, dir = ?3, name = ?4, seq = ?5 WHERE uid = ?1",
                     params![uid, new_path, dir, name, app2.next_seq()],
                 )?;
+                moved.push((uid, new_path));
             }
             tx.commit()?;
-            Ok(())
+            Ok(moved)
         })
-        .await
+        .await?;
+    remap(app, lib_id, moved).await
 }
 
 /// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
@@ -633,7 +784,7 @@ pub async fn index_one(
         let existing = if stable {
             None
         } else {
-            existing_uid(&app3, lib2.id, &rel3)
+            known_uid(&app3, lib2.id, &rel3)
         };
         stat(&lib2, &path, stable, existing)
     })
@@ -675,7 +826,8 @@ async fn current_gen(app: &Arc<App>, lib_id: i64) -> i64 {
 /// Removes the row for `rel`, or every row below it when `rel` was a folder.
 pub async fn remove_prefix(app: &Arc<App>, lib_id: i64, rel: &str) -> Result<()> {
     let (app2, rel) = (app.clone(), rel.to_string());
-    app.cache
+    let gone = app
+        .cache
         .write(move |c| {
             let prefix = format!("{rel}/");
             let uids: Vec<String> = {
@@ -686,13 +838,14 @@ pub async fn remove_prefix(app: &Arc<App>, lib_id: i64, rel: &str) -> Result<()>
                 rows.collect::<Result<_, _>>()?
             };
             let tx = c.transaction()?;
-            for u in uids {
-                delete_uid(&tx, &app2, &u)?;
+            for u in &uids {
+                delete_uid(&tx, &app2, u)?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(uids)
         })
-        .await
+        .await?;
+    forget(app, gone).await
 }
 
 /// Walks one subtree and indexes every media file in it (no deletions).
@@ -726,7 +879,7 @@ async fn scan_tree(
             let existing = if stable {
                 None
             } else {
-                rel_of(&lib2.path, e.path()).and_then(|r| existing_uid(&app2, lib2.id, &r))
+                rel_of(&lib2.path, e.path()).and_then(|r| known_uid(&app2, lib2.id, &r))
             };
             if let Some(f) = stat(&lib2, e.path(), stable, existing) {
                 batch.push(f);
@@ -814,7 +967,8 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
     let started = std::time::Instant::now();
     let generation = now_ms();
     let (app2, lib2) = (app.clone(), lib.clone());
-    let (count, removed) = tokio::task::spawn_blocking(move || -> Result<(u64, u64)> {
+    type Outcome = (u64, Vec<String>, Vec<(String, String)>);
+    let (count, removed, carried) = tokio::task::spawn_blocking(move || -> Result<Outcome> {
         let existing: HashMap<String, (String, u64, i64)> = app2.cache.read_blocking(|c| {
             let mut st =
                 c.prepare("SELECT path, uid, size, mtime FROM items WHERE library_id = ?1")?;
@@ -828,6 +982,12 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         })?;
         let origins = ledger_origins(&app2, lib2.id)?;
         let stable = ids_stable(&app2, &lib2);
+        // Ids recorded for renamed photos (drives tracked by path), for when the cache is new.
+        let mapped = if stable {
+            HashMap::new()
+        } else {
+            mapped_ids(&app2, lib2.id)?
+        };
         let mut fresh: Vec<Found> = vec![];
         let mut seen = vec![];
         let mut seen_paths: HashSet<String> = HashSet::new();
@@ -867,7 +1027,10 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
                     seen.push(uid.clone())
                 }
                 other => {
-                    if let Some(f) = stat(&lib2, e.path(), stable, other.map(|o| o.0.clone())) {
+                    let known = other
+                        .map(|o| o.0.clone())
+                        .or_else(|| mapped.get(&rel).cloned());
+                    if let Some(f) = stat(&lib2, e.path(), stable, known) {
                         fresh.push(f);
                     }
                 }
@@ -880,6 +1043,7 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         if !root_ok || !lib2.online() {
             anyhow::bail!("library became unavailable during the scan; nothing was removed");
         }
+        let mut carried = vec![];
         if !stable {
             // Files renamed or moved while Cloudform wasn't watching keep their uid.
             let mut lost: Lost<String> = HashMap::new();
@@ -894,6 +1058,7 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
             for f in fresh.iter_mut().filter(|f| !existing.contains_key(&f.rel)) {
                 let name = f.rel.rsplit('/').next().unwrap_or(&f.rel).to_string();
                 if let Some(uid) = take_match(&mut lost, &name, f.size, f.mtime) {
+                    carried.push((uid.clone(), f.rel.clone()));
                     f.uid = uid;
                 }
             }
@@ -914,18 +1079,21 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
                 delete_uid(&tx, &app2, u)?;
             }
             tx.commit()?;
-            Ok(stale.len() as u64)
+            Ok(stale)
         })?;
-        Ok((count, removed))
+        Ok((count, removed, carried))
     })
     .await??;
+    let removed_n = removed.len();
+    forget(app, removed).await?;
+    remap(app, lib.id, carried).await?;
     app.scanner
         .last_full_scan
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(lib.id, generation);
     tracing::info!(
-        "scanned {}: {count} media files, {removed} removed, in {:.1}s",
+        "scanned {}: {count} media files, {removed_n} removed, in {:.1}s",
         lib.name,
         started.elapsed().as_secs_f32()
     );

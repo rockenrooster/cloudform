@@ -229,6 +229,8 @@ export interface LibraryInfo {
 	item_count: number;
 	free_bytes: number | null;
 	total_bytes: number | null;
+	/** Decided by the first scan: true on drive pools and others (tracked by path), false on normal drives. */
+	tracked_by_path?: boolean | null;
 }
 
 export interface LibraryPatch {

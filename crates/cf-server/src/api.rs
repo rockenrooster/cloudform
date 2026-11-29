@@ -134,7 +134,7 @@ async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<S
     }))
 }
 
-pub fn library_info(lib: &Library, count: u64, admin: bool) -> LibraryInfo {
+pub fn library_info(app: &App, lib: &Library, count: u64, admin: bool) -> LibraryInfo {
     let space = crate::fsutil::disk_space(&lib.path);
     LibraryInfo {
         id: lib.id,
@@ -145,6 +145,7 @@ pub fn library_info(lib: &Library, count: u64, admin: bool) -> LibraryInfo {
         item_count: count,
         free_bytes: space.map(|s| s.0),
         total_bytes: space.map(|s| s.1),
+        tracked_by_path: app.scanner.tracked_by_path(lib.id),
     }
 }
 
@@ -165,6 +166,7 @@ async fn library_infos(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<Library
         .filter(|l| caller.can_see(l.id))
         .map(|l| {
             library_info(
+                app,
                 l,
                 counts.get(&l.id).copied().unwrap_or(0),
                 caller.user.is_admin,
@@ -1183,7 +1185,7 @@ async fn add_library(
         s.backup.default_library_id = Some(lib.id);
         app.save_settings(s).await?;
     }
-    Ok(Json(library_info(&lib, 0, true)))
+    Ok(Json(library_info(&app, &lib, 0, true)))
 }
 
 async fn patch_library(
@@ -1225,7 +1227,7 @@ async fn patch_library(
         lib.name.clone(),
     )
     .await;
-    Ok(Json(library_info(&lib, 0, true)))
+    Ok(Json(library_info(&app, &lib, 0, true)))
 }
 
 async fn delete_library(
@@ -1256,7 +1258,10 @@ async fn delete_library(
         })
         .await?;
     app.state
-        .write(move |c| Ok(c.execute("DELETE FROM libraries WHERE id = ?1", [id])?))
+        .write(move |c| {
+            c.execute("DELETE FROM path_ids WHERE library_id = ?1", [id])?;
+            Ok(c.execute("DELETE FROM libraries WHERE id = ?1", [id])?)
+        })
         .await?;
     let mut s = app.settings();
     if s.backup.default_library_id == Some(id) {

@@ -50,6 +50,12 @@ Favorites and curated albums store item `uid`s, so a uid must survive renames, m
   and renames carry it over: Cloudform's own moves rewrite rows in place, and renames done in Explorer are
   matched by size + modified time (preferring the same name) when the watcher or a rescan sees an old path
   vanish and a new one appear.
+- Every carried-over uid (one that differs from what the path alone gives) is also recorded in the state
+  database (`path_ids`), so deleting the cache still gives renamed photos their old uid.
+- The mode is decided once per library and stored (`libraries.id_mode`). It can go from file IDs to paths
+  (if a drive stops keeping file IDs; every current uid is recorded first) but never back, since that
+  would give every photo a new uid. One server can mix both kinds of drive; the Libraries page shows
+  which one each library uses. `scripts/identity-check.sh` checks both.
 
 Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 
