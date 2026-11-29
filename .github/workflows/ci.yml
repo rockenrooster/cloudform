@@ -26,6 +26,26 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
+  fuzz:
+    name: Fuzz media parsers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz for two minutes
+        run: cargo fuzz run media_parsers -- -max_total_time=120 -rss_limit_mb=2048
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash
+          path: fuzz/artifacts
+          retention-days: 14
+
   deny:
     name: Dependency audit
     runs-on: ubuntu-latest

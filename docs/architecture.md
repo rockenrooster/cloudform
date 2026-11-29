@@ -27,6 +27,7 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cache\metadata.db              disposable index of every media file (delete → rescan rebuilds)
   cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
   logs\                          rotating daily logs
+  acme\                          built-in HTTPS: Let's Encrypt account and certificate (only when turned on)
   snapshots\                     nightly state snapshots (point this at a folder your backups cover)
 <install dir>                    default C:\Program Files\Cloudform
   cloudform.exe                  supervisor (runs as the Windows service)
@@ -63,6 +64,13 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
    `duplicate`.
 4. Only then a ledger row (device, hash) is written and the phone marks the item backed up.
 5. Device tokens cannot delete. Missing drive marker or free space below the floor → pause + alert.
+6. Nightly (after the rescan) a self-check re-reads the newest backups and a random sample of older
+   ones and compares them with the ledger. Content that changed while the file's date did not is
+   damage → alert; edits, moves and deletes made in Explorer are not.
+
+Property tests cover the protocol (chunks resent, interrupted uploads resumed, gaps refused: the
+committed file is always byte-for-byte what the phone sent), path safety, name clashes and
+file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 
 ## Updates
 
@@ -84,3 +92,18 @@ Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageI
 Client IP = socket peer, or the X-Forwarded-For hop just before a trusted proxy. A request carrying
 forwarding headers from an untrusted peer is treated as **not home** (fail closed) and raises a health
 warning. Home = `home_networks` CIDRs. Admin routes are home-only; outside logins need MFA.
+
+Built-in HTTPS (Settings → Network, for setups without a reverse proxy) adds a second listener (port
+443 by default) with a Let's Encrypt certificate obtained through TLS-ALPN-01 on that same port, so
+only 443 needs forwarding. It renews by itself; a failure raises an alert and shows on the health
+page. Requests on that listener count as HTTPS (Secure cookies). The plain listener keeps serving the
+home network. `cloudform install` opens the listen port and 443 in Windows Firewall.
+
+Phones learn every address of the server (`alt_urls`: the public address and the home-network
+address) and fail over between them, so backup keeps working away from home.
+
+## Alerts
+
+Health items that need attention become alerts: phones show them as notifications, and with
+Settings → Health → Email alerts on, new ones also go out over SMTP (the password is stored
+encrypted with DPAPI). Sign-ins from a new browser or phone raise an alert for that account.

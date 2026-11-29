@@ -30,6 +30,8 @@ struct Inner {
     last_check: Option<i64>,
     last_error: Option<String>,
     ready: Option<String>,
+    /// When the private-repo token expires (GitHub reports it on every authenticated call).
+    token_expires: Option<i64>,
 }
 
 pub struct Updater {
@@ -54,6 +56,12 @@ impl Updater {
             .ready
             .clone()
     }
+    pub fn token_expires(&self) -> Option<i64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .token_expires
+    }
     pub fn failed(&self) -> Option<String> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         (g.state == Some(UpdateState::Failed)).then(|| g.last_error.clone().unwrap_or_default())
@@ -74,7 +82,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/admin/updates/token", put(set_token))
 }
 
-pub fn status_of(app: &App) -> UpdateStatus {
+pub async fn status_of(app: &App) -> UpdateStatus {
+    let token_set = token(app).await.is_some();
     let g = app.updater.inner.lock().unwrap_or_else(|p| p.into_inner());
     UpdateStatus {
         current: VERSION.into(),
@@ -84,18 +93,20 @@ pub fn status_of(app: &App) -> UpdateStatus {
         last_error: g.last_error.clone(),
         supervised: app.supervised,
         history: history(app),
+        token_set,
+        token_expires_at: g.token_expires.filter(|_| token_set),
     }
 }
 
 async fn status(State(app): State<Arc<App>>, Admin(_c): Admin) -> Json<UpdateStatus> {
-    Json(status_of(&app))
+    Json(status_of(&app).await)
 }
 
 async fn check(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiResult<Json<UpdateStatus>> {
     if let Err(e) = check_now(&app).await {
         tracing::warn!("update check: {e:#}");
     }
-    Ok(Json(status_of(&app)))
+    Ok(Json(status_of(&app).await))
 }
 
 async fn install(State(app): State<Arc<App>>, Admin(c): Admin) -> ApiResult<Json<UpdateStatus>> {
@@ -115,7 +126,7 @@ async fn install(State(app): State<Arc<App>>, Admin(c): Admin) -> ApiResult<Json
     )
     .await;
     install_now(&app).map_err(|e| AppError::bad(format!("{e:#}")))?;
-    Ok(Json(status_of(&app)))
+    Ok(Json(status_of(&app).await))
 }
 
 #[derive(Deserialize)]
@@ -146,6 +157,7 @@ async fn set_token(
             Ok(())
         })
         .await?;
+    app.updater.set(|g| g.token_expires = None);
     app.audit(
         Some(c.user.id),
         c.client.ip,
@@ -153,7 +165,7 @@ async fn set_token(
         if t.is_empty() { "cleared" } else { "set" },
     )
     .await;
-    Ok(Json(status_of(&app)))
+    Ok(Json(status_of(&app).await))
 }
 
 async fn token(app: &App) -> Option<String> {
@@ -283,6 +295,16 @@ async fn get_bytes(app: &App, a: &GhAsset, from_github: bool) -> Result<Vec<u8>>
     Ok(r.bytes().await?.to_vec())
 }
 
+/// `GitHub-Authentication-Token-Expiration: 2027-01-31 12:00:00 UTC` (sent for tokens that expire).
+fn token_expiry(h: &reqwest::header::HeaderMap) -> Option<i64> {
+    let v = h
+        .get("github-authentication-token-expiration")?
+        .to_str()
+        .ok()?;
+    let t = chrono::NaiveDateTime::parse_from_str(v.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()?;
+    Some(t.and_utc().timestamp_millis())
+}
+
 /// Where downloaded versions go: next to the supervisor when supervised, else under the data dir.
 fn versions_dir(app: &App) -> PathBuf {
     match &app.paths.install {
@@ -339,13 +361,14 @@ async fn check_inner(app: &Arc<App>) -> Result<()> {
     if from_github && let Some(t) = token(app).await {
         rb = rb.bearer_auth(t);
     }
-    let releases: Vec<GhRelease> = rb
+    let resp = rb
         .timeout(std::time::Duration::from_secs(60))
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .error_for_status()?;
+    let expires = token_expiry(resp.headers());
+    app.updater.set(|g| g.token_expires = expires);
+    let releases: Vec<GhRelease> = resp.json().await?;
     let current = semver::Version::parse(VERSION)?;
     let bad = bad_versions(&app.paths.bad_versions());
     let best = releases
@@ -590,6 +613,17 @@ pub fn app_release(app: &App) -> Option<(PathBuf, AppRelease)> {
 mod tests {
     use super::*;
     use ed25519_dalek::Signer;
+
+    #[test]
+    fn reads_token_expiry_header() {
+        let mut h = reqwest::header::HeaderMap::new();
+        assert_eq!(token_expiry(&h), None);
+        h.insert(
+            "github-authentication-token-expiration",
+            "2027-01-31 12:00:00 UTC".parse().unwrap(),
+        );
+        assert_eq!(token_expiry(&h), Some(1_801_396_800_000));
+    }
 
     #[test]
     fn manifest_signature_is_enforced() {

@@ -18,6 +18,20 @@
 	});
 	let busy = $state(false);
 	let waiting = $state(false);
+	let token = $state('');
+
+	async function saveToken(value: string) {
+		busy = true;
+		try {
+			status = await api.setUpdateToken(value);
+			token = '';
+			toast(value ? 'Token saved' : 'Token removed');
+		} catch (e) {
+			report(e);
+		} finally {
+			busy = false;
+		}
+	}
 
 	const stateText: Record<string, string> = {
 		idle: 'Up to date',
@@ -148,6 +162,21 @@
 			<div class="divide-y divide-outline">
 				<Field label="Release repository" hint="owner/name of the GitHub repository with signed releases." for="repo">
 					<input id="repo" class="input font-code" bind:value={f.draft.updates.github_repo} spellcheck="false" />
+				</Field>
+				<Field
+					label="GitHub token"
+					hint={status.token_set
+						? status.token_expires_at
+							? `Saved, encrypted on this PC. Expires ${fmtDay(status.token_expires_at)}.`
+							: 'Saved, encrypted on this PC.'
+						: 'Only for a private release repository: a read-only token, stored encrypted on this PC.'}
+					for="tok"
+				>
+					<div class="flex gap-2">
+						<input id="tok" class="input font-code" type="password" bind:value={token} autocomplete="off" placeholder={status.token_set ? '••••••••' : ''} />
+						<button type="button" class="btn" disabled={!token || busy} onclick={() => saveToken(token.trim())}>Save</button>
+						{#if status.token_set}<button type="button" class="btn btn-ghost" disabled={busy} onclick={() => saveToken('')}>Remove</button>{/if}
+					</div>
 				</Field>
 				<Field label="Release feed address" hint="For testing only. Releases must still carry a valid signature." for="feed">
 					<input

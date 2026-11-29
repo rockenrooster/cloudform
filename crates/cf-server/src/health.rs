@@ -182,6 +182,24 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             None,
         ));
     }
+    if let Some(exp) = app.updater.token_expires()
+        && exp - now_ms() < 14 * DAY
+    {
+        let date = chrono::DateTime::from_timestamp_millis(exp)
+            .map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string())
+            .unwrap_or_default();
+        checks.push(check(
+            "update_token",
+            "Update token",
+            Level::Warn,
+            if exp <= now_ms() {
+                format!("The GitHub token for updates expired on {date}.")
+            } else {
+                format!("The GitHub token for updates expires on {date}.")
+            },
+            Some("Create a new read-only token on GitHub and paste it under Settings → Updates."),
+        ));
+    }
     if !app.supervised {
         checks.push(check("service", "Service", Level::Warn, "Running outside the Windows service, so updates can't install or roll back by themselves.", Some("Install it with: cloudform install (administrator terminal).")));
     }
@@ -213,6 +231,40 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             None,
         ),
     });
+    let last_check: Option<cf_proto::SelfCheckResult> = app
+        .state
+        .read(|c| kv_get(c, "last_selfcheck"))
+        .await?
+        .and_then(|v| serde_json::from_str(&v).ok());
+    checks.push(match last_check {
+        Some(r) if r.damaged.is_empty() => check(
+            "selfcheck",
+            "Backup check",
+            Level::Ok,
+            format!(
+                "Last check re-read {} backed-up files; all match.",
+                r.checked
+            ),
+            None,
+        ),
+        Some(r) => check(
+            "selfcheck",
+            "Backup check",
+            Level::Error,
+            match r.damaged.len() {
+                1 => "1 backed-up file changed on disk without being edited.".to_string(),
+                n => format!("{n} backed-up files changed on disk without being edited."),
+            },
+            Some("Restore them from your other backup; the alert lists them."),
+        ),
+        None => check(
+            "selfcheck",
+            "Backup check",
+            Level::Ok,
+            "First check tonight, after the rescan.",
+            None,
+        ),
+    });
     if let Some((ip, at)) = *app
         .untrusted_proxy
         .lock()
@@ -232,7 +284,16 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     if !admins_without_mfa.is_empty() {
         checks.push(check("mfa", "Two-step sign-in", Level::Warn, format!("Not set up for {}.", admins_without_mfa.join(", ")), Some("Settings → Account → Two-step sign-in. It's required to sign in from outside your home network.")));
     }
-    if s.public_url.as_deref().is_none_or(|u| u.trim().is_empty()) {
+    if s.https.enabled {
+        let t = app.tls.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let d = s.https.domain.trim();
+        checks.push(match (t.cert_at, t.error) {
+            (_, Some((_, e))) => check("https", "HTTPS", Level::Error, format!("No certificate for {d} yet: {e}"), Some(&format!("Check that {d} points at your home's public address and that port 443 is forwarded to this PC (port {}).", s.https.port))),
+            (Some(_), None) => check("https", "HTTPS", Level::Ok, format!("Serving https://{d} with a Let's Encrypt certificate that renews by itself."), None),
+            (None, None) => check("https", "HTTPS", Level::Ok, format!("Getting a certificate for {d}…"), None),
+        });
+    }
+    if crate::tls::public_url(&s).is_none() {
         checks.push(check(
             "public_url",
             "Public address",
@@ -271,8 +332,10 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
 pub async fn raise_alerts(app: &Arc<App>) -> Result<()> {
     let r = report(app).await?;
     for c in &r.checks {
-        let alertable =
-            c.id.starts_with("library:") || c.id.starts_with("device:") || c.id == "snapshots";
+        let alertable = c.id.starts_with("library:")
+            || c.id.starts_with("device:")
+            || c.id == "snapshots"
+            || c.id == "update_token";
         if !alertable {
             continue;
         }
@@ -287,6 +350,22 @@ pub async fn raise_alerts(app: &Arc<App>) -> Result<()> {
             app.raise_alert(&key, None, c.level, &c.title, &text).await;
         }
     }
+    // Items that went away (a removed phone, a cleared token) resolve their alerts too.
+    let open: Vec<String> = app
+        .state
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT key FROM alerts WHERE key LIKE 'health:%' AND resolved_at IS NULL",
+            )?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    for k in open {
+        if !r.checks.iter().any(|c| k == format!("health:{}", c.id)) {
+            app.resolve_alert(&k).await;
+        }
+    }
     Ok(())
 }
 
@@ -295,7 +374,7 @@ pub async fn diagnostics(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiRe
     let health = report(&app).await?;
     let settings = app.settings();
     let logs = app.paths.logs.clone();
-    let status = crate::updates::status_of(&app);
+    let status = crate::updates::status_of(&app).await;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default()

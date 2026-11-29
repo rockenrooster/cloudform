@@ -971,6 +971,91 @@ pub async fn verify(
     Ok(VerifyResponse { verified })
 }
 
+/// Re-reads a sample of backed-up files (the last week's newest, plus some older ones at random) and
+/// compares them with the ledger. A file that differs without having been modified since it arrived
+/// is damage; edits, moves and deletes made in Explorer are not.
+pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let app2 = app.clone();
+    let r = tokio::task::spawn_blocking(move || -> anyhow::Result<SelfCheckResult> {
+        let libs = app2.state.read_blocking(library::all)?;
+        let week = now_ms() - 7 * DAY;
+        let rows: Vec<(String, i64, String, i64)> = app2.state.read_blocking(|c| {
+            let mut out = vec![];
+            for sql in [
+                "SELECT hash, library_id, rel_path, received_at FROM ledger WHERE received_at >= ?1 ORDER BY received_at DESC LIMIT 200",
+                "SELECT hash, library_id, rel_path, received_at FROM ledger WHERE received_at < ?1 ORDER BY RANDOM() LIMIT 50",
+            ] {
+                let mut st = c.prepare(sql)?;
+                let rows = st.query_map([week], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                out.extend(rows.collect::<Result<Vec<_>, _>>()?);
+            }
+            Ok(out)
+        })?;
+        let mut res = SelfCheckResult { at: now_ms(), ..Default::default() };
+        let mut seen = std::collections::HashSet::new();
+        for (hash, lib_id, rel, received) in rows {
+            let Some(lib) = libs.iter().find(|l| l.id == lib_id && l.online()) else {
+                continue;
+            };
+            let Ok(path) = safe_join(&lib.path, &rel) else {
+                continue;
+            };
+            // Several phones' ledger rows can point at one file; check each file once per hash.
+            if !seen.insert((lib_id, rel.clone(), hash.clone())) {
+                continue;
+            }
+            let Ok(md) = std::fs::metadata(&path) else {
+                res.missing += 1;
+                continue;
+            };
+            res.checked += 1;
+            match fsutil::hash_file(&path) {
+                Ok(h) if h == hash => {}
+                Ok(_) if fsutil::mtime_ms(&md) > received => res.edited += 1,
+                Ok(_) => res.damaged.push(format!("{}\\{}", lib.name, rel.replace('/', "\\"))),
+                Err(e) => res.damaged.push(format!("{}\\{} (can't be read: {e})", lib.name, rel.replace('/', "\\"))),
+            }
+        }
+        Ok(res)
+    })
+    .await
+    .context("self-check task")??;
+    let json = serde_json::to_string(&r)?;
+    app.state
+        .write(move |c| crate::app::kv_set(c, "last_selfcheck", &json))
+        .await?;
+    if r.damaged.is_empty() {
+        tracing::info!(
+            "self-check: {} file(s) re-read, all match ({} edited, {} moved or deleted)",
+            r.checked,
+            r.edited,
+            r.missing
+        );
+    } else {
+        let mut names = r
+            .damaged
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if r.damaged.len() > 5 {
+            names.push_str(&format!(" and {} more", r.damaged.len() - 5));
+        }
+        // Not resolved by a later clean run (that samples other files); dismissed by hand.
+        app.raise_alert(
+            "selfcheck",
+            None,
+            Level::Error,
+            "Backed-up files changed on disk",
+            &format!("These backed-up files no longer match what the phone sent, though nobody edited them: {names}. Restore them from your other backup and check the drive's health."),
+        )
+        .await;
+    }
+    Ok(r)
+}
+
 /// Removes temp files of uploads abandoned for a week.
 pub async fn gc(app: &Arc<App>) -> anyhow::Result<()> {
     let cutoff = now_ms() - 7 * 24 * 3600 * 1000;
@@ -1069,5 +1154,212 @@ mod tests {
         // Nothing else: the phone's date.
         let (t, tz) = pick_date(None, "photo.jpg", Some(jan1), None);
         assert_eq!(expand_template("{year}", t, tz, "p", None), "2027");
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::net;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Folder templates always expand to a safe path inside the library (or are refused).
+        #[test]
+        fn templates_stay_inside(
+            template in r"[{}a-z/\\.: ]{0,30}|\{year\}/\{device\}/\{source\}",
+            device in r"\PC{0,20}",
+            source in prop::option::of(r"[A-Za-z0-9/\\.: ]{0,20}"),
+            t in 0i64..4_102_444_800_000,
+        ) {
+            let rel = expand_template(&template, t, 0, &device, source.as_deref());
+            prop_assert!(!rel.is_empty());
+            let root = Path::new("D:/Media");
+            let first = rel.split('/').next().unwrap_or("");
+            prop_assert!(
+                safe_join(root, &rel).is_ok() || first.eq_ignore_ascii_case(crate::library::INTERNAL),
+                "{:?} -> {:?}", template, rel
+            );
+        }
+    }
+
+    /// What one simulated phone does after sending a chunk.
+    #[derive(Debug, Clone, Copy)]
+    enum Then {
+        Next,
+        /// The reply got lost: the same chunk goes again.
+        Resend,
+        /// The app was killed: it starts the upload over and must resume where the server is.
+        Restart,
+        /// A confused client sends an offset beyond what the server holds.
+        Skip,
+    }
+
+    struct Env {
+        _dir: tempfile::TempDir,
+        app: Arc<App>,
+        caller: Caller,
+        lib: Library,
+    }
+
+    async fn env() -> Env {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(crate::app::AppConfig {
+            data_dir: dir.path().join("data"),
+            cache_dir: None,
+            install_dir: None,
+            supervised: false,
+            listen: "127.0.0.1:0".parse().unwrap(),
+            // No media worker: probes fail softly and dates come from file names.
+            worker_program: dir.path().join("no-worker.exe"),
+        })
+        .await
+        .unwrap();
+        let mut s = app.settings();
+        s.backup.free_space_floor_gb = 0;
+        app.save_settings(s).await.unwrap();
+        let root = dir.path().join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let lib = Library {
+            id: 0,
+            name: "Lib".into(),
+            path: root,
+            writable: true,
+            marker_id: random_hex(12),
+        };
+        lib.write_marker(&app.server_id).unwrap();
+        let l2 = lib.clone();
+        let (lib_id, user_id, device_id) = app
+            .state
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO users(username, display_name, password_hash, is_admin, created_at) VALUES ('t', 'T', 'x', 1, 0)",
+                    [],
+                )?;
+                let user = c.last_insert_rowid();
+                c.execute(
+                    "INSERT INTO libraries(name, path, writable, marker_id, created_at) VALUES (?1, ?2, 1, ?3, 0)",
+                    params![l2.name, l2.path.display().to_string(), l2.marker_id],
+                )?;
+                let lib = c.last_insert_rowid();
+                c.execute(
+                    "INSERT INTO devices(user_id, name, platform, token_hash, dest_library_id, created_at) VALUES (?1, 'Phone', 'test', 'h', ?2, 0)",
+                    params![user, lib],
+                )?;
+                Ok((lib, user, c.last_insert_rowid()))
+            })
+            .await
+            .unwrap();
+        let user = app
+            .state
+            .read(move |c| crate::auth::load_user(c, user_id))
+            .await
+            .unwrap()
+            .unwrap();
+        let caller = Caller {
+            user,
+            device_id: Some(device_id),
+            session_id: None,
+            client: net::Client {
+                ip: [127, 0, 0, 1].into(),
+                home: true,
+                https: false,
+            },
+            libs: vec![lib_id],
+        };
+        Env {
+            _dir: dir,
+            app,
+            caller,
+            lib: Library { id: lib_id, ..lib },
+        }
+    }
+
+    fn rt() -> &'static tokio::runtime::Runtime {
+        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        RT.get_or_init(|| tokio::runtime::Runtime::new().unwrap())
+    }
+
+    /// Sends `data` the way a phone with flaky connectivity might, then commits.
+    async fn upload(e: &Env, data: &[u8], plan: &[(usize, Then)]) -> ApiResult<String> {
+        let (app, caller) = (&e.app, &e.caller);
+        let start = UploadStart {
+            hash: blake3::hash(data).to_hex().to_string(),
+            size: data.len() as u64,
+            name: "IMG_20260101_120000.jpg".into(),
+            taken_at: None,
+            modified_at: None,
+            mime: Some("image/jpeg".into()),
+            local_id: "1".into(),
+            source_dir: None,
+        };
+        let mut st = start_backup(app, caller, start.clone()).await?;
+        let mut steps = plan.iter().cycle();
+        let size = data.len() as u64;
+        while st.offset < size {
+            let &(len, then) = steps.next().unwrap();
+            let off = st.offset;
+            let end = (off + len as u64).min(size);
+            let body = bytes::Bytes::copy_from_slice(&data[off as usize..end as usize]);
+            st = chunk(app, caller, &st.upload_id, "backup", off, body.clone()).await?;
+            assert_eq!(st.offset, end, "server must hold exactly what was sent");
+            match then {
+                Then::Next => {}
+                Then::Resend => {
+                    let again = chunk(app, caller, &st.upload_id, "backup", off, body).await?;
+                    assert_eq!(again.offset, end);
+                }
+                Then::Restart => {
+                    let resumed = start_backup(app, caller, start.clone()).await?;
+                    assert_eq!(resumed.upload_id, st.upload_id);
+                    assert_eq!(resumed.offset, end, "resume from the server's offset");
+                }
+                Then::Skip => {
+                    let one = bytes::Bytes::from_static(b"x");
+                    match chunk(app, caller, &st.upload_id, "backup", end + 1, one).await {
+                        Err(e) => {
+                            assert_eq!(e.code, codes::OFFSET_MISMATCH);
+                            let told = e.detail.as_ref().and_then(|d| d["offset"].as_u64());
+                            assert_eq!(told, Some(end));
+                        }
+                        Ok(_) => panic!("a gap must be refused"),
+                    }
+                }
+            }
+        }
+        Ok(commit_backup(app, caller, &st.upload_id).await?.rel_path)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        /// However the chunks arrive (resent, interrupted, with gaps refused), the committed file
+        /// is byte-for-byte what the phone has, and sending it again writes nothing new.
+        #[test]
+        fn uploads_commit_exactly_what_was_sent(
+            data in prop::collection::vec(any::<u8>(), 1..200_000),
+            plan in prop::collection::vec(
+                (1usize..70_000, prop_oneof![
+                    4 => Just(Then::Next),
+                    1 => Just(Then::Resend),
+                    1 => Just(Then::Restart),
+                    1 => Just(Then::Skip),
+                ]),
+                1..8,
+            ),
+        ) {
+            rt().block_on(async {
+                let e = env().await;
+                let rel = upload(&e, &data, &plan).await.map_err(|x| TestCaseError::fail(x.message))?;
+                let on_disk = std::fs::read(e.lib.path.join(&rel)).unwrap();
+                prop_assert!(on_disk == data, "committed file differs ({} vs {} bytes)", on_disk.len(), data.len());
+                prop_assert!(rel.starts_with("2026/"), "{}", rel);
+                let again = upload(&e, &data, &[(1 << 20, Then::Next)]).await.map_err(|x| TestCaseError::fail(x.message))?;
+                prop_assert_eq!(again, rel);
+                let files = std::fs::read_dir(e.lib.path.join("2026")).unwrap().count();
+                prop_assert_eq!(files, 1);
+                Ok(())
+            })?;
+        }
     }
 }

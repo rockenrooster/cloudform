@@ -35,6 +35,43 @@
 	</section>
 
 	<section class="card divide-y divide-outline px-5">
+		<div class="pt-5 pb-3">
+			<h2 class="text-title">Built-in HTTPS</h2>
+			<p class="hint">For when nothing else (like a reverse proxy) serves HTTPS. Cloudform gets a free Let's Encrypt certificate and renews it by itself.</p>
+		</div>
+		<Field label="Serve HTTPS" hint="Your domain must point at your home's public address, with port 443 forwarded to this PC." for="tls-on">
+			<input id="tls-on" type="checkbox" role="switch" class="switch" bind:checked={f.draft.https.enabled} />
+		</Field>
+		{#if f.draft.https.enabled}
+			<Field label="Domain" hint="The host name for this server, without https://." for="tls-domain">
+				<input id="tls-domain" class="input font-code" bind:value={f.draft.https.domain} placeholder="photos.example.com" spellcheck="false" autocomplete="off" />
+			</Field>
+			<Field label="Contact email" hint="Optional. Let's Encrypt may write about problems with the certificate." for="tls-email">
+				<input id="tls-email" class="input" type="email" bind:value={f.draft.https.email} autocomplete="off" />
+			</Field>
+			<details class="py-4">
+				<summary class="font-semibold text-muted">Advanced</summary>
+				<div class="divide-y divide-outline">
+					<Field label="HTTPS port" hint="Port 443 from outside must reach this port. Windows Firewall allows 443 from the install." for="tls-port">
+						<input id="tls-port" class="input w-28" type="number" min="1" max="65535" bind:value={f.draft.https.port} />
+					</Field>
+					<Field label="Certificate authority" hint="ACME directory address. Empty uses Let's Encrypt; its staging address is good for a first test." for="tls-acme">
+						<input
+							id="tls-acme"
+							class="input font-code"
+							type="url"
+							placeholder="https://acme-v02.api.letsencrypt.org/directory"
+							value={f.draft.https.acme_directory ?? ''}
+							oninput={(e) => (f.draft.https.acme_directory = e.currentTarget.value.trim() || null)}
+						/>
+					</Field>
+				</div>
+			</details>
+			<p class="py-4 text-label text-muted">Whether the certificate is in place shows on the <a class="font-semibold text-primary underline-offset-2 hover:underline" href="/settings/health">Health</a> page.</p>
+		{/if}
+	</section>
+
+	<section class="card divide-y divide-outline px-5">
 		<h2 class="pt-5 pb-1 text-title">Reverse proxy</h2>
 		<Field
 			label="Trusted proxies"

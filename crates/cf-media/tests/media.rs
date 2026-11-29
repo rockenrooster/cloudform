@@ -562,3 +562,69 @@ fn avif_via_ffmpeg() {
         "no EXIF item, nothing to strip"
     );
 }
+
+mod damaged {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Real files with EXIF and GPS, in each format the parsers walk by hand.
+    fn seeds() -> Vec<(&'static str, Vec<u8>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = vec![];
+        for ext in ["jpg", "png", "webp"] {
+            let p = dir.path().join(format!("seed.{ext}"));
+            save(&p, &halves(16, 8), exif_block(&gps()));
+            out.push((ext, fs::read(&p).unwrap()));
+        }
+        // A tiny ISO-BMFF file: ftyp + meta with an iinf/iloc skeleton, the shape HEIC and MP4 share.
+        let mut bmff = Vec::new();
+        for (kind, body) in [
+            (*b"ftyp", b"heic\0\0\0\0mif1heic".to_vec()),
+            (
+                *b"meta",
+                [0u8; 4]
+                    .iter()
+                    .copied()
+                    .chain(*b"\0\0\0\x0ciinf\0\0\0\0")
+                    .collect(),
+            ),
+            (*b"moov", b"\0\0\0\x08udta".to_vec()),
+        ] {
+            bmff.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+            bmff.extend_from_slice(&kind);
+            bmff.extend_from_slice(&body);
+        }
+        out.push(("heic", bmff.clone()));
+        out.push(("mp4", bmff));
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+
+        /// Damaged files (flipped bytes, cut short) never panic or hang the parsers that run on
+        /// untrusted uploads: metadata, GPS stripping and file-name dates.
+        #[test]
+        fn parsers_survive_damage(
+            which in 0usize..5,
+            flips in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..24),
+            cut in prop::option::of(any::<prop::sample::Index>()),
+        ) {
+            let (ext, mut bytes) = seeds().swap_remove(which);
+            for (i, b) in flips {
+                let n = bytes.len();
+                bytes[i.index(n)] ^= b;
+            }
+            if let Some(c) = cut {
+                let n = bytes.len();
+                bytes.truncate(c.index(n));
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join(format!("x.{ext}"));
+            fs::write(&p, &bytes).unwrap();
+            let _ = gps_patches(&p);
+            let _ = probe(&p, &Tools::default());
+            let _ = date_from_filename(&String::from_utf8_lossy(&bytes[..bytes.len().min(64)]));
+        }
+    }
+}

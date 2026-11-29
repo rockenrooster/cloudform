@@ -218,14 +218,16 @@ pub async fn create_session(
                 |r| r.get(0),
             )?;
             let any: i64 = c.query_row("SELECT COUNT(*) FROM audit WHERE user_id = ?1 AND action = 'login'", [user_id], |r| r.get(0))?;
+            let name: String = c.query_row("SELECT username FROM users WHERE id = ?1", [user_id], |r| r.get(0))?;
             let now = now_ms();
             c.execute(
                 "INSERT INTO sessions(id, user_id, created_at, last_seen_at, ip, user_agent) VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
                 params![id, user_id, now, ipstr, ua2],
             )?;
-            Ok(seen > 0 || any == 0)
+            Ok((seen > 0 || any == 0, name))
         })
         .await?;
+    let (familiar, name) = familiar;
     if !familiar {
         let browser = short_agent(&ua);
         app.raise_alert(
@@ -233,7 +235,7 @@ pub async fn create_session(
             Some(user_id),
             cf_proto::Level::Warn,
             "New sign-in",
-            &format!("Someone signed in to your account from {browser} at {ip}. If that wasn't you, change your password and sign out other sessions."),
+            &format!("Someone signed in as {name} from {browser} at {ip}. If that wasn't you, change your password and sign out other sessions (Settings → Account)."),
         )
         .await;
     }

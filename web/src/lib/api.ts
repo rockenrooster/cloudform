@@ -150,6 +150,10 @@ export const api = {
 	updates: () => get<T.UpdateStatus>('/admin/updates'),
 	checkUpdates: () => post<T.UpdateStatus>('/admin/updates/check'),
 	installUpdate: () => post<T.UpdateStatus>('/admin/updates/install'),
+	setUpdateToken: (token: string) => put<T.UpdateStatus>('/admin/updates/token', { token }),
+	setEmailPassword: (password: string) => put('/admin/email/password', { password }),
+	testEmail: () => post('/admin/email/test'),
+	selfCheck: () => post<T.SelfCheckResult>('/admin/self-check'),
 	audit: (limit: number) => get<T.AuditEntry[]>('/admin/audit', { limit }),
 
 	// Devices

@@ -8,7 +8,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.metrics.performance.JankStats
 import io.github.rockenrooster.cloudform.ui.CloudformRoot
+import io.github.rockenrooster.cloudform.ui.Smoothness
 
 class MainActivity : ComponentActivity() {
     /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
@@ -16,6 +18,8 @@ class MainActivity : ComponentActivity() {
 
     /** A screen to open, from a notification (`cloudform://open/<route>`). */
     private val openRoute = mutableStateOf<String?>(null)
+
+    private var jank: JankStats? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Light status-bar icons on the dark-first theme; follow the phone only when asked to.
@@ -33,6 +37,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
         setContent { CloudformRoot(pendingLink, openRoute) }
+        jank = JankStats.createAndTrack(window) { Smoothness.record(it) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        jank?.isTrackingEnabled = true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        jank?.isTrackingEnabled = false
+        Smoothness.log()
     }
 
     override fun onNewIntent(intent: Intent) {

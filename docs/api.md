@@ -79,9 +79,13 @@ A = admin + home.
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |
+| POST | `/api/v1/admin/self-check` | A | → `SelfCheckResult` (re-reads a sample of backed-up files now; also runs nightly) |
+| PUT | `/api/v1/admin/email/password` | A | `{"password"}` → 204 (stored encrypted for this PC; empty clears it; never returned) |
+| POST | `/api/v1/admin/email/test` | A | → 204, or 400 with the mail server's error |
 | GET | `/api/v1/admin/updates` | A | → `UpdateStatus` |
 | POST | `/api/v1/admin/updates/check` | A | → `UpdateStatus` |
 | POST | `/api/v1/admin/updates/install` | A | → `UpdateStatus` (installs now if an update is ready) |
+| PUT | `/api/v1/admin/updates/token` | A | `{"token"}` → `UpdateStatus` (read-only GitHub token for a private release repo; empty clears it) |
 | GET | `/api/v1/admin/audit?limit=` | A | → `AuditEntry[]` |
 | GET | `/api/v1/admin/diagnostics` | A | → zip download (logs, health, settings; no secrets) |
 

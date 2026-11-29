@@ -37,6 +37,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots", "http2", "gzip"] }
 tempfile = "3"
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [profile.release]
 lto = "thin"

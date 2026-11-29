@@ -55,6 +55,9 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 crc32fast = "1"
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "webpki-roots", "tls12", "axum"] }
+axum-server = "0.8"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
@@ -68,4 +71,5 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true
 cf-core.workspace = true

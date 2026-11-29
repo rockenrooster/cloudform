@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.rockenrooster.cloudform.BuildConfig
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -143,6 +144,13 @@ private fun AppUpdates() {
     val state by Updater.state.collectAsStateWithLifecycle()
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         Text("Cloudform ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        if (Smoothness.frames > 0) {
+            Text(
+                "Smoothness this session: %.1f%% of %,d frames on time".format(Smoothness.onTime, Smoothness.frames),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         when (val st = state) {
             is Updater.State.Available -> {
                 Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")

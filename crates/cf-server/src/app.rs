@@ -97,6 +97,9 @@ pub struct App {
     pub cache_id: String,
     /// Last request that carried forwarding headers from an untrusted peer.
     pub untrusted_proxy: Mutex<Option<(IpAddr, i64)>>,
+    /// Woken whenever settings are saved.
+    pub settings_changed: tokio::sync::Notify,
+    pub tls: Mutex<crate::tls::TlsStatus>,
     pub last_upload_at: AtomicI64,
     pub shutdown: CancellationToken,
     pub exit_code: AtomicI32,
@@ -178,6 +181,8 @@ impl App {
             seq: AtomicI64::new(seq),
             cache_id,
             untrusted_proxy: Mutex::new(None),
+            settings_changed: tokio::sync::Notify::new(),
+            tls: Mutex::new(Default::default()),
             last_upload_at: AtomicI64::new(0),
             shutdown: CancellationToken::new(),
             exit_code: AtomicI32::new(0),
@@ -198,6 +203,7 @@ impl App {
             .write(move |c| kv_set(c, "settings", &json))
             .await?;
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = s;
+        self.settings_changed.notify_waiters();
         Ok(())
     }
 
@@ -237,7 +243,10 @@ impl App {
         title: &str,
         detail: &str,
     ) {
+        let mail = user_id.is_none() || key.starts_with("login:");
         let (key, title, detail) = (key.to_string(), title.to_string(), detail.to_string());
+        let (title2, detail2) = (title.clone(), detail.clone());
+        let lvl = level;
         let level = level_str(level).to_string();
         let r = self
             .state
@@ -251,6 +260,7 @@ impl App {
                             "UPDATE alerts SET level = ?2, title = ?3, detail = ?4 WHERE id = ?1",
                             params![id, level, title, detail],
                         )?;
+                        Ok(false)
                     }
                     None => {
                         c.execute(
@@ -258,13 +268,15 @@ impl App {
                             params![key, user_id, level, title, detail, now_ms()],
                         )?;
                         tracing::warn!("alert: {title}: {detail}");
+                        Ok(true)
                     }
                 }
-                Ok(())
             })
             .await;
-        if let Err(e) = r {
-            tracing::warn!("alert write failed: {e:#}");
+        match r {
+            Ok(true) if mail => crate::email::alert(self, lvl, &title2, &detail2).await,
+            Ok(_) => {}
+            Err(e) => tracing::warn!("alert write failed: {e:#}"),
         }
     }
 

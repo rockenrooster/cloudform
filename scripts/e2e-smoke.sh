@@ -90,6 +90,34 @@ pass "delete to trash and restore"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$S/api/v1/files/delete" -H "content-type: application/json" -b "$WORK/cookies.txt" -d '{}') == 403 ]] || fail "CSRF guard"
 pass "CSRF header required"
 
+# Email alerts: a test message, then real alerts (the self-check below raises one).
+SMTP_PORT=$((PORT + 1))
+python "$ROOT/scripts/fake-smtp.py" "$SMTP_PORT" "$WORK/mail.txt" &
+SMTP=$!
+trap 'kill $SERVER $SMTP 2>/dev/null || true' EXIT
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['email']={'enabled':True,'smtp_host':'127.0.0.1','smtp_port':$SMTP_PORT,'security':'none','username':'','from':'cloudform@example.com','to':'owner@example.com'}; print(json.dumps(d))" >"$WORK/settings.json"
+curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save email settings"
+curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/email/password" -d '{"password":"app password"}' >/dev/null
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "assert d['email']['password_set'] and 'app password' not in json.dumps(d), d" || fail "SMTP password leaked or not stored"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/email/test" >/dev/null || fail "test email"
+grep -q "Subject: \[Cloudform\] Test email" "$WORK/mail.txt" || fail "test email not received"
+pass "email alerts: settings, write-only password, test email"
+
+# Backup self-check: edits made on the PC are fine; content that changed with its date untouched is damage.
+R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
+echo "$R" | J "assert d['checked']>=10 and not d['damaged'], d" || fail "self-check on a clean library: $R"
+python -c "
+import os,sys
+p=sys.argv[1]; st=os.stat(p); b=bytearray(open(p,'rb').read()); b[-3]^=0xFF
+open(p,'wb').write(b); os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
+open(sys.argv[2],'ab').write(b'edited')" "$WORK/lib/Media/2024/IMG_20241010_190900.jpg" "$WORK/lib/Media/2023/IMG_20240716_160600.jpg"
+R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
+echo "$R" | J "assert len(d['damaged'])==1 and 'IMG_20241010_190900' in d['damaged'][0] and d['edited']==1, d" || fail "self-check missed damage: $R"
+curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='Backed-up files changed on disk' for a in d), d" || fail "no damage alert"
+for _ in $(seq 1 20); do grep -q "Problem: Backed-up files changed on disk" "$WORK/mail.txt" && break; sleep 0.25; done
+grep -q "Problem: Backed-up files changed on disk" "$WORK/mail.txt" || fail "alert email not sent"
+pass "self-check: damage raises an alert (and an email), PC edits don't"
+
 # A rename in Explorer (outside Cloudform) keeps the photo's albums and identity.
 OLD=IMG_20260824_211100.jpg   # one of the two photos in the curated album "Picks"
 UIDBEFORE=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$OLD')][0])")
@@ -121,6 +149,38 @@ mkdir -p "$WORK/away/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').wri
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
 pass "home address unreachable: backup fails over to the public address"
+
+# Built-in HTTPS. A certificate placed in the ACME cache stands in for Let's Encrypt (the directory
+# points at a closed local port, so nothing leaves this PC); a second name with no certificate
+# shows the failure path.
+HTTPS_PORT=$((PORT + 2)); DOMAIN=photos.example.com; ACME="http://127.0.0.1:9/directory"
+mkdir -p "$WORK/data/acme"
+W() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }   # native path for openssl
+MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 -subj "/CN=$DOMAIN" \
+  -addext "subjectAltName=DNS:$DOMAIN" -keyout "$(W "$WORK/tls.key")" -out "$(W "$WORK/tls.crt")" 2>/dev/null || fail "openssl"
+CACHE=$(python -c "import hashlib,base64,sys; print('cached_cert_'+base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()+b'\0'+sys.argv[2].encode()).digest()).decode().rstrip('='))" "$DOMAIN" "$ACME")
+cat "$WORK/tls.key" "$WORK/tls.crt" >"$WORK/data/acme/$CACHE"
+https_settings() {
+  curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['https']={'enabled':$1,'domain':'$2','email':'','port':$HTTPS_PORT,'acme_directory':'$ACME'}; print(json.dumps(d))" >"$WORK/settings.json"
+  curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save https settings"
+}
+https_settings True "$DOMAIN"
+TLS=(-sk --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1")
+for _ in $(seq 1 40); do curl "${TLS[@]}" -o /dev/null "https://$DOMAIN:$HTTPS_PORT/health" && break; sleep 0.25; done
+[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 200 ]] || fail "HTTPS listener"
+curl "${TLS[@]}" -D "$WORK/tls-headers.txt" -o /dev/null -H "x-cloudform: 1" "${JSON[@]}" -X POST "https://$DOMAIN:$HTTPS_PORT/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}'
+grep -qi "^set-cookie:.*; Secure" "$WORK/tls-headers.txt" || fail "session cookie over HTTPS must be Secure"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='ok' and 'Serving' in c['detail'], c" || fail "health: https"
+pass "built-in HTTPS: serves the cached certificate, Secure cookies, health"
+https_settings True "nocert.example.com"
+for _ in $(seq 1 40); do curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert [c for c in d['checks'] if c['id']=='https'][0]['level']=='error'" 2>/dev/null && break; sleep 0.25; done
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error', c" || fail "certificate failure not reported"
+curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='HTTPS certificate' for a in d), d" || fail "no certificate alert"
+https_settings False "$DOMAIN"
+sleep 3
+[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "HTTPS listener should stop when turned off"
+curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear when HTTPS is off"
+pass "built-in HTTPS: failures alert, turning it off stops the listener"
 
 # --- Fault injection: kill the phone side, then the server, in the middle of an upload. ---
 sha() { python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }

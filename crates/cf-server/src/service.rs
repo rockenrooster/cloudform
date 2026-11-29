@@ -114,6 +114,42 @@ mod imp {
         Ok(())
     }
 
+    fn netsh(args: &[&str]) -> bool {
+        std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall"])
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// Lets phones reach the service (and port 443, for built-in HTTPS). Nothing answers on a port
+    /// Cloudform isn't listening on, so opening 443 up front is harmless.
+    fn open_firewall(listen: SocketAddr) {
+        let ports = if listen.ip().is_loopback() {
+            "443".to_string()
+        } else {
+            format!("{},443", listen.port())
+        };
+        netsh(&["delete", "rule", "name=Cloudform"]);
+        if netsh(&[
+            "add",
+            "rule",
+            "name=Cloudform",
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            &format!("localport={ports}"),
+            "profile=any",
+        ]) {
+            println!("Windows Firewall now lets phones and browsers reach ports {ports}.");
+        } else {
+            println!(
+                "Couldn't add a Windows Firewall rule; allow incoming TCP on ports {ports} yourself."
+            );
+        }
+    }
+
     /// Lets the service account read (or modify) a library folder.
     pub fn grant(path: &Path, write: bool) -> Result<()> {
         icacls(path, if write { "(OI)(CI)M" } else { "(OI)(CI)RX" })?;
@@ -200,6 +236,7 @@ mod imp {
         // The virtual account exists once the service does: give it its folders.
         icacls(data, "(OI)(CI)M")?;
         icacls(install, "(OI)(CI)M")?;
+        open_firewall(listen);
         let started = service.start::<&str>(&[]);
         match started {
             Ok(()) => println!(
@@ -229,6 +266,7 @@ mod imp {
             }
         }
         svc.delete()?;
+        netsh(&["delete", "rule", "name=Cloudform"]);
         println!(
             "Cloudform service removed. Your folders and its data folder were left untouched."
         );

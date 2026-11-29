@@ -6,6 +6,7 @@ mod app;
 mod auth;
 mod cache;
 mod db;
+mod email;
 mod error;
 mod files;
 mod fsutil;
@@ -23,6 +24,7 @@ mod shares;
 mod supervisor;
 mod tasks;
 mod templates;
+mod tls;
 mod updates;
 mod web;
 mod webauthn;
@@ -322,6 +324,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     );
     scanner::start(&app);
     tasks::start(&app);
+    tls::start(&app);
     if supervised {
         // The supervisor closes our stdin to ask for a clean stop.
         let a = app.clone();

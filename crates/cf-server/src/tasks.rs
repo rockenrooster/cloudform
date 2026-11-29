@@ -1,4 +1,4 @@
-//! Background jobs: nightly snapshot and rescan, daily update check, quiet-hour install, trash purge,
+//! Background jobs: nightly snapshot, rescan and backup self-check, daily update check, quiet-hour install, trash purge,
 //! preview-cache eviction, alerts and housekeeping.
 
 use std::path::PathBuf;
@@ -39,6 +39,9 @@ pub fn start(app: &Arc<App>) {
             }
             if daily("rescan", s.rescan_hour) {
                 rescan_all(&app).await;
+                if let Err(e) = ingest::self_check(&app).await {
+                    tracing::warn!("self-check: {e:#}");
+                }
             }
             if daily("trash", 5) {
                 match files::purge_expired(&app).await {

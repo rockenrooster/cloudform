@@ -363,3 +363,42 @@ fn time_at(b: &[u8], p: usize) -> Option<NaiveTime> {
     };
     NaiveTime::from_hms_milli_opt(h, m, s, num(b, end, 3).unwrap_or(0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any file name: never panics, and a date it finds is a real calendar date.
+        #[test]
+        fn filename_dates_never_panic(name in r"\PC{0,40}") {
+            if let Some(d) = date_from_filename(&name) {
+                prop_assert!((1900..=2100).contains(&chrono::Datelike::year(&d)));
+            }
+        }
+
+        /// Camera-style names round-trip exactly, in the common layouts.
+        #[test]
+        fn camera_names_round_trip(
+            y in 1990i32..2100, m in 1u32..=12, d in 1u32..=28,
+            h in 0u32..24, mi in 0u32..60, s in 0u32..60,
+            layout in 0usize..4,
+        ) {
+            let name = match layout {
+                0 => format!("IMG_{y:04}{m:02}{d:02}_{h:02}{mi:02}{s:02}.jpg"),
+                1 => format!("PXL_{y:04}{m:02}{d:02}_{h:02}{mi:02}{s:02}123.mp4"),
+                2 => format!("Screenshot_{y:04}-{m:02}-{d:02}-{h:02}-{mi:02}-{s:02}.png"),
+                _ => format!("VID-{y:04}{m:02}{d:02}-WA0001.mp4"),
+            };
+            let day = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            let want = match layout {
+                1 => day.and_hms_milli_opt(h, mi, s, 123),
+                3 => day.and_hms_opt(0, 0, 0),
+                _ => day.and_hms_opt(h, mi, s),
+            }
+            .unwrap();
+            prop_assert_eq!(date_from_filename(&name), Some(want), "{}", name);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "cf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cf-media = { path = "../crates/cf-media" }
+tempfile = "3"
+
+[[bin]]
+name = "media_parsers"
+path = "fuzz_targets/media_parsers.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the main workspace: it needs nightly and libFuzzer (CI runs it on Linux).
+[workspace]
+members = ["."]

@@ -63,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/users/{id}", patch(patch_user).delete(delete_user))
         .route("/admin/settings", get(get_settings).put(put_settings))
         .route("/admin/health", get(health_report))
+        .route("/admin/self-check", post(self_check))
         .route("/admin/audit", get(audit))
         .route("/admin/diagnostics", get(crate::health::diagnostics))
         .route("/devices/pair-code", post(pair_code))
@@ -75,6 +76,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::files::routes())
         .merge(crate::shares::api_routes())
         .merge(crate::updates::routes())
+        .merge(crate::email::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
 
     let compress = CompressionLayer::new().compress_when(
@@ -630,7 +632,21 @@ async fn finish_login(
         })
         .await?;
     if let Some(d) = device {
+        let alert = format!(
+            "\"{}\" signed in as {} at {}. If that wasn't you, remove it under Settings → Devices and change your password.",
+            d.name.chars().take(60).collect::<String>(),
+            info.username,
+            client.ip
+        );
         let pr = create_device(app, user_id, d, client.ip).await?;
+        app.raise_alert(
+            &format!("login:{}", random_token(6)),
+            Some(user_id),
+            Level::Warn,
+            "New phone signed in",
+            &alert,
+        )
+        .await;
         return Ok(Json(LoginResponse {
             status: LoginStatus::Ok,
             user: Some(info),
@@ -1467,7 +1483,9 @@ async fn delete_user(
 }
 
 async fn get_settings(State(app): S, Admin(_c): Admin) -> Json<Settings> {
-    Json(app.settings())
+    let mut s = app.settings();
+    s.email.password_set = crate::email::password_set(&app).await;
+    Json(s)
 }
 
 async fn put_settings(
@@ -1507,6 +1525,25 @@ async fn put_settings(
     if s.server_name.trim().is_empty() {
         return Err(AppError::bad("Give the server a name."));
     }
+    if s.https.enabled {
+        if !crate::tls::valid_domain(&s.https.domain) {
+            return Err(AppError::bad(
+                "Built-in HTTPS needs a host name like photos.example.com.",
+            ));
+        }
+        if s.https.port == 0 || s.https.port == app.listen.port() {
+            return Err(AppError::bad(
+                "Pick an HTTPS port other than the one Cloudform already uses.",
+            ));
+        }
+    }
+    if s.email.enabled && (s.email.smtp_host.trim().is_empty() || s.email.to.trim().is_empty()) {
+        return Err(AppError::bad(
+            "Email alerts need a mail server and at least one recipient.",
+        ));
+    }
+    let mut s = s;
+    s.email.password_set = crate::email::password_set(&app).await;
     let old = app.settings();
     let thumbs_changed = old.thumbs.grid_px != s.thumbs.grid_px
         || old.thumbs.format != s.thumbs.format
@@ -1527,6 +1564,10 @@ async fn put_settings(
 
 async fn health_report(State(app): S, Admin(_c): Admin) -> ApiResult<Json<HealthReport>> {
     Ok(Json(health::report(&app).await?))
+}
+
+async fn self_check(State(app): S, Admin(_c): Admin) -> ApiResult<Json<SelfCheckResult>> {
+    Ok(Json(crate::ingest::self_check(&app).await?))
 }
 
 #[derive(Deserialize)]

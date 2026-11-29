@@ -105,7 +105,11 @@ pub fn client(app: &App, parts: &Parts) -> Client {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip())
         .unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    client_from(app, peer, &parts.headers)
+    let mut c = client_from(app, peer, &parts.headers);
+    if parts.extensions.get::<crate::tls::DirectTls>().is_some() {
+        c.https = true;
+    }
+    c
 }
 
 pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
@@ -122,8 +126,8 @@ pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
 
 /// Base URL for links (share links, QR codes): the configured public URL, else the request's host.
 pub fn base_url(app: &App, headers: &HeaderMap, client: &Client) -> String {
-    if let Some(u) = app.settings().public_url.filter(|u| !u.trim().is_empty()) {
-        return u.trim().trim_end_matches('/').to_string();
+    if let Some(u) = crate::tls::public_url(&app.settings()) {
+        return u;
     }
     let host = headers
         .get("x-forwarded-host")
@@ -161,8 +165,8 @@ pub fn link_base_url(app: &App, headers: &HeaderMap, client: &Client) -> String 
 /// Every address phones can try: the public address (if set) and the home-network address.
 pub fn alt_urls(app: &App) -> Vec<String> {
     let mut v = vec![];
-    if let Some(u) = app.settings().public_url.filter(|u| !u.trim().is_empty()) {
-        v.push(u.trim().trim_end_matches('/').to_string());
+    if let Some(u) = crate::tls::public_url(&app.settings()) {
+        v.push(u);
     }
     if app.listen.ip().is_unspecified()
         && let Some(ip) = lan_ip()

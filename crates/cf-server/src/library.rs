@@ -274,6 +274,85 @@ fn hide(p: &Path) {
 fn hide(_p: &Path) {}
 
 #[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Path-ish strings: names, dots, both separators, drive and stream colons, spaces.
+    fn pathish() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop_oneof![
+                Just("..".to_string()),
+                Just(".".to_string()),
+                Just("/".to_string()),
+                Just("\\".to_string()),
+                Just("C:".to_string()),
+                Just(".cloudform".to_string()),
+                Just(" ".to_string()),
+                "[a-zA-Z0-9 ._-]{1,8}",
+            ],
+            0..12,
+        )
+        .prop_map(|v| v.concat())
+    }
+
+    proptest! {
+        /// Whatever a client sends, a joined path stays inside the library and out of `.cloudform`.
+        #[test]
+        fn safe_join_stays_inside(rel in pathish()) {
+            let root = Path::new("D:/Media");
+            if let Ok(p) = safe_join(root, &rel) {
+                let inner = p.strip_prefix(root).unwrap();
+                for (i, c) in inner.components().enumerate() {
+                    let std::path::Component::Normal(n) = c else {
+                        return Err(TestCaseError::fail(format!("{rel:?} gave {c:?}")));
+                    };
+                    prop_assert!(i > 0 || !n.eq_ignore_ascii_case(INTERNAL), "{:?}", rel);
+                }
+            }
+        }
+
+        /// Sanitized names are always valid Windows file names.
+        #[test]
+        fn sanitized_names_are_valid(name in r"\PC{0,60}|(CON|nul|Com1|LPT9)(\.[a-z]{0,3})?") {
+            let s = sanitize_name(&name);
+            prop_assert!(!s.is_empty() && s.chars().count() <= 200);
+            prop_assert!(!s.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c)), "{:?}", s);
+            prop_assert!(!s.ends_with('.') && !s.ends_with(' ') && !s.starts_with(' '), "{:?}", s);
+            prop_assert!(s != "." && s != "..");
+            let stem = s.split('.').next().unwrap().to_ascii_uppercase();
+            prop_assert!(!["CON", "PRN", "AUX", "NUL", "COM1", "LPT9"].contains(&stem.as_str()), "{:?}", s);
+        }
+
+        /// A clash never overwrites: the name returned is free, in the same folder, same extension.
+        #[test]
+        fn free_name_never_reuses(
+            stem in "[a-zA-Z0-9_]{1,10}",
+            ext in prop_oneof![Just(""), Just(".jpg"), Just(".tar.gz")],
+            taken in prop::collection::vec(prop_oneof![Just(0u8), Just(1), Just(2), Just(3)], 0..6),
+            tag in prop::option::of("[A-Za-z ]{1,8}"),
+        ) {
+            let d = tempfile::tempdir().unwrap();
+            let name = format!("{stem}{ext}");
+            let (st, ex) = split_ext(&name);
+            for t in &taken {
+                let f = match (t, &tag) {
+                    (0, _) => name.clone(),
+                    (1, Some(tg)) => format!("{st} ({tg}){ex}"),
+                    (2, _) => format!("{st} (2){ex}"),
+                    _ => format!("{st} (3){ex}"),
+                };
+                std::fs::write(d.path().join(f), b"x").unwrap();
+            }
+            let p = free_name(d.path(), &name, tag.as_deref());
+            prop_assert!(!p.exists());
+            prop_assert_eq!(p.parent().unwrap(), d.path());
+            prop_assert!(p.file_name().unwrap().to_string_lossy().ends_with(ex));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
