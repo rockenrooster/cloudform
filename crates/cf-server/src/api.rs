@@ -44,7 +44,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/account/password", post(change_password))
         .route("/account/totp/begin", post(totp_begin))
         .route("/account/totp/confirm", post(totp_confirm))
-        .route("/account/totp", delete(totp_disable))
         .route("/account/recovery-codes", post(recovery_codes))
         .route("/account/sessions", get(sessions))
         .route("/account/sessions/{id}", delete(revoke_session))
@@ -76,7 +75,6 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::files::routes())
         .merge(crate::shares::api_routes())
         .merge(crate::updates::routes())
-        .merge(crate::email::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
 
     let compress = CompressionLayer::new().compress_when(
@@ -562,21 +560,20 @@ async fn login(
             "Wrong username or password.",
         ));
     };
-    let u2 = user.clone();
-    let has_mfa = app.state.read(move |c| auth::has_mfa(c, &u2)).await?;
-    if !client.home {
-        if !has_mfa {
+    // Every account signs in with a code from an authenticator app (like Google Authenticator).
+    // An account without one yet may only sign in from a browser at home, to set it up; until
+    // then its session can do nothing else (see `auth::Caller`).
+    if !user.has_totp {
+        if req.device.is_some() || !client.home {
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
                 codes::MFA_SETUP_REQUIRED,
-                "Signing in from outside your home network needs two-step sign-in. Set it up at home first (Settings → Account).",
+                "This account needs two-step sign-in with an authenticator app (like Google Authenticator). Sign in once in a browser at home to set it up.",
             ));
         }
+    } else {
         let token = random_token(24);
-        let mut methods = vec![];
-        if user.has_totp {
-            methods.push("totp".to_string());
-        }
+        let mut methods = vec!["totp".to_string()];
         let uid = user.id;
         let pk: i64 = app
             .state
@@ -900,27 +897,37 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn totp_begin(State(app): S, Web(caller): Web) -> ApiResult<Json<TotpBegin>> {
+#[derive(Deserialize, Default)]
+struct TotpBeginRequest {
+    /// Needed to switch an account that already has an authenticator app to a new one.
+    #[serde(default)]
+    password: Option<String>,
+}
+
+async fn totp_begin(
+    State(app): S,
+    Web(caller): Web,
+    Json(req): Json<TotpBeginRequest>,
+) -> ApiResult<Json<TotpBegin>> {
+    if caller.user.has_totp
+        && !verify_password(
+            &caller.user.password_hash,
+            req.password.as_deref().unwrap_or(""),
+        )
+    {
+        return Err(AppError::bad(
+            "Enter your password to move two-step sign-in to a new authenticator app.",
+        ));
+    }
     let secret = mfa::new_secret();
     let issuer = app.settings().server_name;
     let t = mfa::totp(secret.clone(), &caller.user.username, &issuer)?;
     let url = t.get_url();
-    let (uid, hexs) = (caller.user.id, hex::encode(&secret));
-    // Stored but not enabled until a code is confirmed.
-    app.state
-        .write(move |c| {
-            c.execute(
-                "UPDATE users SET totp_secret = ?2 WHERE id = ?1 AND totp_enabled = 0",
-                params![uid, hexs],
-            )?;
-            Ok(())
-        })
-        .await?;
-    if caller.user.has_totp {
-        return Err(AppError::conflict(
-            "Authenticator codes are already on. Turn them off first to set up a new app.",
-        ));
-    }
+    // The current app (if any) keeps working until a code from the new one confirms it.
+    app.pending_totp
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(caller.user.id, (hex::encode(&secret), now_ms()));
     Ok(Json(TotpBegin {
         secret: t.get_secret_base32(),
         qr_svg: mfa::qr_svg(&url),
@@ -934,53 +941,44 @@ async fn totp_confirm(
     Json(req): Json<CodeRequest>,
 ) -> ApiResult<Json<RecoveryCodes>> {
     let uid = caller.user.id;
+    let pending = app
+        .pending_totp
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&uid)
+        .filter(|(_, at)| now_ms() - at < 15 * 60_000)
+        .map(|(s, _)| s.clone());
+    let Some(secret) = pending else {
+        return Err(AppError::bad(
+            "That setup expired. Start again to get a new QR code.",
+        ));
+    };
+    if !mfa::check_code(uid, &secret, &req.code) {
+        return Err(AppError::bad(
+            "That code didn't match. Check the time on your phone and try again.",
+        ));
+    }
     let codes = app
         .state
         .write(move |c| {
-            let s: Option<String> =
-                c.query_row("SELECT totp_secret FROM users WHERE id = ?1", [uid], |r| {
-                    r.get(0)
-                })?;
-            let Some(s) = s else {
-                return Err(AppError::bad("Start the authenticator setup first.").into());
-            };
-            if !mfa::check_code(uid, &s, &req.code) {
-                return Err(AppError::bad(
-                    "That code didn't match. Check the time on your phone and try again.",
-                )
-                .into());
-            }
-            c.execute("UPDATE users SET totp_enabled = 1 WHERE id = ?1", [uid])?;
+            c.execute(
+                "UPDATE users SET totp_secret = ?2, totp_enabled = 1 WHERE id = ?1",
+                params![uid, secret],
+            )?;
             mfa::regenerate_recovery_codes(c, uid)
         })
         .await?;
-    app.audit(Some(uid), caller.client.ip, "totp_enabled", "")
-        .await;
-    app.resolve_alert(&format!("mfa-missing:{uid}")).await;
+    app.pending_totp
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&uid);
+    let what = if caller.user.has_totp {
+        "totp_replaced"
+    } else {
+        "totp_enabled"
+    };
+    app.audit(Some(uid), caller.client.ip, what, "").await;
     Ok(Json(RecoveryCodes { codes }))
-}
-
-async fn totp_disable(
-    State(app): S,
-    Web(caller): Web,
-    Json(req): Json<PasswordConfirm>,
-) -> ApiResult<StatusCode> {
-    if !verify_password(&caller.user.password_hash, &req.password) {
-        return Err(AppError::bad("The password isn't right."));
-    }
-    let uid = caller.user.id;
-    app.state
-        .write(move |c| {
-            c.execute(
-                "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1",
-                [uid],
-            )?;
-            Ok(())
-        })
-        .await?;
-    app.audit(Some(uid), caller.client.ip, "totp_disabled", "")
-        .await;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn recovery_codes(
@@ -1136,7 +1134,6 @@ async fn passkey_reg_finish(
         .await?;
     app.audit(Some(uid), caller.client.ip, "passkey_added", name.clone())
         .await;
-    app.resolve_alert(&format!("mfa-missing:{uid}")).await;
     Ok(Json(PasskeyInfo {
         id,
         name,
@@ -1488,9 +1485,7 @@ async fn delete_user(
 }
 
 async fn get_settings(State(app): S, Admin(_c): Admin) -> Json<Settings> {
-    let mut s = app.settings();
-    s.email.password_set = crate::email::password_set(&app).await;
-    Json(s)
+    Json(app.settings())
 }
 
 async fn put_settings(
@@ -1530,10 +1525,10 @@ async fn put_settings(
     if s.server_name.trim().is_empty() {
         return Err(AppError::bad("Give the server a name."));
     }
-    if s.https.enabled {
+    if s.https.provider == HttpsProvider::Cloudform {
         if !crate::tls::valid_domain(&s.https.domain) {
             return Err(AppError::bad(
-                "Built-in HTTPS needs a host name like photos.example.com.",
+                "For Cloudform to get a certificate, enter a host name like photos.example.com.",
             ));
         }
         if s.https.port == 0 || s.https.port == app.listen.port() {
@@ -1542,13 +1537,6 @@ async fn put_settings(
             ));
         }
     }
-    if s.email.enabled && (s.email.smtp_host.trim().is_empty() || s.email.to.trim().is_empty()) {
-        return Err(AppError::bad(
-            "Email alerts need a mail server and at least one recipient.",
-        ));
-    }
-    let mut s = s;
-    s.email.password_set = crate::email::password_set(&app).await;
     let old = app.settings();
     let thumbs_changed = old.thumbs.grid_px != s.thumbs.grid_px
         || old.thumbs.format != s.thumbs.format

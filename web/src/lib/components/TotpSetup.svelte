@@ -7,7 +7,8 @@
 	import RecoveryCodes from '#lib/components/RecoveryCodes.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 
-	let { ondone }: { ondone: () => void } = $props();
+	/** `password`: only when replacing the account's current authenticator app. */
+	let { ondone, password }: { ondone: () => void; password?: string } = $props();
 
 	let begin = $state.raw<TotpBegin | null>(null);
 	let code = $state('');
@@ -21,7 +22,7 @@
 	async function start() {
 		err = '';
 		try {
-			begin = await api.totpBegin();
+			begin = await api.totpBegin({ password });
 		} catch (e) {
 			err = (e as Error).message;
 		}

@@ -68,9 +68,7 @@ folder with `cloudform grant "D:\Photos" --write` (or without `--write` for read
 
 Behind a reverse proxy, add the proxy's address under Settings → Network → Trusted proxies, allow
 8 MB request bodies and long timeouts. Requests that carry forwarding headers from an untrusted peer
-are always treated as coming from outside your home (so they need two-step sign-in). Without a
-proxy, turn on Settings → Network → Built-in HTTPS: Cloudform gets and renews a Let's Encrypt
-certificate itself (forward port 443 to the PC; the installer opens it in Windows Firewall).
+are always treated as coming from outside your home. The proxy handles the HTTPS certificate.
 
 ## Releases and updates
 
@@ -105,8 +103,7 @@ cargo +nightly fuzz run media_parsers  # fuzz the metadata/GPS parsers (CI runs 
 ```
 
 Unit tests include property tests (proptest) for the upload protocol, path safety, name clashes and
-dates. The e2e script also covers the nightly backup self-check, email alerts (against
-`scripts/fake-smtp.py`) and built-in HTTPS (with a locally made certificate; nothing leaves the PC).
+dates. The e2e script also covers the nightly backup self-check.
 
 `scripts/make-test-media.py` builds a fake camera roll; `scripts/adb-ui.sh` has small helpers for
 driving the app on an emulator. The `android/benchmark` module holds the Baseline Profile generator

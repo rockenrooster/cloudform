@@ -88,6 +88,8 @@ pub struct App {
     pub listen: std::net::SocketAddr,
     pub limiter: crate::auth::Limiter,
     pub pending_mfa: Mutex<HashMap<String, PendingMfa>>,
+    /// Authenticator-app secrets waiting for their first code: user -> (hex secret, started at).
+    pub pending_totp: Mutex<HashMap<i64, (String, i64)>>,
     pub passkey_challenges: Mutex<HashMap<i64, (Vec<u8>, i64)>>,
     pub media: crate::media::Media,
     pub scanner: crate::scanner::Scanner,
@@ -177,6 +179,7 @@ impl App {
             listen: cfg.listen,
             limiter: crate::auth::Limiter::default(),
             pending_mfa: Mutex::new(HashMap::new()),
+            pending_totp: Mutex::new(HashMap::new()),
             passkey_challenges: Mutex::new(HashMap::new()),
             seq: AtomicI64::new(seq),
             cache_id,
@@ -243,10 +246,7 @@ impl App {
         title: &str,
         detail: &str,
     ) {
-        let mail = user_id.is_none() || key.starts_with("login:");
         let (key, title, detail) = (key.to_string(), title.to_string(), detail.to_string());
-        let (title2, detail2) = (title.clone(), detail.clone());
-        let lvl = level;
         let level = level_str(level).to_string();
         let r = self
             .state
@@ -260,7 +260,6 @@ impl App {
                             "UPDATE alerts SET level = ?2, title = ?3, detail = ?4 WHERE id = ?1",
                             params![id, level, title, detail],
                         )?;
-                        Ok(false)
                     }
                     None => {
                         c.execute(
@@ -268,15 +267,13 @@ impl App {
                             params![key, user_id, level, title, detail, now_ms()],
                         )?;
                         tracing::warn!("alert: {title}: {detail}");
-                        Ok(true)
                     }
                 }
+                Ok(())
             })
             .await;
-        match r {
-            Ok(true) if mail => crate::email::alert(self, lvl, &title2, &detail2).await,
-            Ok(_) => {}
-            Err(e) => tracing::warn!("alert write failed: {e:#}"),
+        if let Err(e) = r {
+            tracing::warn!("alert write failed: {e:#}");
         }
     }
 

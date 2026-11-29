@@ -169,8 +169,8 @@
 		{:else if step === 3}
 			<h1 class="text-headline">Protect your account</h1>
 			<p class="mt-2 text-muted">
-				Two-step sign-in asks for a code from your phone when you sign in from outside your home. It's required before you can sign
-				in from away, so it's easiest to turn on now.
+				Every Cloudform account signs in with its password and a 6-digit code from an authenticator app on your phone, like Google
+				Authenticator.
 			</p>
 			<div class="mt-6">
 				{#if secure}
@@ -178,9 +178,6 @@
 				{:else}
 					<TotpSetup ondone={() => ((secure = true), (step = 4))} />
 				{/if}
-			</div>
-			<div class="mt-8 flex justify-end">
-				<button type="button" class="btn btn-ghost" onclick={() => (step = 4)}>{secure ? 'Next' : 'Skip for now'}</button>
 			</div>
 		{:else}
 			<h1 class="text-headline">Pair your phone</h1>

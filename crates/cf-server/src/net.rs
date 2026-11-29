@@ -124,9 +124,15 @@ pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
     c
 }
 
+/// The address people use from outside (Settings → Network, or Cloudform's own HTTPS domain),
+/// without a trailing slash.
+pub fn public_url(app: &App) -> Option<String> {
+    crate::tls::public_url(&app.settings())
+}
+
 /// Base URL for links (share links, QR codes): the configured public URL, else the request's host.
 pub fn base_url(app: &App, headers: &HeaderMap, client: &Client) -> String {
-    if let Some(u) = crate::tls::public_url(&app.settings()) {
+    if let Some(u) = public_url(app) {
         return u;
     }
     let host = headers
@@ -165,7 +171,7 @@ pub fn link_base_url(app: &App, headers: &HeaderMap, client: &Client) -> String 
 /// Every address phones can try: the public address (if set) and the home-network address.
 pub fn alt_urls(app: &App) -> Vec<String> {
     let mut v = vec![];
-    if let Some(u) = crate::tls::public_url(&app.settings()) {
+    if let Some(u) = public_url(app) {
         v.push(u);
     }
     if app.listen.ip().is_unspecified()

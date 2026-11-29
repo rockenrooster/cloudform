@@ -14,7 +14,6 @@
 
 	let { data } = $props();
 	const user = $derived(page.data.me!.user);
-	const protectedAccount = $derived(user.has_totp || data.passkeys.length > 0);
 
 	let current = $state('');
 	let next = $state('');
@@ -22,6 +21,7 @@
 	let pwBusy = $state(false);
 	let pwErr = $state('');
 	let totpOpen = $state(false);
+	let totpPassword = $state<string | undefined>(undefined);
 	let codes = $state<string[] | null>(null);
 	let codesOpen = $state(false);
 
@@ -43,20 +43,15 @@
 	const askPassword = (title: string, body: string, confirm: string) =>
 		promptDialog({ title, body, input: { label: 'Your password', type: 'password' }, confirm });
 
-	async function totpOff() {
+	async function replaceTotp() {
 		const password = await askPassword(
-			'Turn off the authenticator app?',
-			protectedAccount && data.passkeys.length ? 'You can still use your passkeys.' : 'Without two-step sign-in you can only sign in at home.',
-			'Turn off'
+			'Move to a new authenticator app?',
+			'Your current app keeps working until the new one shows its first code.',
+			'Continue'
 		);
 		if (!password) return;
-		try {
-			await api.totpDisable({ password });
-			toast('Authenticator app turned off');
-			await invalidateAll();
-		} catch (e) {
-			report(e);
-		}
+		totpPassword = password;
+		totpOpen = true;
 	}
 
 	async function newCodes() {
@@ -142,12 +137,7 @@
 
 	<section class="card p-5">
 		<h2 class="text-title">Two-step sign-in</h2>
-		<p class="hint mt-1">Asked for when you sign in from outside your home network. Use an authenticator app, a passkey, or both.</p>
-		{#if !protectedAccount}
-			<p class="mt-3 flex items-start gap-2 rounded-lg bg-warning/12 p-3 text-label">
-				<Icon name="alert" size={18} class="mt-0.5 shrink-0 text-warning" /> Not set up yet, so you can only sign in at home. Set it up now, while you're here.
-			</p>
-		{/if}
+		<p class="hint mt-1">Every sign-in asks for a code from your authenticator app. A passkey works too, once added.</p>
 		<ul class="mt-2 divide-y divide-outline">
 			<li class="flex flex-wrap items-center gap-3 py-4">
 				<Icon name="shield-check" class="text-muted" />
@@ -156,9 +146,9 @@
 					<p class="hint">{user.has_totp ? 'On. Your app shows a new 6-digit code every 30 seconds.' : 'Off'}</p>
 				</div>
 				{#if user.has_totp}
-					<button type="button" class="btn btn-sm" onclick={totpOff}>Turn off</button>
+					<button type="button" class="btn btn-sm" onclick={replaceTotp}>Replace</button>
 				{:else}
-					<button type="button" class="btn btn-sm btn-primary" onclick={() => (totpOpen = true)}>Set up</button>
+					<button type="button" class="btn btn-sm btn-primary" onclick={() => ((totpPassword = undefined), (totpOpen = true))}>Set up</button>
 				{/if}
 			</li>
 			<li class="py-4">
@@ -194,7 +184,7 @@
 						{user.recovery_codes_left ? `${user.recovery_codes_left} left. Each signs you in once if you lose your phone.` : 'None yet. You get 10 when you set up the authenticator app.'}
 					</p>
 				</div>
-				{#if protectedAccount}<button type="button" class="btn btn-sm" onclick={newCodes}>Get new codes</button>{/if}
+				{#if user.has_totp}<button type="button" class="btn btn-sm" onclick={newCodes}>Get new codes</button>{/if}
 			</li>
 		</ul>
 	</section>
@@ -243,6 +233,7 @@
 
 <Dialog bind:open={totpOpen} title="Set up an authenticator app" size="md">
 	<TotpSetup
+		password={totpPassword}
 		ondone={() => {
 			totpOpen = false;
 			invalidateAll();

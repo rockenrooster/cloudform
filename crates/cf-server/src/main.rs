@@ -6,7 +6,6 @@ mod app;
 mod auth;
 mod cache;
 mod db;
-mod email;
 mod error;
 mod files;
 mod fsutil;

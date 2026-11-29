@@ -1,13 +1,14 @@
-//! Built-in HTTPS for setups without a reverse proxy: a free Let's Encrypt certificate, validated
-//! with TLS-ALPN-01 on the HTTPS port itself (so only that one port needs forwarding) and renewed
-//! by itself. The plain-HTTP listener keeps serving the home network as before.
+//! Built-in HTTPS, when Settings → Network says Cloudform (not a reverse proxy) handles the
+//! certificate: a free Let's Encrypt certificate, validated with TLS-ALPN-01 on the HTTPS port
+//! itself (so only that one port needs forwarding) and renewed by itself. The plain-HTTP listener
+//! keeps serving the home network (and a reverse proxy, in the other setup) as before.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
-use cf_proto::{HttpsSettings, Level};
+use cf_proto::{HttpsProvider, HttpsSettings, Level};
 use futures::StreamExt;
 use rustls_acme::caches::DirCache;
 use rustls_acme::{AcmeConfig, EventOk};
@@ -35,7 +36,7 @@ pub fn start(app: &Arc<App>) {
             let cfg = app.settings().https;
             let stop = app.shutdown.child_token();
             *app.tls.lock().unwrap_or_else(|p| p.into_inner()) = TlsStatus::default();
-            if cfg.enabled && !cfg.domain.trim().is_empty() {
+            if builtin(&cfg) {
                 run(&app, &cfg, stop.clone());
             } else {
                 app.resolve_alert("https").await;
@@ -160,6 +161,11 @@ fn run(app: &Arc<App>, cfg: &HttpsSettings, stop: CancellationToken) {
     });
 }
 
+/// Cloudform serves HTTPS itself.
+pub fn builtin(h: &HttpsSettings) -> bool {
+    h.provider == HttpsProvider::Cloudform && !h.domain.trim().is_empty()
+}
+
 /// The address people outside use: the public address, else the built-in HTTPS domain.
 pub fn public_url(s: &cf_proto::Settings) -> Option<String> {
     if let Some(u) = s
@@ -172,7 +178,7 @@ pub fn public_url(s: &cf_proto::Settings) -> Option<String> {
     }
     let h = &s.https;
     let domain = h.domain.trim();
-    (h.enabled && !domain.is_empty()).then(|| match h.port {
+    builtin(h).then(|| match h.port {
         443 => format!("https://{domain}"),
         p => format!("https://{domain}:{p}"),
     })
@@ -206,8 +212,9 @@ mod tests {
         assert!(!valid_domain("-x.example.com"));
         let mut s = cf_proto::Settings::default();
         assert_eq!(public_url(&s), None);
-        s.https.enabled = true;
         s.https.domain = "photos.example.com".into();
+        assert_eq!(public_url(&s), None, "a reverse proxy is the default");
+        s.https.provider = HttpsProvider::Cloudform;
         assert_eq!(
             public_url(&s).as_deref(),
             Some("https://photos.example.com")

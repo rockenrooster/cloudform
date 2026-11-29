@@ -684,37 +684,21 @@ export interface Settings {
 	keep_awake: boolean;
 	rescan_hour: number;
 	albums_move_by_default: boolean;
-	email: EmailSettings;
 	https: HttpsSettings;
 }
 
-/** HTTPS served by Cloudform itself with a Let's Encrypt certificate. */
+/** Who holds the HTTPS certificate: a reverse proxy in front of Cloudform, or Cloudform itself. */
+export type HttpsProvider = 'reverse_proxy' | 'cloudform';
+
 export interface HttpsSettings {
-	enabled: boolean;
-	/** Host name whose DNS points at this PC's public address. */
+	provider: HttpsProvider;
+	/** With `cloudform`: the host name whose DNS points at this PC's public address. */
 	domain: string;
 	/** Optional contact address for the certificate authority. */
 	email: string;
 	port: number;
 	/** ACME directory; Let's Encrypt when empty. */
 	acme_directory: string | null;
-}
-
-export type SmtpSecurity = 'starttls' | 'tls' | 'none';
-
-/** SMTP for alert emails. The password is set separately and never returned. */
-export interface EmailSettings {
-	enabled: boolean;
-	smtp_host: string;
-	smtp_port: number;
-	security: SmtpSecurity;
-	username: string;
-	/** Sender address; the username when empty. */
-	from: string;
-	/** Recipients, separated by commas. */
-	to: string;
-	/** Read-only: a password is stored. */
-	password_set: boolean;
 }
 
 /** `POST /api/v1/admin/self-check`. */

@@ -27,7 +27,6 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cache\metadata.db              disposable index of every media file (delete → rescan rebuilds)
   cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
   logs\                          rotating daily logs
-  acme\                          built-in HTTPS: Let's Encrypt account and certificate (only when turned on)
   snapshots\                     nightly state snapshots (point this at a folder your backups cover)
 <install dir>                    default C:\Program Files\Cloudform
   cloudform.exe                  supervisor (runs as the Windows service)
@@ -99,17 +98,14 @@ Client IP = socket peer, or the X-Forwarded-For hop just before a trusted proxy.
 forwarding headers from an untrusted peer is treated as **not home** (fail closed) and raises a health
 warning. Home = `home_networks` CIDRs. Admin routes are home-only; outside logins need MFA.
 
-Built-in HTTPS (Settings → Network, for setups without a reverse proxy) adds a second listener (port
-443 by default) with a Let's Encrypt certificate obtained through TLS-ALPN-01 on that same port, so
-only 443 needs forwarding. It renews by itself; a failure raises an alert and shows on the health
-page. Requests on that listener count as HTTPS (Secure cookies). The plain listener keeps serving the
-home network. `cloudform install` opens the listen port and 443 in Windows Firewall.
+HTTPS comes from the reverse proxy in front of Cloudform (it holds the certificate); requests count
+as HTTPS when the trusted proxy says so (`X-Forwarded-Proto`), which makes cookies `Secure`.
+`cloudform install` opens the listen port in Windows Firewall for phones and the proxy.
 
 Phones learn every address of the server (`alt_urls`: the public address and the home-network
 address) and fail over between them, so backup keeps working away from home.
 
 ## Alerts
 
-Health items that need attention become alerts: phones show them as notifications, and with
-Settings → Health → Email alerts on, new ones also go out over SMTP (the password is stored
-encrypted with DPAPI). Sign-ins from a new browser or phone raise an alert for that account.
+Health items that need attention become alerts, which phones show as notifications. Sign-ins from a
+new browser or phone raise an alert for that account.

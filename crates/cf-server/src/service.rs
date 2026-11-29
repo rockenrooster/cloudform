@@ -123,15 +123,16 @@ mod imp {
             .unwrap_or(false)
     }
 
-    /// Lets phones reach the service (and port 443, for built-in HTTPS). Nothing answers on a port
-    /// Cloudform isn't listening on, so opening 443 up front is harmless.
+    /// Lets phones on the home network, a reverse proxy on another machine, and (when Cloudform
+    /// handles HTTPS itself) the internet on 443 reach the service. Nothing answers on 443 unless
+    /// that's turned on, so opening it up front is harmless.
     fn open_firewall(listen: SocketAddr) {
+        netsh(&["delete", "rule", "name=Cloudform"]);
         let ports = if listen.ip().is_loopback() {
             "443".to_string()
         } else {
             format!("{},443", listen.port())
         };
-        netsh(&["delete", "rule", "name=Cloudform"]);
         if netsh(&[
             "add",
             "rule",

@@ -97,6 +97,8 @@ async function call<R>(method: string, path: string, body?: unknown, opts: Opts 
 	const err = toError(res.status, json ? await res.json().catch(() => null) : null);
 	// A lapsed session: SvelteKit follows this in load functions; `report()` follows it elsewhere.
 	if (res.status === 401 && !opts.noRedirect && !path.startsWith('/auth/')) redirect(307, loginHref());
+	// Signed in, but the account still needs its authenticator app: that comes first.
+	if (res.status === 403 && err.error === 'mfa_setup_required' && !opts.noRedirect && !path.startsWith('/auth/')) redirect(307, '/two-step');
 	throw err;
 }
 
@@ -123,9 +125,9 @@ export const api = {
 	passkeyLoginOptions: (b: T.PasskeyOptionsRequest) => post<T.WebAuthnOptions>('/auth/passkey/options', b),
 	logout: () => post('/auth/logout'),
 	changePassword: (b: T.PasswordChange) => post('/account/password', b),
-	totpBegin: () => post<T.TotpBegin>('/account/totp/begin'),
+	/** `password` is needed only to move an account that already has one to a new app. */
+	totpBegin: (b: { password?: string } = {}) => post<T.TotpBegin>('/account/totp/begin', b),
 	totpConfirm: (b: T.CodeRequest) => post<T.RecoveryCodes>('/account/totp/confirm', b),
-	totpDisable: (b: T.PasswordConfirm) => del('/account/totp', b),
 	newRecoveryCodes: (b: T.PasswordConfirm) => post<T.RecoveryCodes>('/account/recovery-codes', b),
 	sessions: () => get<T.SessionInfo[]>('/account/sessions'),
 	revokeSession: (id: string) => del(`/account/sessions/${enc(id)}`),
@@ -151,8 +153,6 @@ export const api = {
 	checkUpdates: () => post<T.UpdateStatus>('/admin/updates/check'),
 	installUpdate: () => post<T.UpdateStatus>('/admin/updates/install'),
 	setUpdateToken: (token: string) => put<T.UpdateStatus>('/admin/updates/token', { token }),
-	setEmailPassword: (password: string) => put('/admin/email/password', { password }),
-	testEmail: () => post('/admin/email/test'),
 	selfCheck: () => post<T.SelfCheckResult>('/admin/self-check'),
 	audit: (limit: number) => get<T.AuditEntry[]>('/admin/audit', { limit }),
 

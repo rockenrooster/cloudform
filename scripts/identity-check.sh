@@ -30,6 +30,10 @@ JSON=(-H "content-type: application/json")
 LIBPATH=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib/Media")
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/setup" \
   -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Media\",\"path\":\"$LIBPATH\",\"writable\":true}]}" >/dev/null
+# Every account needs its authenticator app before anything else.
+SECRET=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}' | J "print(d['secret'])" | tr -d '\r')
+CODE=$(python "$ROOT/scripts/totp.py" "$SECRET" | tr -d '\r' | cut -d' ' -f2)
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$CODE\"}" >/dev/null || fail "authenticator setup"
 LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Phone" >/dev/null
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" >/dev/null 2>&1

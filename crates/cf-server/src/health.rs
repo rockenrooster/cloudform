@@ -276,15 +276,17 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     let admins_without_mfa: Vec<String> = app
         .state
         .read(|c| {
-            let mut st = c.prepare("SELECT display_name FROM users u WHERE is_admin = 1 AND totp_enabled = 0 AND NOT EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)")?;
+            let mut st = c.prepare(
+                "SELECT display_name FROM users WHERE totp_enabled = 0 AND disabled = 0 ORDER BY id",
+            )?;
             let rows = st.query_map([], |r| r.get(0))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
     if !admins_without_mfa.is_empty() {
-        checks.push(check("mfa", "Two-step sign-in", Level::Warn, format!("Not set up for {}.", admins_without_mfa.join(", ")), Some("Settings → Account → Two-step sign-in. It's required to sign in from outside your home network.")));
+        checks.push(check("mfa", "Two-step sign-in", Level::Warn, format!("Not set up yet for {}.", admins_without_mfa.join(", ")), Some("Every account needs an authenticator app. They're asked to set it up the next time they sign in from a browser at home.")));
     }
-    if s.https.enabled {
+    if crate::tls::builtin(&s.https) {
         let t = app.tls.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let d = s.https.domain.trim();
         checks.push(match (t.cert_at, t.error) {
@@ -293,7 +295,7 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             (None, None) => check("https", "HTTPS", Level::Ok, format!("Getting a certificate for {d}…"), None),
         });
     }
-    if crate::tls::public_url(&s).is_none() {
+    if crate::net::public_url(app).is_none() {
         checks.push(check(
             "public_url",
             "Public address",

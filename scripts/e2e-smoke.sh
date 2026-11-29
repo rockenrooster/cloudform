@@ -27,7 +27,16 @@ JSON=(-H "content-type: application/json")
 LIBPATH=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib/Media")
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/setup" \
   -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Media\",\"path\":\"$LIBPATH\",\"writable\":true}]}" >/dev/null
-pass "first-run setup"
+# Every account needs an authenticator app: until it's set up, the session can do nothing else.
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "$S/api/v1/libraries") == 403 ]] && grep -q mfa_setup_required "$WORK/out.json" \
+  || fail "a new account must set up its authenticator app first"
+SECRET=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}' | J "print(d['secret'])" | tr -d '\r')
+LAST=-1
+next_code() { read -r LAST CODE < <(python "$ROOT/scripts/totp.py" "$SECRET" "$LAST" | tr -d '\r'); }
+next_code
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$CODE\"}" >/dev/null || fail "authenticator setup"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/libraries") == 200 ]] || fail "account unlocked after authenticator setup"
+pass "first-run setup, with the required authenticator app"
 
 LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Test Phone" >/dev/null
@@ -90,19 +99,6 @@ pass "delete to trash and restore"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$S/api/v1/files/delete" -H "content-type: application/json" -b "$WORK/cookies.txt" -d '{}') == 403 ]] || fail "CSRF guard"
 pass "CSRF header required"
 
-# Email alerts: a test message, then real alerts (the self-check below raises one).
-SMTP_PORT=$((PORT + 1))
-python "$ROOT/scripts/fake-smtp.py" "$SMTP_PORT" "$WORK/mail.txt" &
-SMTP=$!
-trap 'kill $SERVER $SMTP 2>/dev/null || true' EXIT
-curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['email']={'enabled':True,'smtp_host':'127.0.0.1','smtp_port':$SMTP_PORT,'security':'none','username':'','from':'cloudform@example.com','to':'owner@example.com'}; print(json.dumps(d))" >"$WORK/settings.json"
-curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save email settings"
-curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/email/password" -d '{"password":"app password"}' >/dev/null
-curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "assert d['email']['password_set'] and 'app password' not in json.dumps(d), d" || fail "SMTP password leaked or not stored"
-curl -sf "${C[@]}" -X POST "$S/api/v1/admin/email/test" >/dev/null || fail "test email"
-grep -q "Subject: \[Cloudform\] Test email" "$WORK/mail.txt" || fail "test email not received"
-pass "email alerts: settings, write-only password, test email"
-
 # Backup self-check: edits made on the PC are fine; content that changed with its date untouched is damage.
 R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
 echo "$R" | J "assert d['checked']>=10 and not d['damaged'], d" || fail "self-check on a clean library: $R"
@@ -114,9 +110,7 @@ open(sys.argv[2],'ab').write(b'edited')" "$WORK/lib/Media/2024/IMG_20241010_1909
 R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
 echo "$R" | J "assert len(d['damaged'])==1 and 'IMG_20241010_190900' in d['damaged'][0] and d['edited']==1, d" || fail "self-check missed damage: $R"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='Backed-up files changed on disk' for a in d), d" || fail "no damage alert"
-for _ in $(seq 1 20); do grep -q "Problem: Backed-up files changed on disk" "$WORK/mail.txt" && break; sleep 0.25; done
-grep -q "Problem: Backed-up files changed on disk" "$WORK/mail.txt" || fail "alert email not sent"
-pass "self-check: damage raises an alert (and an email), PC edits don't"
+pass "self-check: damage raises an alert, PC edits don't"
 
 # A rename in Explorer (outside Cloudform) keeps the photo's albums and identity.
 OLD=IMG_20260824_211100.jpg   # one of the two photos in the curated album "Picks"
@@ -133,11 +127,28 @@ pass "rename outside Cloudform keeps identity and albums"
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['trusted_proxies']=['127.0.0.1']; print(json.dumps(d))" >"$WORK/settings.json"
 curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
 OUTSIDE=(-H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1")
-CODE=$(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" -H "content-type: application/json" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}')
-[[ "$CODE" == 403 ]] && grep -q mfa_setup_required "$WORK/out.json" || fail "outside login without MFA must be refused ($CODE)"
-[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/cookies.txt" "${OUTSIDE[@]}" "$S/api/v1/admin/settings") == 403 ]] || fail "admin page reachable from outside"
-[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 192.168.1.20" -b "$WORK/cookies.txt" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
-pass "outside: MFA required, admin pages home-only"
+HOME_IP=(-H "x-forwarded-for: 192.168.1.20" -H "x-cloudform: 1")
+# Every sign-in asks for the code, at home too.
+curl -sf "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}' \
+  | J "assert d['status']=='mfa_required' and 'totp' in d['methods'], d" || fail "home sign-in must ask for the code"
+# From outside: password, then the code; admin pages stay home-only.
+MT=$(curl -sf "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}' | J "print(d['mfa_token'])" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/mfa" -d "{\"mfa_token\":\"$MT\",\"method\":\"totp\",\"code\":\"000000\"}") == 401 ]] \
+  || fail "a wrong code must be refused"
+next_code
+curl -sf -c "$WORK/outside.txt" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/mfa" -d "{\"mfa_token\":\"$MT\",\"method\":\"totp\",\"code\":\"$CODE\"}" >/dev/null \
+  || fail "outside sign-in with the code"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/outside.txt" "${OUTSIDE[@]}" "$S/api/v1/libraries") == 200 ]] || fail "outside session"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/outside.txt" "${OUTSIDE[@]}" "$S/api/v1/admin/settings") == 403 ]] || fail "admin page reachable from outside"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/cookies.txt" "${HOME_IP[@]}" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
+# A family account without its authenticator app yet: not from outside, and at home only to set it up.
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/users" -d '{"username":"kid","display_name":"Kid","password":"kid password 1","is_admin":false,"library_ids":[1]}' >/dev/null
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}') == 403 ]] \
+  && grep -q mfa_setup_required "$WORK/out.json" || fail "outside sign-in without an authenticator app must be refused"
+curl -sf -c "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}' >/dev/null || fail "kid at home"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "kid must set up the app before anything else"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}') == 200 ]] || fail "kid can start the setup"
+pass "two-step sign-in for every account and every sign-in; admin pages home-only"
 
 # Away from home: the paired (home) address is unreachable, the public address works.
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['public_url']='$S'; d['trusted_proxies']=[]; print(json.dumps(d))" >"$WORK/settings.json"
@@ -150,9 +161,9 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
 pass "home address unreachable: backup fails over to the public address"
 
-# Built-in HTTPS. A certificate placed in the ACME cache stands in for Let's Encrypt (the directory
-# points at a closed local port, so nothing leaves this PC); a second name with no certificate
-# shows the failure path.
+# HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
+# stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
+# PC); a second name with no certificate shows the failure path.
 HTTPS_PORT=$((PORT + 2)); DOMAIN=photos.example.com; ACME="http://127.0.0.1:9/directory"
 mkdir -p "$WORK/data/acme"
 W() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }   # native path for openssl
@@ -161,26 +172,28 @@ MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256
 CACHE=$(python -c "import hashlib,base64,sys; print('cached_cert_'+base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()+b'\0'+sys.argv[2].encode()).digest()).decode().rstrip('='))" "$DOMAIN" "$ACME")
 cat "$WORK/tls.key" "$WORK/tls.crt" >"$WORK/data/acme/$CACHE"
 https_settings() {
-  curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['https']={'enabled':$1,'domain':'$2','email':'','port':$HTTPS_PORT,'acme_directory':'$ACME'}; print(json.dumps(d))" >"$WORK/settings.json"
+  curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['https']={'provider':'$1','domain':'$2','email':'','port':$HTTPS_PORT,'acme_directory':'$ACME'}; print(json.dumps(d))" >"$WORK/settings.json"
   curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save https settings"
 }
-https_settings True "$DOMAIN"
+https_settings cloudform "$DOMAIN"
 TLS=(-sk --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1")
 for _ in $(seq 1 40); do curl "${TLS[@]}" -o /dev/null "https://$DOMAIN:$HTTPS_PORT/health" && break; sleep 0.25; done
 [[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 200 ]] || fail "HTTPS listener"
-curl "${TLS[@]}" -D "$WORK/tls-headers.txt" -o /dev/null -H "x-cloudform: 1" "${JSON[@]}" -X POST "https://$DOMAIN:$HTTPS_PORT/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}'
+MT=$(curl "${TLS[@]}" -H "x-cloudform: 1" "${JSON[@]}" -X POST "https://$DOMAIN:$HTTPS_PORT/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}' | J "print(d['mfa_token'])" | tr -d '\r')
+next_code
+curl "${TLS[@]}" -D "$WORK/tls-headers.txt" -o /dev/null -H "x-cloudform: 1" "${JSON[@]}" -X POST "https://$DOMAIN:$HTTPS_PORT/api/v1/auth/mfa" -d "{\"mfa_token\":\"$MT\",\"method\":\"totp\",\"code\":\"$CODE\"}"
 grep -qi "^set-cookie:.*; Secure" "$WORK/tls-headers.txt" || fail "session cookie over HTTPS must be Secure"
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='ok' and 'Serving' in c['detail'], c" || fail "health: https"
-pass "built-in HTTPS: serves the cached certificate, Secure cookies, health"
-https_settings True "nocert.example.com"
+pass "HTTPS by Cloudform: serves the cached certificate, Secure cookies, health"
+https_settings cloudform "nocert.example.com"
 for _ in $(seq 1 40); do curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert [c for c in d['checks'] if c['id']=='https'][0]['level']=='error'" 2>/dev/null && break; sleep 0.25; done
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error' and 'listen' not in c['detail'], c" || fail "certificate failure not reported (or the listener didn't restart)"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='HTTPS certificate' for a in d), d" || fail "no certificate alert"
-https_settings False "$DOMAIN"
+https_settings reverse_proxy "$DOMAIN"
 sleep 3
-[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "HTTPS listener should stop when turned off"
-curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear when HTTPS is off"
-pass "built-in HTTPS: failures alert, turning it off stops the listener"
+[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "Cloudform's HTTPS should stop when the proxy handles it"
+curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear"
+pass "HTTPS by Cloudform: failures alert; switching back to the reverse proxy stops it"
 
 # --- Fault injection: kill the phone side, then the server, in the middle of an upload. ---
 sha() { python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }

@@ -1025,22 +1025,30 @@ pub struct Settings {
     pub rescan_hour: u8,
     /// New curated albums move photos into a folder by default.
     pub albums_move_by_default: bool,
-    /// Alerts by email, on top of phone notifications.
-    pub email: EmailSettings,
-    /// HTTPS served by Cloudform itself, for setups without a reverse proxy.
+    /// Who handles HTTPS and its certificate.
     pub https: HttpsSettings,
 }
 
-/// Built-in HTTPS with a Let's Encrypt certificate (validated on the HTTPS port itself).
+/// Who holds the HTTPS certificate for the public address.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpsProvider {
+    /// A reverse proxy in front of Cloudform (the usual setup); Cloudform itself speaks HTTP.
+    #[default]
+    ReverseProxy,
+    /// Cloudform gets and renews a Let's Encrypt certificate and serves HTTPS itself.
+    Cloudform,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HttpsSettings {
-    pub enabled: bool,
-    /// Host name whose DNS points at this PC's public address, e.g. `photos.example.com`.
+    pub provider: HttpsProvider,
+    /// With `Cloudform`: the host name whose DNS points at this PC's public address.
     pub domain: String,
     /// Optional contact address for the certificate authority.
     pub email: String,
-    /// Port to listen on; outside, port 443 must reach it.
+    /// Port Cloudform's HTTPS listens on; outside, port 443 must reach it.
     pub port: u16,
     /// ACME directory URL; Let's Encrypt when empty (set the staging URL to test).
     pub acme_directory: Option<String>,
@@ -1049,55 +1057,11 @@ pub struct HttpsSettings {
 impl Default for HttpsSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            provider: HttpsProvider::ReverseProxy,
             domain: String::new(),
             email: String::new(),
             port: 443,
             acme_directory: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SmtpSecurity {
-    /// STARTTLS, usually port 587.
-    #[default]
-    Starttls,
-    /// TLS from the first byte, usually port 465.
-    Tls,
-    /// No encryption: only for a mail relay on your own network.
-    None,
-}
-
-/// SMTP for alert emails. The password is stored apart (encrypted for this PC) and never returned.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct EmailSettings {
-    pub enabled: bool,
-    pub smtp_host: String,
-    pub smtp_port: u16,
-    pub security: SmtpSecurity,
-    pub username: String,
-    /// Sender address; the username when empty.
-    pub from: String,
-    /// Recipients, separated by commas.
-    pub to: String,
-    /// Read-only: a password is stored (`PUT /api/v1/admin/email/password`).
-    pub password_set: bool,
-}
-
-impl Default for EmailSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            smtp_host: String::new(),
-            smtp_port: 587,
-            security: SmtpSecurity::Starttls,
-            username: String::new(),
-            from: String::new(),
-            to: String::new(),
-            password_set: false,
         }
     }
 }
@@ -1127,7 +1091,6 @@ impl Default for Settings {
             keep_awake: true,
             rescan_hour: 4,
             albums_move_by_default: false,
-            email: EmailSettings::default(),
             https: HttpsSettings::default(),
         }
     }

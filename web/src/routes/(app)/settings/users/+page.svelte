@@ -59,7 +59,7 @@
 	async function resetMfa() {
 		const ok = await confirmDialog({
 			title: 'Reset two-step sign-in?',
-			body: `For a lost phone: removes ${editing!.user.display_name}'s authenticator app, passkeys and recovery codes. Until they set it up again, they can only sign in at home.`,
+			body: `For a lost phone: removes ${editing!.user.display_name}'s authenticator app, passkeys and recovery codes. Their next sign-in, from a browser at home, sets up a new authenticator app.`,
 			confirm: 'Reset',
 			danger: true
 		});
@@ -108,8 +108,8 @@
 						{#if u.user.id === meId}<span class="badge">You</span>{/if}
 						{#if u.user.is_admin}<span class="badge badge-primary">Admin</span>{/if}
 						{#if u.disabled}<span class="badge badge-error">Disabled</span>{/if}
-						{#if u.user.has_totp || u.user.passkeys}<span class="badge badge-ok"><Icon name="shield-check" size={12} /> Two-step</span>
-						{:else}<span class="badge badge-warn">No two-step</span>{/if}
+						{#if u.user.has_totp}<span class="badge badge-ok"><Icon name="shield-check" size={12} /> Two-step</span>
+						{:else}<span class="badge badge-warn">Sets up two-step at first sign-in</span>{/if}
 					</span>
 					<span class="hint block truncate">
 						{u.user.username} · {u.library_ids.length ? u.library_ids.map(libName).join(', ') : 'No folders'} · since {fmtDay(u.created_at)}

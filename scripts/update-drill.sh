@@ -37,6 +37,10 @@ C=(-b "$WORK/cookies.txt" -c "$WORK/cookies.txt" -H "x-cloudform: 1")
 LIB=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib")
 curl -sf "${C[@]}" -H "content-type: application/json" -X POST "$S/api/v1/setup" \
   -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Lib\",\"path\":\"$LIB\",\"writable\":true}]}" >/dev/null
+# Every account needs its authenticator app before anything else.
+SECRET=$(curl -sf "${C[@]}" -H "content-type: application/json" -X POST "$S/api/v1/account/totp/begin" -d '{}' | J "print(d['secret'])" | tr -d '\r')
+CODE=$(python "$ROOT/scripts/totp.py" "$SECRET" | tr -d '\r' | cut -d' ' -f2)
+curl -sf "${C[@]}" -H "content-type: application/json" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$CODE\"}" >/dev/null || { echo "FAIL  authenticator setup"; exit 1; }
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['updates']['feed_url']='http://127.0.0.1:$FEED_PORT/releases.json'; print(json.dumps(d))" >"$WORK/settings.json"
 curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
 

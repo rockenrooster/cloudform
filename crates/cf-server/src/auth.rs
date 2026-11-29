@@ -167,18 +167,6 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
     })
 }
 
-pub fn has_mfa(c: &Connection, u: &UserRow) -> Result<bool> {
-    if u.has_totp {
-        return Ok(true);
-    }
-    let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
-        [u.id],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
-}
-
 /// Library ids the user may see: admins see all, family members see their grants.
 pub fn granted_libraries(c: &Connection, u: &UserRow) -> Result<Vec<i64>> {
     let (sql, uid) = if u.is_admin {
@@ -407,6 +395,17 @@ impl FromRequestParts<Arc<App>> for Caller {
         let Some((user, libs)) = found else {
             return Err(AppError::unauthorized());
         };
+        if !user.has_totp
+            && !ALLOWED_BEFORE_TOTP
+                .iter()
+                .any(|p| parts.uri.path().ends_with(p))
+        {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                cf_proto::codes::MFA_SETUP_REQUIRED,
+                "Set up two-step sign-in with an authenticator app first.",
+            ));
+        }
         Ok(Caller {
             user,
             device_id: None,
@@ -416,6 +415,14 @@ impl FromRequestParts<Arc<App>> for Caller {
         })
     }
 }
+
+/// What a browser session may do before its account has an authenticator app: set one up.
+const ALLOWED_BEFORE_TOTP: &[&str] = &[
+    "/me",
+    "/account/totp/begin",
+    "/account/totp/confirm",
+    "/auth/logout",
+];
 
 /// Browser session only (account settings, files view, admin).
 pub struct Web(pub Caller);
