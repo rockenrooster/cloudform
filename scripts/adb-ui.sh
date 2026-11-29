@@ -11,12 +11,16 @@ tap_text() {
   b=$(python -c '
 import re, sys
 xml, want = sys.stdin.read(), sys.argv[1]
+nodes = []
 for m in re.finditer(r"<node [^>]*>", xml):
     n = m.group(0)
     t = re.search(r" text=\"([^\"]*)\"", n); d = re.search(r" content-desc=\"([^\"]*)\"", n)
-    if (t and want in t.group(1)) or (d and want in d.group(1)):
-        x1, y1, x2, y2 = map(int, re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups())
-        print((x1 + x2) // 2, (y1 + y2) // 2); break
+    labels = [x.group(1) for x in (t, d) if x]
+    b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
+    if b: nodes.append((labels, tuple(map(int, b.groups()))))
+# Exact label first (a button named "Allow"), then any label containing the text.
+hit = next((bb for ls, bb in nodes if want in ls), None) or next((bb for ls, bb in nodes if any(want in l for l in ls)), None)
+if hit: print((hit[0] + hit[2]) // 2, (hit[1] + hit[3]) // 2)
 ' "$1" <<<"$xml")
   if [[ -z "$b" ]]; then echo "tap_text: \"$1\" not on screen" >&2; return 1; fi
   adb shell input tap $b

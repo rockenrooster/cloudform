@@ -57,8 +57,9 @@ impl Core {
         }
     }
 
-    pub fn set_session(&self, server_url: &str, token: &str) -> Result<()> {
-        let mut c = Client::new(server_url, Some(token.to_string()))?;
+    /// `alternates` are the server's other addresses (from pairing and heartbeats).
+    pub fn set_session(&self, server_url: &str, token: &str, alternates: &[String]) -> Result<()> {
+        let mut c = Client::new(server_url, Some(token.to_string()))?.with_alternates(alternates);
         if let Some((v, code)) = self.app.read().unwrap_or_else(|p| p.into_inner()).clone() {
             c = c.with_app(&v, code);
         }
@@ -79,8 +80,18 @@ impl Core {
             .ok_or(CoreError::NotPaired)
     }
 
+    /// The server address currently in use (fails over between the known addresses).
     pub fn server_url(&self) -> Option<String> {
         self.client.read().ok()?.as_ref().map(|c| c.base_url())
+    }
+
+    /// Every known address of the paired server, the paired one first.
+    pub fn server_urls(&self) -> Vec<String> {
+        self.client
+            .read()
+            .ok()
+            .and_then(|c| c.as_ref().map(|c| c.base_urls()))
+            .unwrap_or_default()
     }
 
     /// Pairs using the link from the web app's QR code. Returns the server URL and the pairing;
@@ -266,7 +277,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path()).unwrap();
         assert!(matches!(core.client(), Err(CoreError::NotPaired)));
-        core.set_session("http://127.0.0.1:1", "t").unwrap();
+        core.set_session(
+            "http://127.0.0.1:1",
+            "t",
+            &["https://photos.example.com".into()],
+        )
+        .unwrap();
+        assert_eq!(core.server_urls().len(), 2);
         assert_eq!(core.server_url().as_deref(), Some("http://127.0.0.1:1"));
     }
 }

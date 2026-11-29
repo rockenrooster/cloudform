@@ -270,6 +270,7 @@ fn main() -> Result<()> {
                         cache_dir: None,
                         install_dir: None,
                         supervised: false,
+                        listen: "127.0.0.1:0".parse()?,
                         worker_program: std::env::current_exe()?,
                     })
                     .await?;
@@ -303,6 +304,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         cache_dir,
         install_dir,
         supervised,
+        listen: common.listen,
         worker_program: std::env::current_exe()?,
     })
     .await?;

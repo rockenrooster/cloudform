@@ -96,6 +96,10 @@ A = admin + home.
 | DELETE | `/api/v1/devices/{id}` | W | → 204 (revokes the token) |
 | GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen) |
 
+`PairResponse` and `DeviceStatus` carry `alt_urls`: every address the phone may use for this server
+(the public URL, and the home-network address when listening on all interfaces). Clients try the
+paired address first and fail over to the others on connect errors or timeouts.
+
 ## Backup (device token)
 
 | Method | Path | Body → Response |

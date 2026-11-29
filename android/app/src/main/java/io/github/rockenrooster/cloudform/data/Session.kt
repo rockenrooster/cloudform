@@ -33,6 +33,8 @@ class Settings(context: Context) {
 
     // Session (the token itself is stored encrypted; see Session)
     var serverUrl by string("server_url", "")
+    /** The server's other addresses (public HTTPS, home network), tried when [serverUrl] can't be reached. */
+    var altUrls by stringSet("alt_urls", emptySet())
     var tokenEncrypted by string("token_enc", "")
     var serverName by string("server_name", "")
     var userName by string("user_name", "")
@@ -65,7 +67,7 @@ class Settings(context: Context) {
     var unknownSourcesExplained by bool("unknown_sources_explained", false)
 
     fun clearSession() = p.edit {
-        listOf("server_url", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
+        listOf("server_url", "alt_urls", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
             "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
     }.also { reloadAll() }
 
@@ -107,8 +109,13 @@ class Session(private val g: Graph) {
 
     @Volatile var token: String? = null
         private set
-    @Volatile var serverUrl: String? = null
-        private set
+    /** The server address in use right now: the paired one, or another when that can't be reached. */
+    val serverUrl: String?
+        get() = if (token != null) runCatching { g.core.serverUrl() }.getOrNull() else null
+
+    /** Every known address of the server (requests to any of them carry the device token). */
+    val serverUrls: List<String>
+        get() = if (token != null) runCatching { g.core.serverUrls() }.getOrDefault(emptyList()) else emptyList()
 
     val isPaired get() = token != null
 
@@ -121,23 +128,22 @@ class Session(private val g: Graph) {
             s.clearSession()
             return
         }
-        runCatching { g.core.setSession(s.serverUrl, t) }.onFailure { Log.w(TAG, "setSession failed", it); return }
+        runCatching { g.core.setSession(s.serverUrl, t, s.altUrls.toList()) }.onFailure { Log.w(TAG, "setSession failed", it); return }
         token = t
-        serverUrl = s.serverUrl
         _state.value = State.Paired(s.serverUrl, s.serverName, s.userName)
     }
 
     fun save(p: Pairing) {
         val s = g.settings
-        g.core.setSession(p.serverUrl, p.token)
+        g.core.setSession(p.serverUrl, p.token, p.altUrls)
         s.serverUrl = p.serverUrl
+        s.altUrls = p.altUrls.toSet()
         s.tokenEncrypted = TokenCrypto.encrypt(p.token)
         s.serverName = p.serverName
         s.userName = p.userName
         s.deviceId = p.deviceId
         s.signedOutReason = ""
         token = p.token
-        serverUrl = p.serverUrl
         _state.value = State.Paired(p.serverUrl, p.serverName, p.userName)
         Scheduler.ensure(g.app)
     }
@@ -150,8 +156,16 @@ class Session(private val g: Graph) {
         g.settings.clearSession()
         g.settings.signedOutReason = reason
         token = null
-        serverUrl = null
         _state.value = State.Unpaired
+    }
+
+    /** The server announced its addresses (heartbeat); keep them for failover. */
+    fun updateAlternates(urls: List<String>) {
+        val s = g.settings
+        val t = token ?: return
+        if (urls.toSet() == s.altUrls) return
+        s.altUrls = urls.toSet()
+        runCatching { g.core.setSession(s.serverUrl, t, urls) }
     }
 
     /** Central handling for errors from the core: a revoked token sends the app back to pairing. */

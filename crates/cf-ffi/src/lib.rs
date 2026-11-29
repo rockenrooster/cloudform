@@ -96,6 +96,8 @@ pub struct Pairing {
     pub server_name: String,
     pub user_name: String,
     pub is_admin: bool,
+    /// The server's other addresses; pass them to `set_session` with the token.
+    pub alt_urls: Vec<String>,
 }
 
 fn pairing(server_url: String, r: p::PairResponse) -> Pairing {
@@ -107,6 +109,7 @@ fn pairing(server_url: String, r: p::PairResponse) -> Pairing {
         server_name: r.server_name,
         user_name: r.user.display_name,
         is_admin: r.user.is_admin,
+        alt_urls: r.alt_urls,
     }
 }
 
@@ -187,6 +190,8 @@ pub struct DeviceState {
     pub app_update: Option<AppUpdate>,
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
+    /// The server's other addresses (store them for the next `set_session`).
+    pub alt_urls: Vec<String>,
 }
 
 /// A phone file, as MediaStore describes it.
@@ -500,8 +505,15 @@ impl CloudformCore {
         self.core.set_app_info(&version_name, version_code)
     }
 
-    pub fn set_session(&self, server_url: String, token: String) -> R<()> {
-        Ok(self.core.set_session(&server_url, &token)?)
+    /// `alt_urls`: the server's other addresses, tried when `server_url` can't be reached
+    /// (e.g. the public address while away from home).
+    pub fn set_session(&self, server_url: String, token: String, alt_urls: Vec<String>) -> R<()> {
+        Ok(self.core.set_session(&server_url, &token, &alt_urls)?)
+    }
+
+    /// Every known address of the paired server (for adding the token to image and video requests).
+    pub fn server_urls(&self) -> Vec<String> {
+        self.core.server_urls()
     }
 
     /// Forgets the session and the listing copy (unpair).
@@ -574,6 +586,7 @@ impl CloudformCore {
             app_update: s.app_update.map(Into::into),
             backup_ready: s.backup_ready,
             backup_blocked_reason: s.backup_blocked_reason,
+            alt_urls: s.alt_urls,
         })
     }
 

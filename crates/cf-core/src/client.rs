@@ -1,6 +1,8 @@
 //! Typed HTTP client for the Cloudform API.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cf_proto::*;
@@ -12,28 +14,42 @@ use url::Url;
 
 use crate::error::{CoreError, Result};
 
+/// A request body that can be sent again to another address of the server.
+enum Payload {
+    None,
+    Json(serde_json::Value),
+    Bytes(bytes::Bytes),
+}
+
+/// API client. A server can have several addresses (home network, public HTTPS); when the current
+/// one can't be reached, requests fail over to the next and stay there while it works.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
-    base: Url,
+    bases: Arc<Vec<Url>>,
+    active: Arc<AtomicUsize>,
     token: Option<String>,
     /// App version name and code, reported on every request (heartbeat shows it in the web app).
     app: Option<(String, i64)>,
 }
 
+fn parse_base(s: &str) -> Result<Url> {
+    let mut base = Url::parse(s.trim())
+        .map_err(|e| CoreError::Other(format!("That server address doesn't look right ({e}).")))?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err(CoreError::Other(
+            "Server address must start with http:// or https://".into(),
+        ));
+    }
+    base.set_path("/");
+    base.set_query(None);
+    base.set_fragment(None);
+    Ok(base)
+}
+
 impl Client {
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self> {
-        let mut base = Url::parse(base_url.trim()).map_err(|e| {
-            CoreError::Other(format!("That server address doesn't look right ({e})."))
-        })?;
-        if !matches!(base.scheme(), "http" | "https") {
-            return Err(CoreError::Other(
-                "Server address must start with http:// or https://".into(),
-            ));
-        }
-        base.set_path("/");
-        base.set_query(None);
-        base.set_fragment(None);
+        let base = parse_base(base_url)?;
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             "x-cloudform",
@@ -47,10 +63,25 @@ impl Client {
             .build()?;
         Ok(Self {
             http,
-            base,
+            bases: Arc::new(vec![base]),
+            active: Arc::new(AtomicUsize::new(0)),
             token,
             app: None,
         })
+    }
+
+    /// Other addresses of the same server, tried when the current one can't be reached.
+    pub fn with_alternates(mut self, alternates: &[String]) -> Self {
+        let mut v = (*self.bases).clone();
+        for a in alternates {
+            if let Ok(u) = parse_base(a)
+                && !v.contains(&u)
+            {
+                v.push(u);
+            }
+        }
+        self.bases = Arc::new(v);
+        self
     }
 
     pub fn with_app(mut self, version: &str, code: i64) -> Self {
@@ -58,27 +89,32 @@ impl Client {
         self
     }
 
+    /// The address currently in use.
     pub fn base_url(&self) -> String {
-        self.base.as_str().trim_end_matches('/').to_string()
+        let i = self.active.load(Ordering::Relaxed) % self.bases.len();
+        self.bases[i].as_str().trim_end_matches('/').to_string()
+    }
+
+    /// Every known address, the paired one first.
+    pub fn base_urls(&self) -> Vec<String> {
+        self.bases
+            .iter()
+            .map(|u| u.as_str().trim_end_matches('/').to_string())
+            .collect()
     }
 
     pub fn with_token(&self, token: Option<String>) -> Self {
         Self {
-            http: self.http.clone(),
-            base: self.base.clone(),
             token,
-            app: self.app.clone(),
+            ..self.clone()
         }
     }
 
-    fn url(&self, path: &str) -> Result<Url> {
-        self.base
+    fn request(&self, base: &Url, method: Method, path: &str) -> Result<RequestBuilder> {
+        let url = base
             .join(path.trim_start_matches('/'))
-            .map_err(|e| CoreError::Other(e.to_string()))
-    }
-
-    fn req(&self, method: Method, path: &str) -> Result<RequestBuilder> {
-        let mut rb = self.http.request(method, self.url(path)?);
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+        let mut rb = self.http.request(method, url);
         if let Some(t) = &self.token {
             rb = rb.bearer_auth(t);
         }
@@ -90,8 +126,50 @@ impl Client {
         Ok(rb)
     }
 
-    async fn send(rb: RequestBuilder) -> Result<reqwest::Response> {
-        let resp = rb.send().await?;
+    /// Sends to the current address; if it can't be reached, tries the others in turn.
+    async fn exec(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Payload,
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
+        let n = self.bases.len();
+        let start = self.active.load(Ordering::Relaxed) % n;
+        let mut last = None;
+        for k in 0..n {
+            let i = (start + k) % n;
+            let mut rb = self
+                .request(&self.bases[i], method.clone(), path)?
+                .timeout(timeout);
+            rb = match body {
+                Payload::None => rb,
+                Payload::Json(v) => rb.json(v),
+                Payload::Bytes(b) => rb
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(b.clone()),
+            };
+            match rb.send().await {
+                Ok(resp) => {
+                    self.active.store(i, Ordering::Relaxed);
+                    return Self::ensure_ok(resp).await;
+                }
+                Err(e) if k + 1 < n && (e.is_connect() || e.is_timeout()) => {
+                    tracing::info!(
+                        "{} unreachable ({e}); trying the next address",
+                        self.bases[i]
+                    );
+                    last = Some(e);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(last
+            .map(CoreError::from)
+            .unwrap_or_else(|| CoreError::Network("no server address".into())))
+    }
+
+    async fn ensure_ok(resp: reqwest::Response) -> Result<reqwest::Response> {
         let status = resp.status();
         if status.is_success() {
             return Ok(resp);
@@ -118,21 +196,39 @@ impl Client {
         })
     }
 
-    async fn json<T: DeserializeOwned>(rb: RequestBuilder) -> Result<T> {
-        let resp = Self::send(rb.timeout(Duration::from_secs(60))).await?;
-        Ok(resp.json::<T>().await?)
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Payload,
+        timeout: Duration,
+    ) -> Result<T> {
+        Ok(self
+            .exec(method, path, &body, timeout)
+            .await?
+            .json::<T>()
+            .await?)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Self::json(self.req(Method::GET, path)?).await
+        self.call(Method::GET, path, Payload::None, Duration::from_secs(60))
+            .await
     }
 
     async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        Self::json(self.req(Method::POST, path)?.json(body)).await
+        self.call(
+            Method::POST,
+            path,
+            Payload::Json(serde_json::to_value(body)?),
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     async fn post_empty(&self, path: &str) -> Result<()> {
-        Self::send(self.req(Method::POST, path)?).await.map(|_| ())
+        self.exec(Method::POST, path, &Payload::None, Duration::from_secs(60))
+            .await
+            .map(|_| ())
     }
 
     // --- server and pairing -------------------------------------------------
@@ -185,33 +281,31 @@ impl Client {
         offset: u64,
         bytes: Vec<u8>,
     ) -> Result<UploadState> {
-        let rb = self
-            .req(
-                Method::PUT,
-                &format!("/api/v1/backup/uploads/{upload_id}?offset={offset}"),
-            )?
-            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .timeout(Duration::from_secs(300))
-            .body(bytes);
-        Ok(Self::send(rb).await?.json().await?)
+        let path = format!("/api/v1/backup/uploads/{upload_id}?offset={offset}");
+        self.call(
+            Method::PUT,
+            &path,
+            Payload::Bytes(bytes.into()),
+            Duration::from_secs(300),
+        )
+        .await
     }
 
     pub async fn upload_commit(&self, upload_id: &str) -> Result<CommitResult> {
-        let rb = self
-            .req(
-                Method::POST,
-                &format!("/api/v1/backup/uploads/{upload_id}/commit"),
-            )?
-            .timeout(Duration::from_secs(600));
-        Ok(Self::send(rb).await?.json().await?)
+        let path = format!("/api/v1/backup/uploads/{upload_id}/commit");
+        self.call(Method::POST, &path, Payload::None, Duration::from_secs(600))
+            .await
     }
 
     pub async fn verify(&self, items: Vec<VerifyItem>) -> Result<VerifyResponse> {
-        let rb = self
-            .req(Method::POST, "/api/v1/backup/verify")?
-            .json(&VerifyRequest { items })
-            .timeout(Duration::from_secs(900));
-        Ok(Self::send(rb).await?.json().await?)
+        let body = Payload::Json(serde_json::to_value(VerifyRequest { items })?);
+        self.call(
+            Method::POST,
+            "/api/v1/backup/verify",
+            body,
+            Duration::from_secs(900),
+        )
+        .await
     }
 
     // --- library ------------------------------------------------------------
@@ -244,7 +338,8 @@ impl Client {
 
     pub async fn set_favorite(&self, uid: &str, on: bool) -> Result<()> {
         let m = if on { Method::PUT } else { Method::DELETE };
-        Self::send(self.req(m, &format!("/api/v1/favorites/{}", url_escape(uid)))?)
+        let path = format!("/api/v1/favorites/{}", url_escape(uid));
+        self.exec(m, &path, &Payload::None, Duration::from_secs(60))
             .await
             .map(|_| ())
     }
@@ -299,10 +394,9 @@ impl Client {
         expected_blake3: &str,
         mut progress: impl FnMut(u64, Option<u64>),
     ) -> Result<()> {
-        let rb = self
-            .req(Method::GET, path)?
-            .timeout(Duration::from_secs(3600));
-        let mut resp = Self::send(rb).await?;
+        let mut resp = self
+            .exec(Method::GET, path, &Payload::None, Duration::from_secs(3600))
+            .await?;
         let total = resp.content_length();
         let part = dest.with_extension("part");
         let mut file = tokio::fs::File::create(&part).await?;
@@ -363,6 +457,33 @@ pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fails_over_to_a_reachable_address() {
+        // A tiny HTTP server that answers /api/v1/info.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let body = r#"{"server_id":"s","name":"n","version":"0","api":1,"needs_setup":false,"home":true,"min_app_version_code":0}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        // Port 9 on loopback refuses connections: the paired (home) address is "unreachable".
+        let c = Client::new("http://127.0.0.1:9", None)
+            .unwrap()
+            .with_alternates(&[format!("http://127.0.0.1:{port}")]);
+        assert_eq!(c.info().await.unwrap().server_id, "s");
+        assert_eq!(c.base_url(), format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.base_urls().len(), 2);
+    }
 
     #[test]
     fn pair_url_parses() {

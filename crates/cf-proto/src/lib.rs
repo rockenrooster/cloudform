@@ -391,6 +391,10 @@ pub struct PairResponse {
     pub server_id: String,
     pub server_name: String,
     pub user: UserInfo,
+    /// Other addresses of this server (public HTTPS address, home-network address) the phone can
+    /// fall back to when the one it paired with can't be reached.
+    #[serde(default)]
+    pub alt_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,6 +433,9 @@ pub struct DeviceStatus {
     /// The backup destination is reachable and has room.
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
+    /// The server's other addresses, so phones learn a public address set after pairing.
+    #[serde(default)]
+    pub alt_urls: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

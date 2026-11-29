@@ -1646,6 +1646,7 @@ async fn create_device(
         server_id: app.server_id.clone(),
         server_name: app.settings().server_name,
         user,
+        alt_urls: net::alt_urls(app),
     })
 }
 
@@ -1883,6 +1884,7 @@ async fn device_me(
         app_update,
         backup_ready,
         backup_blocked_reason,
+        alt_urls: net::alt_urls(&app),
     }))
 }
 

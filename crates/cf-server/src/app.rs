@@ -84,6 +84,8 @@ pub struct App {
     /// Key for signing share-unlock cookies.
     pub secret: [u8; 32],
     pub supervised: bool,
+    /// Address the server listens on (decides whether a home-network address can be offered).
+    pub listen: std::net::SocketAddr,
     pub limiter: crate::auth::Limiter,
     pub pending_mfa: Mutex<HashMap<String, PendingMfa>>,
     pub passkey_challenges: Mutex<HashMap<i64, (Vec<u8>, i64)>>,
@@ -105,6 +107,7 @@ pub struct AppConfig {
     pub cache_dir: Option<PathBuf>,
     pub install_dir: Option<PathBuf>,
     pub supervised: bool,
+    pub listen: std::net::SocketAddr,
     pub worker_program: PathBuf,
 }
 
@@ -168,6 +171,7 @@ impl App {
             server_id,
             secret: sec,
             supervised: cfg.supervised,
+            listen: cfg.listen,
             limiter: crate::auth::Limiter::default(),
             pending_mfa: Mutex::new(HashMap::new()),
             passkey_challenges: Mutex::new(HashMap::new()),

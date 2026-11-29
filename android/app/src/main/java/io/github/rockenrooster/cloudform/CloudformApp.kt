@@ -64,9 +64,12 @@ class Graph(val app: Application) {
         .addInterceptor { chain ->
             val req = chain.request()
             val token = session.token
-            val base = session.serverUrl
-            if (token != null && base != null && req.url.toString().startsWith(base)) {
-                chain.proceed(req.newBuilder().header("Authorization", "Bearer $token").build())
+            val url = req.url.toString()
+            val base = session.serverUrls.firstOrNull { url.startsWith(it) }
+            if (token != null && base != null) {
+                // URLs built before a failover still point at the old address: send them to the live one.
+                val active = session.serverUrl ?: base
+                chain.proceed(req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build())
             } else {
                 chain.proceed(req)
             }

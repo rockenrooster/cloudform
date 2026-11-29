@@ -111,6 +111,17 @@ CODE=$(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" -H "content
 [[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 192.168.1.20" -b "$WORK/cookies.txt" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
 pass "outside: MFA required, admin pages home-only"
 
+# Away from home: the paired (home) address is unreachable, the public address works.
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['public_url']='$S'; d['trusted_proxies']=[]; print(json.dumps(d))" >"$WORK/settings.json"
+curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
+LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
+"$BIN/cf-cli$EXE" --profile "$WORK/cli2" pair "$LINK" --name "Away Phone" >/dev/null
+python -c "import json,sys; p=json.load(open(sys.argv[1])); assert sys.argv[2] in p['alt_urls'], p; p['server_url']='http://127.0.0.1:9'; json.dump(p,open(sys.argv[1],'w'))" "$WORK/cli2/profile.json" "$S"
+mkdir -p "$WORK/away/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(300000))" "$WORK/away/DCIM/VID_20261103_090000.mp4"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
+pass "home address unreachable: backup fails over to the public address"
+
 # --- Fault injection: kill the phone side, then the server, in the middle of an upload. ---
 sha() { python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }
 mkdir -p "$WORK/big1/DCIM" "$WORK/big2/DCIM"

@@ -109,12 +109,16 @@ object PhoneMedia {
             val version = MediaStore.getVersion(ctx, volume)
             val generation = MediaStore.getGeneration(ctx, volume) // read before querying: nothing slips between
             val since = stored[volume]?.takeIf { it.first == version }?.second ?: 0L
+            // A file still being written shows up with size 0; never move the mark past it, or it
+            // would be skipped for good once it's complete.
+            var mark = generation
             val placeholders = buckets.joinToString(",") { "?" }
             ctx.contentResolver.query(
                 MediaStore.Files.getContentUri(volume),
                 arrayOf(
                     FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DISPLAY_NAME, FileColumns.SIZE,
                     FileColumns.DATE_MODIFIED, FileColumns.DATE_TAKEN, FileColumns.MIME_TYPE, FileColumns.RELATIVE_PATH,
+                    FileColumns.GENERATION_MODIFIED,
                 ),
                 "$COLLECTION_TYPES AND ${FileColumns.BUCKET_ID} IN ($placeholders) AND ${FileColumns.GENERATION_MODIFIED} > ?",
                 (buckets.toList() + since.toString()).toTypedArray(),
@@ -122,7 +126,10 @@ object PhoneMedia {
             )?.use { c ->
                 while (c.moveToNext()) {
                     val size = c.getLong(3)
-                    if (size <= 0) continue
+                    if (size <= 0) {
+                        mark = minOf(mark, c.getLong(8) - 1)
+                        continue
+                    }
                     items += LocalMedia(
                         localId = itemUri(volume, c.getLong(0), c.getInt(1)).toString(),
                         name = c.getString(2) ?: "unnamed",
@@ -134,7 +141,7 @@ object PhoneMedia {
                     )
                 }
             }
-            marks += "$volume|$version|$generation"
+            marks += "$volume|$version|$mark"
         }
         return items to marks
     }

@@ -83,6 +83,8 @@ enum Cmd {
 struct Profile {
     server_url: String,
     token: String,
+    #[serde(default)]
+    alt_urls: Vec<String>,
 }
 
 fn profile_dir(p: &Option<PathBuf>) -> PathBuf {
@@ -103,13 +105,14 @@ fn hello(name: &str) -> DeviceHello {
     }
 }
 
-fn save(dir: &Path, server_url: &str, token: &str) -> Result<()> {
+fn save(dir: &Path, server_url: &str, token: &str, alt_urls: &[String]) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(
         dir.join("profile.json"),
         serde_json::to_vec_pretty(&Profile {
             server_url: server_url.into(),
             token: token.into(),
+            alt_urls: alt_urls.to_vec(),
         })?,
     )?;
     Ok(())
@@ -121,7 +124,7 @@ fn open(dir: &Path) -> Result<Core> {
         &std::fs::read(dir.join("profile.json"))
             .context("not paired yet: run `cf-cli pair <link>`")?,
     )?;
-    core.set_session(&p.server_url, &p.token)?;
+    core.set_session(&p.server_url, &p.token, &p.alt_urls)?;
     Ok(core)
 }
 
@@ -208,7 +211,7 @@ async fn main() -> Result<()> {
             std::fs::create_dir_all(&dir)?;
             let core = Core::open(&dir)?;
             let (server, r) = core.pair(&link, hello(&name)).await?;
-            save(&dir, &server, &r.token)?;
+            save(&dir, &server, &r.token, &r.alt_urls)?;
             println!(
                 "Paired with {} as device {} ({}).",
                 r.server_name, r.device_id, r.user.display_name
@@ -227,7 +230,7 @@ async fn main() -> Result<()> {
                 .await?
             {
                 cf_core::DeviceLogin::Paired(r) => {
-                    save(&dir, server.trim_end_matches('/'), &r.token)?;
+                    save(&dir, server.trim_end_matches('/'), &r.token, &r.alt_urls)?;
                     println!("Signed in to {} as device {}.", r.server_name, r.device_id);
                 }
                 cf_core::DeviceLogin::MfaRequired { .. } => {

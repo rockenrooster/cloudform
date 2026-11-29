@@ -148,12 +148,31 @@ pub fn link_base_url(app: &App, headers: &HeaderMap, client: &Client) -> String 
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     };
+    // Only offer the LAN address when the server actually listens on it.
+    if !loopback || !app.listen.ip().is_unspecified() {
+        return base;
+    }
     match lan_ip() {
-        Some(ip) if loopback && u.set_ip_host(ip).is_ok() => {
-            u.as_str().trim_end_matches('/').to_string()
-        }
+        Some(ip) if u.set_ip_host(ip).is_ok() => u.as_str().trim_end_matches('/').to_string(),
         _ => base,
     }
+}
+
+/// Every address phones can try: the public address (if set) and the home-network address.
+pub fn alt_urls(app: &App) -> Vec<String> {
+    let mut v = vec![];
+    if let Some(u) = app.settings().public_url.filter(|u| !u.trim().is_empty()) {
+        v.push(u.trim().trim_end_matches('/').to_string());
+    }
+    if app.listen.ip().is_unspecified()
+        && let Some(ip) = lan_ip()
+    {
+        v.push(format!(
+            "http://{}",
+            std::net::SocketAddr::new(ip, app.listen.port())
+        ));
+    }
+    v
 }
 
 /// This PC's address on the local network (the interface the default route uses). Nothing is sent:

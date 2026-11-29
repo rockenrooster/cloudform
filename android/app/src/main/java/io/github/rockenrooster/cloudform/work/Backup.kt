@@ -95,6 +95,8 @@ class BackupRunner(private val g: Graph) {
             val pending = queue.value?.pending ?: 0uL
             val result = if (pending > 0uL && status?.backupReady != false) upload() else null
             refreshQueue()
+            // Refresh the PC's view (backed-up count, last backup) after anything was sent.
+            if (result != null && result.uploaded + result.alreadyThere > 0uL) heartbeat()
             checkStall(previousRun)
             result
         }
@@ -113,6 +115,7 @@ class BackupRunner(private val g: Graph) {
             return null
         }
         device.value = st
+        g.session.updateAlternates(st.altUrls)
         val s = g.settings
         s.pausedReason = if (st.backupReady) "" else st.backupBlockedReason ?: "Backups are paused on your PC."
         st.lastBackupAt?.let { if (it > s.lastBackupAt) s.lastBackupAt = it }
