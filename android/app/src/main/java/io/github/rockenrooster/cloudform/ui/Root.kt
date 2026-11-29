@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -105,8 +106,12 @@ fun CloudformRoot(pendingLink: MutableState<String?>, openRoute: MutableState<St
     val g = LocalContext.current.graph
     val session by g.session.state.collectAsStateWithLifecycle()
     CloudformTheme(g.settings.theme) {
+        // A Surface gives every screen the theme's background and text color (onBackground);
         // testTagsAsResourceId lets the macrobenchmark find the timeline by its test tag.
-        Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+        Surface(
+            modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
+            color = MaterialTheme.colorScheme.background,
+        ) {
             if (session is Session.State.Unpaired || !g.settings.onboarded) {
                 Onboarding(pendingLink)
             } else {

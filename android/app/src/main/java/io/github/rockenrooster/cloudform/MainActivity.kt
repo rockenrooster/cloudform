@@ -1,8 +1,10 @@
 package io.github.rockenrooster.cloudform
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
@@ -16,7 +18,18 @@ class MainActivity : ComponentActivity() {
     private val openRoute = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Light status-bar icons on the dark-first theme; follow the phone only when asked to.
+        when (graph.settings.theme) {
+            "light" -> enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            )
+            "system" -> enableEdgeToEdge()
+            else -> enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            )
+        }
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
         setContent { CloudformRoot(pendingLink, openRoute) }

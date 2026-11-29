@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Update drill (plan: "ship a deliberately broken build to prove the rollback works").
+# Runs the real supervisor against a local signed release feed:
+#   1. 0.1.0 installed  ->  signed 0.1.1 offered  ->  swap, health check, "installed"
+#   2. signed but broken 0.1.2  ->  health check fails  ->  rollback to 0.1.1, state restored, 0.1.2 marked bad
+#   3. re-check offers nothing (bad versions are never retried)
+# Needs: cargo, python, the release signing key (default ~/.cloudform/release-signing.key).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${1:-$ROOT/dev-data/drill}"
+KEY="${CLOUDFORM_KEY_FILE:-$HOME/.cloudform/release-signing.key}"
+PORT=8451; FEED_PORT=9481; S="http://127.0.0.1:$PORT"
+J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
+fail() { echo "FAIL  $*"; exit 1; }
+cd "$ROOT"
+rm -rf "$WORK"; mkdir -p "$WORK"/{install/versions/0.1.0,build/0.1.1,build/0.1.2,feed,lib}
+
+env -u CLOUDFORM_VERSION cargo build -q -p cf-server -p cf-cli
+cp target/debug/cloudform.exe "$WORK/install/versions/0.1.0/"; cp target/debug/cloudform.exe "$WORK/install/"
+printf 0.1.0 > "$WORK/install/current"
+CLOUDFORM_VERSION=0.1.1 cargo build -q -p cf-server
+cp target/debug/cloudform.exe "$WORK/build/0.1.1/"
+cp target/debug/cf-cli.exe "$WORK/build/0.1.2/cloudform.exe"   # signed, but not a server: must roll back
+env -u CLOUDFORM_VERSION cargo build -q -p cf-server           # leave the dev build at its normal version
+
+target/debug/cf-cli release --version 0.1.1 --exe "$WORK/build/0.1.1/cloudform.exe" --key "$KEY" \
+  --out "$WORK/feed/0.1.1" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
+(cd "$WORK/feed" && exec python -m http.server $FEED_PORT --bind 127.0.0.1) >/dev/null 2>&1 &
+FEED=$!
+"$WORK/install/cloudform.exe" supervise --install-dir "$WORK/install" --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >"$WORK/supervisor.log" 2>&1 &
+SUP=$!
+# Killing the supervisor closes the server's stdin pipe, which makes the server stop cleanly too.
+trap 'kill $SUP $FEED 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do curl -sf "$S/health" >/dev/null && curl -sf "http://127.0.0.1:$FEED_PORT/releases.json" >/dev/null && break; sleep 1; done
+
+C=(-b "$WORK/cookies.txt" -c "$WORK/cookies.txt" -H "x-cloudform: 1")
+LIB=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib")
+curl -sf "${C[@]}" -H "content-type: application/json" -X POST "$S/api/v1/setup" \
+  -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Lib\",\"path\":\"$LIB\",\"writable\":true}]}" >/dev/null
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['updates']['feed_url']='http://127.0.0.1:$FEED_PORT/releases.json'; print(json.dumps(d))" >"$WORK/settings.json"
+curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
+
+wait_version() { for _ in $(seq 1 90); do curl -s --max-time 2 "$S/health" | grep -q "\"$1\"" && return 0; sleep 1; done; return 1; }
+
+[[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['state'])") == ready ]] || fail "0.1.1 not ready"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
+wait_version 0.1.1 || fail "didn't swap to 0.1.1"
+echo "  ok  0.1.0 -> 0.1.1 installed"
+
+target/debug/cf-cli release --version 0.1.2 --exe "$WORK/build/0.1.2/cloudform.exe" --key "$KEY" \
+  --out "$WORK/feed/0.1.2" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
+[[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.2 ]] || fail "0.1.2 not offered"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
+for _ in $(seq 1 90); do grep -q rolled_back "$WORK/data/updates.jsonl" 2>/dev/null && break; sleep 1; done
+wait_version 0.1.1 || fail "not back on 0.1.1"
+grep -qx 0.1.2 "$WORK/data/bad-versions.txt" || fail "0.1.2 not marked bad"
+echo "  ok  broken 0.1.2 rolled back to 0.1.1"
+
+[[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest'])") == None ]] || fail "bad version offered again"
+echo "  ok  bad version not offered again"
+echo "Update drill passed."

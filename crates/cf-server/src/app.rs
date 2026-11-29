@@ -15,7 +15,11 @@ use tokio_util::sync::CancellationToken;
 use crate::db::{Db, now_ms};
 use crate::schema;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release version: `CLOUDFORM_VERSION` at build time (CI sets it from the tag), else the crate's.
+pub const VERSION: &str = match option_env!("CLOUDFORM_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 /// The oldest Android build this server still accepts (the previous release keeps working).
 pub const MIN_APP_VERSION_CODE: i64 = 100;
 /// Exit code that asks the supervisor to swap to the downloaded version.
