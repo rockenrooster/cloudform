@@ -18,6 +18,7 @@ const BASE: &str = r##"<!doctype html>
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0C0E12">
 <title>{{ title }}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 {% block head %}{% endblock %}
 <link rel="stylesheet" href="/_cf/tokens.css">
 <link rel="stylesheet" href="/_cf/share.css">

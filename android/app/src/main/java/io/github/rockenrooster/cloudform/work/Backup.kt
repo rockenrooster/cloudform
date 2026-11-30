@@ -398,7 +398,7 @@ object Notifications {
 
     fun backupProgress(ctx: Context, p: BackupProgress?): Notification {
         val b = NotificationCompat.Builder(ctx, CH_BACKUP)
-            .setSmallIcon(R.drawable.ic_stat_cloud)
+            .setSmallIcon(R.drawable.ic_stat_photo)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp(ctx, "backup"))
@@ -415,7 +415,7 @@ object Notifications {
     fun alert(ctx: Context, a: ServerAlert) = post(
         ctx, 1000 + (a.id % 100_000).toInt(),
         NotificationCompat.Builder(ctx, CH_ALERTS)
-            .setSmallIcon(R.drawable.ic_stat_cloud)
+            .setSmallIcon(R.drawable.ic_stat_photo)
             .setContentTitle(a.title)
             .setContentText(a.detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(a.detail))
@@ -427,7 +427,7 @@ object Notifications {
     fun stall(ctx: Context) = post(
         ctx, ID_STALL,
         NotificationCompat.Builder(ctx, CH_ALERTS)
-            .setSmallIcon(R.drawable.ic_stat_cloud)
+            .setSmallIcon(R.drawable.ic_stat_photo)
             .setContentTitle("Backups have stalled")
             .setContentText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background.")
             .setStyle(NotificationCompat.BigTextStyle().bigText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background. Tap to check the battery settings."))

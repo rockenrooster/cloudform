@@ -4,6 +4,7 @@
 	import { getPasskey, passkeyError, passkeysSupported } from '#lib/passkey.ts';
 	import type { LoginResponse, MfaMethod } from '#lib/types.ts';
 	import Icon from '#lib/components/Icon.svelte';
+	import Logo from '#lib/components/Logo.svelte';
 
 	let { data } = $props();
 
@@ -80,9 +81,7 @@
 <main class="grid min-h-dvh place-items-center px-4 py-10">
 	<div class="w-full max-w-sm">
 		<div class="mb-8 flex flex-col items-center text-center">
-			<span class="mb-4 grid size-14 place-items-center rounded-xl bg-primary-container text-primary">
-				<Icon name="cloud" size={30} filled />
-			</span>
+			<Logo size={56} class="mb-4" />
 			<h1 class="text-headline">{mfa ? 'Two-step sign-in' : `Sign in to ${data.info.name}`}</h1>
 			<p class="mt-1 text-muted">
 				{mfa ? 'One more step to make sure it’s you.' : 'Your photos, files and share links.'}

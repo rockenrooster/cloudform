@@ -4,6 +4,7 @@
 	import { report } from '#lib/state.svelte.ts';
 	import type { Alert } from '#lib/types.ts';
 	import Icon, { type IconName } from '#lib/components/Icon.svelte';
+	import Logo from '#lib/components/Logo.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import UploadQueue from '#lib/components/UploadQueue.svelte';
 
@@ -59,7 +60,7 @@
 <div class="shell">
 	<nav class="side" aria-label="Main">
 		<a href="/" class="brand">
-			<span class="logo"><Icon name="cloud" size={18} filled /></span>
+			<span class="logo"><Logo size={36} /></span>
 			<span class="label truncate">{data.me.server_name}</span>
 		</a>
 		<ul class="flex flex-1 flex-col gap-0.5">
@@ -246,9 +247,6 @@
 			flex: none;
 			width: 2.25rem;
 			height: 2.25rem;
-			border-radius: var(--r-md);
-			background: var(--c-primary-container);
-			color: var(--c-primary);
 		}
 		.nav-link {
 			display: flex;

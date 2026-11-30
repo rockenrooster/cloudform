@@ -9,6 +9,7 @@
 	import Field from '#lib/components/Field.svelte';
 	import SaveBar from '#lib/components/SaveBar.svelte';
 	import Icon from '#lib/components/Icon.svelte';
+	import Logo from '#lib/components/Logo.svelte';
 
 	let { data } = $props();
 	const f = settingsForm(() => data.settings);
@@ -113,7 +114,7 @@
 
 	<section class="card p-5">
 		<div class="flex flex-wrap items-start gap-4">
-			<span class="grid size-12 shrink-0 place-items-center rounded-xl bg-primary-container text-primary"><Icon name="cloud" size={26} filled /></span>
+			<Logo size={48} class="shrink-0" />
 			<div class="min-w-0 flex-1">
 				<p class="text-headline">Cloudform {status.current}</p>
 				<p class="hint">

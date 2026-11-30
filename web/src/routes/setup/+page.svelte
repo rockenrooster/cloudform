@@ -3,6 +3,7 @@
 	import { api } from '#lib/api.ts';
 	import type { NewLibrary } from '#lib/types.ts';
 	import Icon from '#lib/components/Icon.svelte';
+	import Logo from '#lib/components/Logo.svelte';
 	import FolderPicker from '#lib/components/FolderPicker.svelte';
 	import TotpSetup from '#lib/components/TotpSetup.svelte';
 	import PairPhone from '#lib/components/PairPhone.svelte';
@@ -59,7 +60,7 @@
 
 <main class="mx-auto flex min-h-dvh max-w-2xl flex-col px-4 py-8 sm:py-14">
 	<div class="mb-8 flex items-center gap-3">
-		<span class="grid size-10 place-items-center rounded-lg bg-primary-container text-primary"><Icon name="cloud" size={22} filled /></span>
+		<Logo size={40} />
 		<span class="text-title">Set up Cloudform</span>
 	</div>
 

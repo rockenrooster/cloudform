@@ -109,7 +109,7 @@ object Updater {
                 Notifications.post(
                     ctx, Notifications.ID_UPDATE,
                     NotificationCompat.Builder(ctx, Notifications.CH_UPDATES)
-                        .setSmallIcon(R.drawable.ic_stat_cloud)
+                        .setSmallIcon(R.drawable.ic_stat_photo)
                         .setContentTitle("Allow Cloudform to update itself")
                         .setContentText("Version ${u.versionName} is ready. Tap, then turn on \"Allow from this source\".")
                         .setContentIntent(PendingIntent.getActivity(ctx, 7, unknownSourcesIntent(ctx), PendingIntent.FLAG_IMMUTABLE))
@@ -159,7 +159,7 @@ object Updater {
                     Notifications.post(
                         ctx, Notifications.ID_UPDATE,
                         NotificationCompat.Builder(ctx, Notifications.CH_UPDATES)
-                            .setSmallIcon(R.drawable.ic_stat_cloud)
+                            .setSmallIcon(R.drawable.ic_stat_photo)
                             .setContentTitle("Cloudform update ready")
                             .setContentText("Tap to install the new version.")
                             .setContentIntent(PendingIntent.getActivity(ctx, 8, confirm, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -284,7 +284,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         Notifications.post(
             ctx, Notifications.ID_UPDATE,
             NotificationCompat.Builder(ctx, Notifications.CH_UPDATED)
-                .setSmallIcon(R.drawable.ic_stat_cloud)
+                .setSmallIcon(R.drawable.ic_stat_photo)
                 .setContentTitle("Cloudform updated to ${BuildConfig.VERSION_NAME}")
                 .setContentText("Tap to open it again.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
