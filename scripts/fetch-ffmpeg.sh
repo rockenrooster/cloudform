@@ -9,9 +9,11 @@ REPO=BtbN/FFmpeg-Builds
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Release builds only (n<version>-…), not master (N-…): ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip,
+# formerly ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip.
 NAME=$(gh api "repos/$REPO/releases/latest" --jq '.assets[].name' \
-  | grep -E '^ffmpeg-n[0-9.]+-latest-win64-lgpl-shared-[0-9.]+\.zip$' | sort -V | tail -1)
-[[ -n "$NAME" ]] || { echo "no LGPL shared win64 build in $REPO" >&2; exit 1; }
+  | { grep -E '^ffmpeg-n[0-9.]+-.+-win64-lgpl-shared-[0-9.]+\.zip$' || true; } | sort -V | tail -1)
+[[ -n "$NAME" ]] || { echo "no LGPL shared win64 build in $REPO (did its file names change?)" >&2; exit 1; }
 BASE="https://github.com/$REPO/releases/download/latest"
 curl -fsSL -o "$TMP/$NAME" "$BASE/$NAME"
 curl -fsSL -o "$TMP/checksums.sha256" "$BASE/checksums.sha256"

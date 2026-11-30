@@ -9,6 +9,8 @@ on:
       - scripts/fetch-ffmpeg.sh
       - .github/workflows/release.yml
       - .github/workflows/ffmpeg-check.yml
+  schedule:
+    - cron: '17 6 * * 1'  # weekly: BtbN changes its builds' file names now and then
   workflow_dispatch:
 
 jobs:
