@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use cf_proto::{Group, GroupPatch, Settings};
+use cf_proto::{Group, GroupPatch, RecoverRequest, RecoveryCode, Settings};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::api::{backup_dest_for, dest_folder};
@@ -28,6 +28,10 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/admin/groups", get(list).post(create))
         .route("/admin/groups/{id}", patch(update).delete(remove))
+        .route("/admin/groups/{id}/encrypt", post(encrypt))
+        .route("/admin/groups/{id}/decrypt", post(decrypt))
+        .route("/admin/groups/{id}/recovery-code", post(recovery_code))
+        .route("/admin/groups/{id}/unlock", post(unlock))
 }
 
 /// The folder an account's phones back up into when it has one of its own, or its group has one:
@@ -103,9 +107,9 @@ fn ids(c: &Connection, sql: &str, id: i64) -> anyhow::Result<Vec<i64>> {
 }
 
 fn load(c: &Connection, id: i64) -> anyhow::Result<Option<Group>> {
-    let Some((name, lib, template, created_at)) = c
+    let Some((name, lib, template, created_at, state)) = c
         .query_row(
-            "SELECT name, backup_library_id, backup_template, created_at FROM user_groups WHERE id = ?1",
+            "SELECT name, backup_library_id, backup_template, created_at, private FROM user_groups WHERE id = ?1",
             [id],
             |r| {
                 Ok((
@@ -113,6 +117,7 @@ fn load(c: &Connection, id: i64) -> anyhow::Result<Option<Group>> {
                     r.get::<_, Option<i64>>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
@@ -135,6 +140,7 @@ fn load(c: &Connection, id: i64) -> anyhow::Result<Option<Group>> {
         library_ids: ids(c, LIBRARIES, id)?,
         backup_dir,
         created_at,
+        crypt: crate::private::status(c, id, state)?,
     }))
 }
 
@@ -250,7 +256,7 @@ async fn save(app: &Arc<App>, caller: &Caller, id: Option<i64>, p: GroupPatch) -
         }
     };
     let s = app.settings();
-    let (id, created) = app
+    let (id, created, state, joined, new_libs) = app
         .state
         .write(move |c| {
             let tx = c.transaction()?;
@@ -269,8 +275,14 @@ async fn save(app: &Arc<App>, caller: &Caller, id: Option<i64>, p: GroupPatch) -
                     (tx.last_insert_rowid(), true)
                 }
             };
-            let touched = ids(&tx, MEMBERS, id)?.into_iter().chain(p.member_ids.iter().flatten().copied());
+            let state: i64 = tx.query_row("SELECT private FROM user_groups WHERE id = ?1", [id], |r| r.get(0))?;
+            let members_before = ids(&tx, MEMBERS, id)?;
+            let libs_before = ids(&tx, LIBRARIES, id)?;
+            let touched = members_before.iter().copied().chain(p.member_ids.iter().flatten().copied());
             let before = dests(&tx, touched, &s)?;
+            if let Some(l) = &p.library_ids {
+                check_libraries(&tx, id, state, &libs_before, l)?;
+            }
             if let Some(m) = &p.member_ids {
                 tx.execute("DELETE FROM group_members WHERE group_id = ?1", [id])?;
                 for u in m {
@@ -328,10 +340,30 @@ async fn save(app: &Arc<App>, caller: &Caller, id: Option<i64>, p: GroupPatch) -
                 .into());
             }
             repoint_changed(&tx, before, &s)?;
+            // Members who left an encrypted group lose their way in; new ones are announced.
+            let members_after = ids(&tx, MEMBERS, id)?;
+            let mut joined = vec![];
+            if state != 0 {
+                for u in &members_before {
+                    if !members_after.contains(u) {
+                        crate::private::left(&tx, id, *u)?;
+                    }
+                }
+                for u in &members_after {
+                    if !members_before.contains(u) {
+                        joined.push(tx.query_row("SELECT display_name FROM users WHERE id = ?1", [u], |r| r.get::<_, String>(0))?);
+                    }
+                }
+            }
+            let new_libs = ids(&tx, LIBRARIES, id)?.iter().any(|l| !libs_before.contains(l));
             tx.commit()?;
-            Ok((id, created))
+            Ok((id, created, state, joined, new_libs))
         })
         .await?;
+    crate::private::refresh(app).await?;
+    if state != 0 && new_libs {
+        crate::private::sweep(app, id);
+    }
     let g = app
         .state
         .read(move |c| load(c, id))
@@ -348,7 +380,114 @@ async fn save(app: &Arc<App>, caller: &Caller, id: Option<i64>, p: GroupPatch) -
         g.name.clone(),
     )
     .await;
+    if !joined.is_empty() {
+        crate::private::tell_group(
+            app,
+            id,
+            &format!("{}: {} joined", g.name, joined.join(", ")),
+            &format!(
+                "{} added {} to {}. They can see its photos now.",
+                caller.user.display_name,
+                joined.join(", "),
+                g.name
+            ),
+        )
+        .await;
+    }
     Ok(g)
+}
+
+/// An encrypted folder belongs to its group alone: it can't leave it (its files would stay sealed)
+/// or be in another group too (that group would see them).
+fn check_libraries(
+    c: &Connection,
+    id: i64,
+    state: i64,
+    before: &[i64],
+    after: &[i64],
+) -> Result<(), AppError> {
+    let name = |l: i64| -> String {
+        c.query_row("SELECT name FROM libraries WHERE id = ?1", [l], |r| {
+            r.get(0)
+        })
+        .unwrap_or_else(|_| format!("Library {l}"))
+    };
+    if state != 0
+        && let Some(gone) = before.iter().find(|l| !after.contains(l))
+    {
+        return Err(AppError::bad(format!(
+            "\"{}\" is encrypted with this group's key. Turn off encryption first, then untick it.",
+            name(*gone)
+        )));
+    }
+    for l in after.iter().filter(|l| !before.contains(l)) {
+        let other: Option<(String, i64)> = c
+            .query_row(
+                "SELECT g.name, g.private FROM user_groups g JOIN group_libraries gl ON gl.group_id = g.id
+                  WHERE gl.library_id = ?1 AND g.id != ?2 ORDER BY g.private DESC LIMIT 1",
+                params![l, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| AppError::internal(e.to_string()))?;
+        match other {
+            Some((g, p)) if p != 0 => {
+                return Err(AppError::bad(format!(
+                    "\"{}\" belongs to {g}, whose photos are encrypted, so it can't be in another group.",
+                    name(*l)
+                )));
+            }
+            Some((g, _)) if state != 0 => {
+                return Err(AppError::bad(format!(
+                    "\"{}\" is in {g} too. This group's photos are encrypted, so its folders can't be in another group.",
+                    name(*l)
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn encrypt(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<RecoveryCode>> {
+    let code = crate::private::encrypt(&app, &caller, id).await?;
+    Ok(Json(RecoveryCode {
+        recovery_code: code,
+    }))
+}
+
+async fn decrypt(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    crate::private::decrypt(&app, &caller, id).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn recovery_code(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<RecoveryCode>> {
+    let code = crate::private::new_recovery_code(&app, &caller, id).await?;
+    Ok(Json(RecoveryCode {
+        recovery_code: code,
+    }))
+}
+
+async fn unlock(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+    Json(r): Json<RecoverRequest>,
+) -> ApiResult<StatusCode> {
+    crate::private::recover(&app, &caller, id, &r.code).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove(State(app): S, Admin(caller): Admin, Path(id): Path<i64>) -> ApiResult<StatusCode> {
@@ -365,6 +504,13 @@ async fn remove(State(app): S, Admin(caller): Admin, Path(id): Path<i64>) -> Api
             let Some(name) = name else {
                 return Err(AppError::not_found("No such group.").into());
             };
+            let state: i64 = tx.query_row("SELECT private FROM user_groups WHERE id = ?1", [id], |r| r.get(0))?;
+            if state != 0 {
+                return Err(AppError::bad(
+                    "This group's photos are encrypted. Turn off encryption first (that decrypts them), then delete the group.",
+                )
+                .into());
+            }
             let before = dests(&tx, ids(&tx, MEMBERS, id)?, &s)?;
             tx.execute("DELETE FROM user_groups WHERE id = ?1", [id])?;
             repoint_changed(&tx, before, &s)?;

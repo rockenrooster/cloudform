@@ -14,6 +14,7 @@ use cf_proto::ThumbFormat;
 use tower::ServiceExt;
 
 use crate::app::{App, Paths};
+use crate::crypto;
 
 pub const PREVIEW_SIZES: [u32; 4] = [1080, 1600, 2160, 4096];
 const WORKER_MEM_MB: u64 = 1536;
@@ -25,6 +26,46 @@ pub struct Media {
     fg: WorkerPool,
     thumbs: PathBuf,
     previews: PathBuf,
+    /// Plaintext copies of encrypted originals while a worker reads them (deleted right after).
+    tmp: PathBuf,
+}
+
+/// The file a worker reads: the original, or a plaintext copy of a sealed one (removed on drop).
+struct Plain {
+    path: PathBuf,
+    temp: bool,
+    group: Option<i64>,
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        if self.temp {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn plain_copy(tmp: &Path, src: &Path) -> std::io::Result<Plain> {
+    let Some(h) = crypto::sealed(src)? else {
+        return Ok(Plain {
+            path: src.to_path_buf(),
+            temp: false,
+            group: None,
+        });
+    };
+    crypto::key_for(src, &h)?;
+    std::fs::create_dir_all(tmp)?;
+    let ext = src
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let plain = Plain {
+        path: tmp.join(format!("{}{ext}", hex::encode(crypto::random::<8>()))),
+        temp: true,
+        group: Some(h.group),
+    };
+    crypto::open_file(src, &plain.path)?;
+    Ok(plain)
 }
 
 pub fn ext(f: ThumbFormat) -> &'static str {
@@ -59,7 +100,26 @@ impl Media {
             fg: WorkerPool::new(program, args, 2, WORKER_MEM_MB, Duration::from_secs(60)),
             thumbs: paths.thumbs(),
             previews: paths.previews(),
+            tmp: {
+                let t = paths.cache.join("crypt-tmp");
+                let _ = std::fs::remove_dir_all(&t);
+                t
+            },
         }
+    }
+
+    async fn plain(&self, src: &Path) -> Result<Plain> {
+        let (tmp, src) = (self.tmp.clone(), src.to_path_buf());
+        Ok(tokio::task::spawn_blocking(move || plain_copy(&tmp, &src)).await??)
+    }
+
+    /// Thumbnails and previews of sealed originals are sealed too.
+    async fn seal_output(src: &Plain, out: &Path) -> Result<()> {
+        if let Some(g) = src.group {
+            let out = out.to_path_buf();
+            tokio::task::spawn_blocking(move || crate::private::seal_output(&out, g)).await??;
+        }
+        Ok(())
     }
 
     pub fn thumb_path(&self, uid: &str, f: ThumbFormat) -> PathBuf {
@@ -77,10 +137,11 @@ impl Media {
 
     /// Metadata of a file (used at backup commit to pick the year folder). `None` if unreadable.
     pub async fn probe(&self, path: &Path) -> Option<MediaMeta> {
+        let src = self.plain(path).await.ok()?;
         match self
             .fg
             .call(WReq::Probe {
-                path: path.to_path_buf(),
+                path: src.path.clone(),
             })
             .await
         {
@@ -109,15 +170,19 @@ impl Media {
             tokio::fs::create_dir_all(d).await?;
         }
         let pool = if interactive { &self.fg } else { &self.bg };
+        let src = self.plain(path).await?;
         match pool
             .call(WReq::Process {
-                path: path.to_path_buf(),
+                path: src.path.clone(),
                 grid: spec,
                 out: out.to_path_buf(),
             })
             .await?
         {
-            WResp::Processed { meta, thumbhash } => Ok((meta, thumbhash)),
+            WResp::Processed { meta, thumbhash } => {
+                Self::seal_output(&src, out).await?;
+                Ok((meta, thumbhash))
+            }
             WResp::Error { message } => bail!(message),
             other => bail!("unexpected worker reply {other:?}"),
         }
@@ -127,16 +192,17 @@ impl Media {
         if let Some(d) = out.parent() {
             tokio::fs::create_dir_all(d).await?;
         }
+        let src = self.plain(path).await?;
         match self
             .fg
             .call(WReq::Render {
-                path: path.to_path_buf(),
+                path: src.path.clone(),
                 spec,
                 out: out.to_path_buf(),
             })
             .await?
         {
-            WResp::Rendered => Ok(()),
+            WResp::Rendered => Self::seal_output(&src, out).await,
             WResp::Error { message } => bail!(message),
             other => bail!("unexpected worker reply {other:?}"),
         }
@@ -145,7 +211,12 @@ impl Media {
 
 /// Serves a cached thumbnail or preview file: immutable, since its URL carries the version.
 pub async fn serve_cached(path: &Path, f: ThumbFormat) -> Response<Body> {
-    match tokio::fs::read(path).await {
+    let p = path.to_path_buf();
+    match tokio::task::spawn_blocking(move || crypto::read(&p))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    {
+        Err(e) if crypto::is_locked(&e) => locked_image(),
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, content_type(f))
             .header(
@@ -157,6 +228,19 @@ pub async fn serve_cached(path: &Path, f: ThumbFormat) -> Response<Body> {
             .unwrap(),
         Err(_) => StatusCode::NOT_FOUND.into_response_body(),
     }
+}
+
+/// Stands in for a thumbnail whose group is locked (not cached, so the real one shows later).
+pub fn locked_image() -> Response<Body> {
+    // A PNG (phones can't show SVG): a padlock on a dark tile.
+    const PNG: &[u8] = include_bytes!("../assets/locked.png");
+    Response::builder()
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header("x-cloudform-locked", "1")
+        .body(Body::from(PNG))
+        .unwrap()
 }
 
 trait IntoBodyResponse {
@@ -180,6 +264,19 @@ pub async fn serve_original(
     download: bool,
     file_name: &str,
 ) -> Response<Body> {
+    let p = path.to_path_buf();
+    match tokio::task::spawn_blocking(move || crypto::opener(&p)).await {
+        Ok(Ok(Some((f, o)))) => return serve_sealed(path, f, o, req_headers, download, file_name),
+        Ok(Err(e)) if crypto::is_locked(&e) => {
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::from(crypto::Locked.to_string()))
+                .unwrap();
+        }
+        _ => {}
+    }
     let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
     for h in [
         header::RANGE,
@@ -218,6 +315,78 @@ pub async fn serve_original(
         disposition(download || !inline_ok, file_name),
     );
     resp
+}
+
+/// An encrypted original, decrypted chunk by chunk as it's sent; Range requests (video seeking)
+/// read only the chunks they need.
+fn serve_sealed(
+    path: &Path,
+    f: std::fs::File,
+    o: crypto::Opener,
+    req_headers: &HeaderMap,
+    download: bool,
+    name: &str,
+) -> Response<Body> {
+    let len = o.header().len;
+    let (start, end, partial) = match parse_range(req_headers.get(header::RANGE), len) {
+        Some(Ok((s, e))) => (s, e, true),
+        Some(Err(())) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .unwrap();
+        }
+        None => (0, len.saturating_sub(1), false),
+    };
+    let total = if len == 0 { 0 } else { end - start + 1 };
+    let mime = cf_media::mime_for(path);
+    let inline_ok = mime.starts_with("image/") || mime.starts_with("video/");
+    let o = Arc::new(o);
+    let cs = crypto::CHUNK as u64;
+    let stream = futures::stream::unfold((Some(f), start), move |(f, pos)| {
+        let o = o.clone();
+        async move {
+            let mut f = f?;
+            if total == 0 || pos > end {
+                return None;
+            }
+            let to = ((pos / cs + 1) * cs - 1).min(end);
+            let r = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::with_capacity((to - pos + 1) as usize);
+                o.range(&mut f, pos, to, |b| {
+                    out.extend_from_slice(b);
+                    Ok(())
+                })
+                .map(|_| (f, out))
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            Some(match r {
+                Ok((f, out)) => (Ok(bytes::Bytes::from(out)), (Some(f), to + 1)),
+                Err(e) => (Err(e), (None, end + 1)),
+            })
+        }
+    });
+    let mut b = Response::builder()
+        .status(if partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, total)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(
+            header::CONTENT_DISPOSITION,
+            disposition(download || !inline_ok, name),
+        );
+    if partial {
+        b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    b.body(Body::from_stream(stream)).unwrap()
 }
 
 pub fn disposition(attachment: bool, name: &str) -> HeaderValue {

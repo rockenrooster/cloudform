@@ -166,11 +166,9 @@ pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
     Ok(data.to_vec())
 }
 
-/// BLAKE3 of a file, lowercase hex.
+/// BLAKE3 of a file, lowercase hex: of its plaintext when it's encrypted (fails while locked).
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
-    let mut h = blake3::Hasher::new();
-    h.update_reader(std::fs::File::open(path)?)?;
-    Ok(h.finalize().to_hex().to_string())
+    crate::crypto::hash_file(path)
 }
 
 pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {

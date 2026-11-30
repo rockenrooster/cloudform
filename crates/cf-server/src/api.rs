@@ -602,6 +602,8 @@ async fn login(
             "Wrong username or password.",
         ));
     };
+    // The password is only ever seen here: it unlocks the account's encrypted groups.
+    crate::private::password_unlock(&app, user.id, &req.password).await;
     // Every account signs in with a code from an authenticator app (like Google Authenticator).
     // An account without one yet may only sign in from a browser at home, to set it up; until
     // then its session can do nothing else (see `auth::Caller`).
@@ -934,6 +936,7 @@ async fn change_password(
             Ok(())
         })
         .await?;
+    crate::private::password_changed(&app, uid, &req.new).await;
     app.audit(Some(uid), caller.client.ip, "password_changed", "")
         .await;
     Ok(StatusCode::NO_CONTENT)
@@ -1274,6 +1277,16 @@ async fn delete_library(
     Admin(caller): Admin,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
+    if app
+        .state
+        .read(move |c| crate::private::group_of_library(c, id))
+        .await?
+        .is_some()
+    {
+        return Err(AppError::bad(
+            "This folder's photos are encrypted for its group. Turn off the group's encryption first (Settings → Groups).",
+        ));
+    }
     scanner::unwatch(&app, id);
     let app2 = app.clone();
     app.cache

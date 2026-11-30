@@ -274,6 +274,26 @@ CREATE TABLE group_libraries (
 );
 CREATE INDEX group_libraries_library ON group_libraries(library_id);
 "#,
+    r#"
+-- Private groups: their files are encrypted on disk with the group's key (crypto.rs).
+-- 0 plain, 1 private, 2 turning plain again (its files are being decrypted).
+ALTER TABLE user_groups ADD COLUMN private INTEGER NOT NULL DEFAULT 0;
+
+-- The group key, wrapped once per way in: a member's password, browser session or phone, and the
+-- admin's recovery code. With none of them left, its files can't be opened again.
+CREATE TABLE group_keys (
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+  device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+  salt BLOB NOT NULL,
+  wrapped BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX group_keys_group ON group_keys(group_id, kind);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

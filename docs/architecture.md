@@ -105,6 +105,48 @@ so another family's photos never show in their timeline, folders, albums, search
 albums show to admins only when they hold photos the admin can see. Files stay ordinary files on the
 PC; groups keep Cloudform's views apart, they don't encrypt anything.
 
+## Encrypted groups
+
+An admin can encrypt a group's photos (Settings → Groups → Encrypt). Then its files are encrypted on
+disk, so they can't be opened in Explorer or from a stolen drive, and Cloudform opens them only for
+the group's members.
+
+- **Keys.** Each encrypted group has one random 256-bit key. It's stored only wrapped (AES-256-GCM),
+  once per way in: each member's password (Argon2id), each of their browser sessions and paired
+  phones (from their tokens, which the server keeps only as hashes), and a recovery code shown to
+  the admin once. The key is in memory only after one of those was used since the server started:
+  a member's sign-in, any request from their browser or phone, or the recovery code. While it's
+  in memory, a member's password, session or phone without a wrap gets one, which is how a new
+  member, a new phone or a password an admin reset get in. Nothing else (admin pages, the database,
+  the data folder) can open it.
+- **Files** (`crypto.rs`): a 42-byte header, then 64 KiB chunks, each AES-256-GCM with a key derived
+  from the group key and the file's salt, its index and a last-chunk flag in the nonce, and the
+  header as associated data. Any byte range decrypts on its own (video seeking); cut, swapped or
+  changed chunks fail. Names stay as they are. Uploads to an encrypted group's folder are sealed
+  before they land (the plaintext only sits in the library's `.cloudform\tmp` while it arrives).
+  Grid thumbnails and viewer previews are sealed with the same key. A sealed file opens only inside
+  its group's own folders (or the thumbnail cache), so a file dragged elsewhere in Explorer stays
+  sealed for everyone.
+- **Turning it on or off** encrypts or decrypts every file of the group's folders in place (a
+  background sweep, `private.rs`; the one time Cloudform rewrites originals, and only when an admin
+  asks): the converted copy is written to `.cloudform\crypt` and noted
+  first, then copied over the original, keeping its file id and modified time, so albums and hearts
+  keep it; a copy a crash interrupted is finished at the next start. Files copied in with Explorer
+  get encrypted at the next rescan. Turning it off needs the group unlocked; the key is deleted once
+  every file is decrypted.
+- **Locked.** After a restart, new photos wait (phones pause with the reason), grid thumbnails show
+  a lock, and background work on the group's files waits, until a member's browser or phone shows
+  up. The recovery code also unlocks it, for when every member lost their way in.
+- **Told.** Every member gets an alert when encryption is turned on or off, when the recovery code
+  is used or replaced, and when someone joins.
+- **Not encrypted:** file names, folders, dates, sizes and camera models (the timeline needs them).
+  Locations and blurred placeholders aren't kept outside the files, so these photos don't show on
+  the map. Share links leave them out.
+- **Limits.** This keeps photos from casual looking, Explorer and a stolen drive. Someone who
+  controls the PC and changes Cloudform's program could still catch the key while a member is
+  signed in. If every member loses every way in and the recovery code is lost too, the photos
+  can't be recovered.
+
 ## Where phones back up
 
 Each phone has a destination: a writable library plus a folder template (`{year}` by default).

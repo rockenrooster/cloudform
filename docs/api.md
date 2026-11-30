@@ -84,7 +84,11 @@ request isn't a browser at home (where it gets a session that can only set one u
 | GET | `/api/v1/admin/groups` | A | → `Group[]` |
 | POST | `/api/v1/admin/groups` | A | `GroupPatch` (name required) → `Group` (`backup_dir`: inside one of the group's libraries, or outside every library: it becomes one of the group's) |
 | PATCH | `/api/v1/admin/groups/{id}` | A | `GroupPatch` → `Group` (phones whose destination changes move with it) |
-| DELETE | `/api/v1/admin/groups/{id}` | A | → 204 (its libraries go back to admins and ticked accounts) |
+| DELETE | `/api/v1/admin/groups/{id}` | A | → 204 (its libraries go back to admins and ticked accounts; refused while encrypted) |
+| POST | `/api/v1/admin/groups/{id}/encrypt` | A | → `RecoveryCode` (shown once; files are encrypted in the background, `Group.crypt.progress`) |
+| POST | `/api/v1/admin/groups/{id}/decrypt` | A | → 202 (needs the group unlocked; ends when every file is decrypted) |
+| POST | `/api/v1/admin/groups/{id}/recovery-code` | A | → `RecoveryCode` (a new one; the old stops working; needs the group unlocked) |
+| POST | `/api/v1/admin/groups/{id}/unlock` | A | `RecoverRequest` → 204 (with the recovery code; members are told) |
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |

@@ -346,6 +346,17 @@ impl FromRequestParts<Arc<App>> for Caller {
             let Some((device_id, user, libs)) = found else {
                 return Err(AppError::unauthorized());
             };
+            if let Some(t) = raw_bearer(parts) {
+                crate::private::touch(
+                    app,
+                    user.id,
+                    crate::private::Cred::Device {
+                        id: device_id,
+                        token: &t,
+                    },
+                )
+                .await;
+            }
             return Ok(Caller {
                 user,
                 device_id: Some(device_id),
@@ -407,6 +418,15 @@ impl FromRequestParts<Arc<App>> for Caller {
                 "Set up two-step sign-in with an authenticator app first.",
             ));
         }
+        crate::private::touch(
+            app,
+            user.id,
+            crate::private::Cred::Session {
+                id: &sid,
+                token: tok,
+            },
+        )
+        .await;
         Ok(Caller {
             user,
             device_id: None,
@@ -415,6 +435,15 @@ impl FromRequestParts<Arc<App>> for Caller {
             libs,
         })
     }
+}
+
+fn raw_bearer(parts: &Parts) -> Option<String> {
+    parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|t| t.trim().to_string())
 }
 
 /// What a browser session may do before its account has an authenticator app: set one up.

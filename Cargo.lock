@@ -697,6 +697,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "rsa",
  "rusqlite",
  "rust-embed",

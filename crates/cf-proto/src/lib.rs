@@ -408,6 +408,37 @@ pub struct Group {
     /// account has its own. None: their own, or the server's default.
     pub backup_dir: Option<String>,
     pub created_at: i64,
+    /// Set when its photos are encrypted.
+    #[serde(default)]
+    pub crypt: Option<GroupCrypt>,
+}
+
+/// A private group's encryption.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupCrypt {
+    /// The key is in memory: a member signed in since the server started (or the recovery code
+    /// was used). Until then its new photos wait.
+    pub unlocked: bool,
+    /// Encryption is being turned off; its files are being decrypted.
+    pub decrypting: bool,
+    /// Files checked so far in the current pass, of how many.
+    pub progress: Option<(u64, u64)>,
+    /// Members with no way in yet: they get one when they sign in or open the app while the group
+    /// is unlocked. After a restart, a group whose members all wait needs the recovery code.
+    #[serde(default)]
+    pub waiting: Vec<i64>,
+}
+
+/// `POST /api/v1/admin/groups/{id}/encrypt` and `.../recovery-code`: shown once, never stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryCode {
+    pub recovery_code: String,
+}
+
+/// `POST /api/v1/admin/groups/{id}/unlock`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoverRequest {
+    pub code: String,
 }
 
 /// `POST /api/v1/admin/groups` (name required) and `PATCH /api/v1/admin/groups/{id}`.

@@ -281,6 +281,29 @@ export interface Group {
 	/** Where members' phones back up (in year folders), unless their account has its own folder. */
 	backup_dir: string | null;
 	created_at: number;
+	/** Set when its photos are encrypted. */
+	crypt?: GroupCrypt | null;
+}
+
+/** A private group's encryption. */
+export interface GroupCrypt {
+	/** The key is in memory: a member signed in since the server started (or the recovery code was used). */
+	unlocked: boolean;
+	/** Encryption is being turned off; its files are being decrypted. */
+	decrypting: boolean;
+	/** [files checked, of how many] in the current pass. */
+	progress: [number, number] | null;
+	/** Members with no way in yet (they get one when they sign in or open the app while it's unlocked). */
+	waiting?: number[];
+}
+
+/** Shown once, never stored. */
+export interface RecoveryCode {
+	recovery_code: string;
+}
+
+export interface RecoverRequest {
+	code: string;
 }
 
 /** POST /admin/groups (name required) and PATCH /admin/groups/{id}. */

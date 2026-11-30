@@ -2,7 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
-	import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
+	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
 	import type { Group } from '#lib/types.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
@@ -76,6 +76,106 @@
 			report(e);
 		}
 	}
+
+	// ---- Encryption ----
+	/** A recovery code being shown (once). */
+	let shown = $state<{ group: string; code: string } | null>(null);
+	let codeOpen = $state(false);
+	let kept = $state(false);
+
+	function cryptLine(g: Group) {
+		const c = g.crypt;
+		if (!c) return '';
+		const p = c.progress && c.progress[1] ? ` (${c.progress[0]} of ${c.progress[1]} files checked)` : '';
+		if (c.decrypting) return `Turning encryption off: decrypting${p}`;
+		if (!c.unlocked) return 'Locked until one of its members signs in or opens the app';
+		return c.progress ? `Encrypting${p}` : 'Encrypted';
+	}
+
+	function showCode(group: string, code: string) {
+		shown = { group, code };
+		kept = false;
+		codeOpen = true;
+	}
+
+	async function encrypt(g: Group) {
+		const ok = await confirmDialog({
+			title: `Encrypt ${g.name}'s photos?`,
+			body:
+				"Its photos and videos get encrypted on this PC, so nobody can open them in Explorer, and Cloudform opens them only for the group's members. " +
+				"You get a recovery code once: print it or write it down. If every member loses their way in and the code is lost too, the photos are gone for good. " +
+				"While no member has signed in since the PC restarted, new photos wait. Share links leave them out. Dates and file names stay readable on the PC.",
+			confirm: 'Encrypt'
+		});
+		if (!ok) return;
+		try {
+			const r = await api.encryptGroup(g.id);
+			open = false;
+			showCode(g.name, r.recovery_code);
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	async function decrypt(g: Group) {
+		const ok = await confirmDialog({
+			title: `Turn off encryption for ${g.name}?`,
+			body: "Its photos are decrypted back into normal files, which admins can open on the PC again. Every member is told.",
+			confirm: 'Turn off',
+			typed: g.name,
+			danger: true
+		});
+		if (!ok) return;
+		try {
+			await api.decryptGroup(g.id);
+			toast('Decrypting');
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	async function newCode(g: Group) {
+		const ok = await confirmDialog({
+			title: `Make a new recovery code for ${g.name}?`,
+			body: 'The old code stops working. Members are told.',
+			confirm: 'Make a new code'
+		});
+		if (!ok) return;
+		try {
+			const r = await api.newRecoveryCode(g.id);
+			open = false;
+			showCode(g.name, r.recovery_code);
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	async function unlock(g: Group) {
+		const code = await promptDialog({
+			title: `Unlock ${g.name}`,
+			body: "For when every member lost their way in (a lost phone and a forgotten password). Then they can sign in again. Members are told.",
+			input: { label: 'Recovery code', placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX' },
+			confirm: 'Unlock'
+		});
+		if (!code) return;
+		try {
+			await api.unlockGroup(g.id, { code });
+			toast(`${g.name} unlocked`);
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	// While files are being encrypted or decrypted, the list follows along.
+	$effect(() => {
+		if (!data.groups.some((g) => g.crypt?.progress || g.crypt?.decrypting)) return;
+		const t = setInterval(() => invalidateAll(), 2000);
+		return () => clearInterval(t);
+	});
 </script>
 
 <PageHeader title="Groups" subtitle="Each group's folders are seen only by its members, admins included" back="/settings">
@@ -99,7 +199,11 @@
 						<span class="flex flex-wrap items-center gap-1.5 font-semibold">
 							{g.name}
 							{#if g.member_ids.includes(meId)}<span class="badge">You're in it</span>{/if}
+							{#if g.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
 						</span>
+						{#if g.crypt}
+							<span class="hint block truncate {g.crypt.unlocked ? '' : 'text-warning'}">{cryptLine(g)}</span>
+						{/if}
 						<span class="hint block truncate">{g.member_ids.length ? g.member_ids.map(userName).join(', ') : 'No members'}</span>
 						<span class="hint block truncate">
 							{g.library_ids.length ? g.library_ids.map(libName).join(', ') : 'No folders'}{g.backup_dir ? ` · phones back up to ${parts(g.backup_dir).at(-1)}` : ''}
@@ -175,9 +279,37 @@
 				the folders above; a folder outside your libraries becomes one of this group's.
 			</span>
 		</div>
+		{#if editing}
+			{@const g = editing}
+			<section class="space-y-2 rounded-lg border border-outline p-3">
+				<p class="flex items-center gap-2 font-semibold"><Icon name="lock" size={16} /> Encryption</p>
+				{#if !g.crypt}
+					<p class="hint">
+						Encrypt its photos on this PC, so nobody (admins included) can open them in Explorer, and Cloudform opens them only for its members.
+					</p>
+					<button type="button" class="btn btn-sm" onclick={() => encrypt(g)}><Icon name="lock" size={16} /> Encrypt its photos…</button>
+				{:else}
+					<p class="hint {g.crypt.unlocked ? '' : 'text-warning'}">{cryptLine(g)}</p>
+					{#if g.crypt.waiting?.length}
+						<p class="hint">
+							Not set up yet: {g.crypt.waiting.map(userName).join(', ')}. They're set up when they sign in or open the app while the group is
+							unlocked. If the PC restarts before anyone is, unlock it with the recovery code.
+						</p>
+					{/if}
+					<div class="flex flex-wrap gap-2">
+						{#if !g.crypt.unlocked}
+							<button type="button" class="btn btn-sm" onclick={() => unlock(g)}><Icon name="key" size={16} /> Unlock with the recovery code…</button>
+						{:else if !g.crypt.decrypting}
+							<button type="button" class="btn btn-sm" onclick={() => newCode(g)}><Icon name="key" size={16} /> New recovery code…</button>
+							<button type="button" class="btn btn-ghost btn-sm text-danger" onclick={() => decrypt(g)}>Turn off encryption…</button>
+						{/if}
+					</div>
+				{/if}
+			</section>
+		{/if}
 		{#if err}<p class="field-error" role="alert">{err}</p>{/if}
 		<div class="flex flex-wrap items-center justify-end gap-2">
-			{#if editing}
+			{#if editing && !editing.crypt}
 				<button type="button" class="btn btn-ghost btn-sm mr-auto text-danger" onclick={remove}>Delete group</button>
 			{/if}
 			<button type="button" class="btn btn-ghost" onclick={() => (open = false)}>Cancel</button>
@@ -187,7 +319,60 @@
 </Dialog>
 <FolderPicker bind:open={picking} onpick={(p) => (form.backup_dir = p)} />
 
+<Dialog bind:open={codeOpen} title="Recovery code" size="sm" onclose={() => (shown = null)}>
+	{#if shown}
+		<div class="space-y-4">
+			<p>
+				This unlocks <strong>{shown.group}</strong> if every member loses their way in. It's shown only now, and Cloudform doesn't keep it.
+			</p>
+			<p class="recovery-code rounded-lg bg-surface2 px-3 py-4 text-center font-code text-title tracking-wider select-all">
+				<span class="print-only block pb-2 font-body text-label">Cloudform recovery code for {shown.group}</span>{shown.code}
+			</p>
+			<div class="flex flex-wrap gap-2">
+				<button
+					type="button"
+					class="btn btn-sm"
+					onclick={async () => {
+						await navigator.clipboard.writeText(shown!.code);
+						toast('Copied');
+					}}><Icon name="copy" size={16} /> Copy</button
+				>
+				<button type="button" class="btn btn-sm" onclick={() => window.print()}><Icon name="file-text" size={16} /> Print</button>
+			</div>
+			<p class="hint">Keep it away from this PC: printed, or in a password manager. Using it later is logged and the group is told.</p>
+			<label class="flex items-start gap-3">
+				<input type="checkbox" class="check mt-0.5" bind:checked={kept} />
+				<span>I printed it or wrote it down</span>
+			</label>
+			<div class="flex justify-end">
+				<button type="button" class="btn btn-primary" disabled={!kept} onclick={() => (codeOpen = false)}>Done</button>
+			</div>
+		</div>
+	{/if}
+</Dialog>
+
 <style>
+	.print-only {
+		display: none;
+	}
+	@media print {
+		:global(body *) {
+			visibility: hidden;
+		}
+		.recovery-code,
+		.recovery-code * {
+			visibility: visible;
+		}
+		.recovery-code {
+			position: fixed;
+			inset: 2rem auto auto 2rem;
+			color: #000;
+			background: none;
+		}
+		.print-only {
+			display: block;
+		}
+	}
 	.group-row {
 		transition: border-color var(--m-fast), background-color var(--m-fast);
 	}

@@ -91,7 +91,12 @@ async fn owner_caller(app: &Arc<App>, owner_id: i64) -> ApiResult<Option<Caller>
             if u.disabled {
                 return Ok(None);
             }
-            let libs = crate::auth::granted_libraries(c, &u)?;
+            // Encrypted groups' photos never go out through links.
+            let private = crate::private::private_libraries(c)?;
+            let libs = crate::auth::granted_libraries(c, &u)?
+                .into_iter()
+                .filter(|l| !private.contains(l))
+                .collect::<Vec<_>>();
             Ok(Some((u, libs)))
         })
         .await?;
@@ -294,7 +299,10 @@ async fn create(
     headers: HeaderMap,
     Json(req): Json<ShareCreate>,
 ) -> ApiResult<Json<ShareInfo>> {
-    // Validate the target against what the caller can see.
+    // Validate the target against what the caller can see. Encrypted groups' photos never go
+    // out through links.
+    const ENCRYPTED: &str = "Photos in an encrypted group can't be shared by link.";
+    let private = app.state.read(crate::private::private_libraries).await?;
     let mut uids = vec![];
     let mut title = req.title.clone().filter(|t| !t.trim().is_empty());
     match &req.target {
@@ -303,25 +311,37 @@ async fn create(
                 return Err(AppError::bad("Pick something to share."));
             }
             let (user, libs, list) = (caller.user.id, caller.lib_sql(), u.clone());
-            uids = app
+            let found = app
                 .cache
                 .read(move |c| cache::items_by_uids(c, user, &libs, &list))
-                .await?
-                .into_iter()
-                .map(|i| i.uid)
+                .await?;
+            uids = found
+                .iter()
+                .filter(|i| !private.contains(&i.library_id))
+                .map(|i| i.uid.clone())
                 .collect();
             if uids.is_empty() {
-                return Err(AppError::not_found("Those photos aren't there anymore."));
+                return Err(if found.is_empty() {
+                    AppError::not_found("Those photos aren't there anymore.")
+                } else {
+                    AppError::bad(ENCRYPTED)
+                });
             }
         }
         ShareTarget::Album { album_id } => {
-            albums::album_items(&app, &caller, album_id).await?;
+            let items = albums::album_items(&app, &caller, album_id).await?;
+            if !items.is_empty() && items.iter().all(|i| private.contains(&i.library_id)) {
+                return Err(AppError::bad(ENCRYPTED));
+            }
             if title.is_none() {
                 title = album_name(&app, &caller, album_id).await;
             }
         }
         ShareTarget::Folder { library_id, dir } => {
             caller.check_lib(*library_id)?;
+            if private.contains(library_id) {
+                return Err(AppError::bad(ENCRYPTED));
+            }
             let lib_id = *library_id;
             let lib = app
                 .state
@@ -335,6 +355,9 @@ async fn create(
                 return Err(AppError::forbidden("Share files from the web app."));
             }
             caller.check_lib(*library_id)?;
+            if private.contains(library_id) {
+                return Err(AppError::bad(ENCRYPTED));
+            }
             let lib_id = *library_id;
             let lib = app
                 .state
@@ -817,10 +840,11 @@ async fn s_file(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let (s, _) = open(&app, &token, &headers).await?;
+    let (s, owner) = open(&app, &token, &headers).await?;
     let ShareTarget::File { library_id, path } = &s.target else {
         return Err(AppError::not_found("Not a file link."));
     };
+    owner.check_lib(*library_id)?;
     if !s.allow_download {
         return Err(AppError::forbidden(
             "Downloads are turned off for this link.",

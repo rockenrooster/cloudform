@@ -106,9 +106,11 @@
 						{l.name}
 						{#if l.online}<span class="badge badge-ok">Connected</span>{:else}<span class="badge badge-error">Not connected</span>{/if}
 						{#each l.group_ids ?? [] as g (g)}
+							{@const grp = data.groups.find((x) => x.id === g)}
 							<a class="badge badge-primary" href="/settings/groups" title="Only this group's members see it">
-								<Icon name="shield" size={12} />{data.groups.find((x) => x.id === g)?.name ?? 'A group'} only
+								<Icon name="shield" size={12} />{grp?.name ?? 'A group'} only
 							</a>
+							{#if grp?.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
 						{/each}
 					</p>
 					<p class="truncate font-code text-caption text-muted" title={l.path ?? ''}>{l.path}</p>

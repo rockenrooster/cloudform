@@ -980,6 +980,8 @@ pub async fn full_scan(app: &Arc<App>, lib: &Library) -> Result<()> {
         .unwrap_or_else(|p| p.into_inner())
         .remove(&lib.id);
     app.scanner.wake();
+    // Files copied into an encrypted group's folder (with Explorer, say) get encrypted too.
+    crate::private::sweep_library(app, lib.id).await;
     r
 }
 
@@ -1263,16 +1265,31 @@ async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
     let out = app.media.thumb_path(&job.uid, settings.format);
     let generation = app.cache.read(thumb_gen).await.unwrap_or(1);
     let result = app.media.process(&path, spec, &out, false).await;
+    // An encrypted group's locations and blurred placeholders stay inside its files: the metadata
+    // cache isn't encrypted.
+    let sealed = crate::crypto::sealed(&path).ok().flatten().is_some();
+    let result = result.map(|(mut m, thumbhash)| {
+        if sealed {
+            (m.lat, m.lon) = (None, None);
+        }
+        (m, thumbhash.filter(|_| !sealed))
+    });
     // A worker that crashed, timed out or was stopped with the server says nothing about the file:
     // try again later (work = 3) instead of marking it unreadable.
-    let transient =
-        matches!(&result, Err(e) if format!("{e:#}").starts_with("media worker failed"));
+    // A locked encrypted group waits the same way, until one of its members signs in.
+    let transient = matches!(&result, Err(e) if format!("{e:#}").starts_with("media worker failed")
+        || crate::crypto::is_locked_any(e));
     if transient && app.shutdown.is_cancelled() {
         return Ok(());
     }
     // A file whose pixels can't be decoded still gets its date and size, so it sorts correctly.
     let fallback = match (&result, transient) {
-        (Err(_), false) => app.media.probe(&path).await,
+        (Err(_), false) => app.media.probe(&path).await.map(|mut m| {
+            if sealed {
+                (m.lat, m.lon) = (None, None);
+            }
+            m
+        }),
         _ => None,
     };
     let app2 = app.clone();

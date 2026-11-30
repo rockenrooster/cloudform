@@ -563,9 +563,11 @@ pub async fn thumb_response(app: &Arc<App>, f: &cache::ItemFile) -> ApiResult<Re
     if f.work == 0 && path.exists() {
         return Ok(media::serve_cached(&path, fmt).await);
     }
-    match scanner::thumb_now(app, &f.uid).await? {
-        Some(p) => Ok(media::serve_cached(&p, fmt).await),
-        None => Err(AppError::not_found("No thumbnail for that file.")),
+    match scanner::thumb_now(app, &f.uid).await {
+        Ok(Some(p)) => Ok(media::serve_cached(&p, fmt).await),
+        Ok(None) => Err(AppError::not_found("No thumbnail for that file.")),
+        Err(e) if crate::crypto::is_locked_any(&e) => Ok(media::locked_image()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -588,13 +590,13 @@ pub async fn preview_response(
             ));
         }
         let src = library::safe_join(&lib.path, &f.path)?;
-        app.media
-            .render(&src, media::spec(app, size), &out)
-            .await
-            .map_err(|e| {
-                tracing::info!("preview {}: {e:#}", f.uid);
-                AppError::not_found("That file can't be previewed.")
-            })?;
+        if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await {
+            if crate::crypto::is_locked_any(&e) {
+                return Ok(media::locked_image());
+            }
+            tracing::info!("preview {}: {e:#}", f.uid);
+            return Err(AppError::not_found("That file can't be previewed."));
+        }
     }
     let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as i64;
     let uid = f.uid.clone();

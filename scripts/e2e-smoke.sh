@@ -393,6 +393,84 @@ DEST | J "assert ['Test Phone',1,'{year}'] in d and ['Kid Phone',1,'{year}'] in 
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's paused backup should go through now"
 pass "groups: only members see a group's folders (admins too); its phones back up there, never into another group's"
 
+# Encrypted groups: the group's files are encrypted on the PC with a key that only its members'
+# sign-ins (and the admin's recovery code) unlock; members see everything as usual. A restart locks
+# it until a member shows up. Turning it off decrypts every file back to the original bytes.
+SEALED() { python -c "import sys; sys.exit(0 if open(sys.argv[1],'rb').read(6)==b'CFENC1' else 1)" "$1"; }
+ALL() { python -c "import os,sys; want=sys.argv[2]=='sealed'; bad=[os.path.join(d,f) for d,ds,fs in os.walk(sys.argv[1]) if '.cloudform' not in d for f in fs if (open(os.path.join(d,f),'rb').read(6)==b'CFENC1')!=want]; print('\n'.join(bad)); sys.exit(1 if bad else 0)" "$WORK/inlaws" "$1" >/dev/null; }
+RESTART() {
+  kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
+  "$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
+  SERVER=$!
+  for _ in $(seq 1 30); do curl -sf "$S/health" >/dev/null && break; sleep 0.5; done
+}
+GSTATE() { curl -sf "${C[@]}" "$S/api/v1/admin/groups" | J "print(json.dumps([x for x in d if x['id']==$PGID][0]['crypt']))" | tr -d '\r'; }
+PHOTO() { mkdir -p "$WORK/$1/DCIM"; python -c "import sys; open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read()+sys.argv[3].encode())" \
+  "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$WORK/$1/DCIM/$2" "$1"; }
+PHOTO privphone IMG_20261109_100000.jpg
+[[ $(GROUP POST "" "{\"name\":\"Family\",\"member_ids\":[$KID],\"library_ids\":[$ILIB],\"backup_dir\":$(JPATH "$WORK/inlaws")}") == 200 ]] || fail "add the group: $(cat "$WORK/group.json")"
+PGID=$(J "print(d['id'])" <"$WORK/group.json" | tr -d '\r')
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup before encryption"
+P1=$(find "$WORK/inlaws" -name "IMG_20261109_100000.jpg" | head -1); [[ -n "$P1" ]] || fail "kid's photo should be in the group's folder"
+SEALED "$P1" && fail "nothing is encrypted yet"
+sleep 2
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/groups/$PGID/encrypt" -o "$WORK/code.json" || fail "turn on encryption"
+CODE=$(J "print(d['recovery_code'])" <"$WORK/code.json" | tr -d '\r')
+[[ ${#CODE} == 29 ]] || fail "recovery code: $CODE"
+for _ in $(seq 1 60); do ALL sealed && break; sleep 0.5; done
+ALL sealed || fail "every file in the group's folder should be encrypted"
+GSTATE | J "assert d and d['unlocked'] and not d['decrypting'], d" || fail "encrypted and unlocked: $(GSTATE)"
+PREL=$(python -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep,'/'))" "$P1" "$WORK/inlaws")
+PUID=$(curl -sf "${K[@]}" "$S/api/v1/folders?library_id=$ILIB&dir=${PREL%/*}" | J "print([i['uid'] for i in d['items'] if i['path']=='$PREL'][0])" | tr -d '\r') || fail "a member lists the folder"
+curl -sf "${K[@]}" "$S/api/v1/media/$PUID/original" -o "$WORK/priv-orig.jpg" || fail "a member opens the original"
+cmp -s "$WORK/priv-orig.jpg" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" || fail "the original should come back byte for byte"
+[[ $(curl -s "${K[@]}" -H "Range: bytes=100-70000" -o "$WORK/range.bin" -w "%{http_code}" "$S/api/v1/media/$PUID/original") == 206 ]] || fail "range request"
+python -c "import sys; sys.exit(0 if open(sys.argv[1],'rb').read()[100:70001]==open(sys.argv[2],'rb').read() else 1)" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" "$WORK/range.bin" \
+  || fail "a range across chunks should decrypt exactly"
+curl -s "${K[@]}" -D "$WORK/th.h" -o /dev/null "$S/api/v1/media/$PUID/thumb"
+grep -qi "^content-type: image/" "$WORK/th.h" && ! grep -qi "^x-cloudform-locked" "$WORK/th.h" || fail "a member's thumbnail: $(cat "$WORK/th.h")"
+TH=$(find "$WORK/data/cache/thumbs" -name "$PUID.*" | head -1); [[ -n "$TH" ]] && SEALED "$TH" || fail "the thumbnail on disk should be encrypted too"
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"items\",\"uids\":[\"$PUID\"]}}") == 400 ]]   || fail "encrypted photos can't be shared by link: $(cat "$WORK/out.json")"
+PHOTO privphone2 IMG_20261110_100000.jpg
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup into the encrypted group"
+P2=$(find "$WORK/inlaws" -name "IMG_20261110_100000.jpg" | head -1); [[ -n "$P2" ]] && SEALED "$P2" || fail "new backups should land encrypted"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "0 new or changed" || fail "and count as backed up"
+# Dragging a file out in Explorer doesn't open it: Cloudform decrypts only inside the group's folder.
+cp "$P1" "$WORK/lib/Media/dragged.jpg"
+for _ in $(seq 1 20); do DUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=" | J "print(([i['uid'] for i in d['items'] if i['path']=='dragged.jpg']+[''])[0])" | tr -d '\r'); [[ -n "$DUID" ]] && break; sleep 0.5; done
+[[ -n "$DUID" ]] || fail "the dragged file should be indexed"
+curl -s "${C[@]}" "$S/api/v1/media/$DUID/original" -o "$WORK/dragged.bin"; SEALED "$WORK/dragged.bin" || fail "a file dragged out of the group's folder must stay encrypted"
+rm -f "$WORK/lib/Media/dragged.jpg"
+[[ $(GROUP DELETE "/$PGID" "") == 400 ]] || fail "an encrypted group can't be deleted"
+[[ $(GROUP PATCH "/$PGID" '{"library_ids":[]}') == 400 ]] || fail "an encrypted folder can't leave its group"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/admin/libraries/$ILIB") == 400 ]] || fail "an encrypted library can't be removed"
+# A restart locks it. The recovery code unlocks it (and the group is told); so does a member's phone.
+RESTART
+GSTATE | J "assert d and not d['unlocked'], d" || fail "after a restart the group starts locked: $(GSTATE)"
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups/$PGID/unlock" -d '{"code":"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"}') == 400 ]] \
+  || fail "a wrong recovery code must not unlock"
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups/$PGID/unlock" -d "{\"code\":\"${CODE,,}\"}") == 204 ]] \
+  || fail "unlock with the recovery code: $(cat "$WORK/out.json")"
+GSTATE | J "assert d['unlocked'], d" || fail "unlocked by the recovery code"
+curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('recovery code' in a['title'] for a in d), [a['title'] for a in d]" || fail "members are told the recovery code was used"
+RESTART
+PHOTO privphone3 IMG_20261111_100000.jpg
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone3" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's phone should unlock the group by itself"
+P3=$(find "$WORK/inlaws" -name "IMG_20261111_100000.jpg" | head -1); [[ -n "$P3" ]] && SEALED "$P3" || fail "and its backup lands encrypted"
+GSTATE | J "assert d['unlocked'] and d['waiting']==[], d" || fail "a member's phone unlocks the group (and every member has a way in)"
+# Turning it off decrypts every file back to exactly what the phone sent.
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/groups/$PGID/decrypt") == 202 ]] || fail "turn off encryption"
+for _ in $(seq 1 60); do ALL plain && break; sleep 0.5; done
+ALL plain || fail "every file should be decrypted"
+for _ in $(seq 1 20); do [[ $(GSTATE) == null ]] && break; sleep 0.5; done
+[[ $(GSTATE) == null ]] || fail "the group should be plain again: $(GSTATE)"
+for n in privphone/DCIM/IMG_20261109_100000.jpg:"$P1" privphone2/DCIM/IMG_20261110_100000.jpg:"$P2" privphone3/DCIM/IMG_20261111_100000.jpg:"$P3"; do
+  cmp -s "$WORK/${n%%:*}" "${n#*:}" || fail "${n#*:} should be back to the phone's bytes"
+done
+curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('encryption turned off' in a['title'] for a in d), [a['title'] for a in d]" || fail "members are told encryption was turned off"
+[[ $(GROUP DELETE "/$PGID" "") == 204 ]] || fail "delete the group"
+pass "encrypted groups: files and thumbnails encrypted on the PC, members see them as usual, locked after a restart until a member or the recovery code; decrypted byte for byte"
+
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
 # PC); a second name with no certificate shows the failure path.

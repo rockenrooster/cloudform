@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod auth;
 mod cache;
+mod crypto;
 mod db;
 mod error;
 mod files;
@@ -18,6 +19,7 @@ mod library_api;
 mod media;
 mod mfa;
 mod net;
+mod private;
 mod scanner;
 mod schema;
 mod service;
@@ -340,6 +342,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         common.listen,
         common.data_dir.display()
     );
+    private::startup(&app).await;
     scanner::start(&app);
     tasks::start(&app);
     tls::start(&app);

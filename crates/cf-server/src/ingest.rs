@@ -306,12 +306,12 @@ fn find_existing(
         return Ok(mine);
     }
     let lib = &dest.library;
+    // Sizes as the phone knows them (an encrypted file is a little bigger on disk).
     let present = |rel: &str| -> bool {
         safe_join(&lib.path, rel)
             .ok()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len() == it.size)
-            .unwrap_or(false)
+            .and_then(|p| crate::crypto::plain_len(&p).ok())
+            .is_some_and(|n| n == it.size)
     };
     // 2. Another phone sent the same file into this library.
     let others: Vec<String> = app.state.read_blocking(|c| {
@@ -322,9 +322,8 @@ fn find_existing(
     })?;
     // 3. A file in this library is already known to have this hash.
     let known: Vec<String> = app.cache.read_blocking(|c| {
-        let mut st =
-            c.prepare("SELECT path FROM hashes WHERE hash = ?1 AND library_id = ?2 AND size = ?3")?;
-        let rows = st.query_map(params![hash, lib.id, it.size as i64], |r| r.get(0))?;
+        let mut st = c.prepare("SELECT path FROM hashes WHERE hash = ?1 AND library_id = ?2")?;
+        let rows = st.query_map(params![hash, lib.id], |r| r.get(0))?;
         Ok(rows.collect::<Result<Vec<String>, _>>()?)
     })?;
     for rel in others.iter().chain(known.iter()) {
@@ -397,7 +396,12 @@ pub fn hash_library_file(
     if let Some(h) = cached {
         return Ok(Some(h));
     }
-    let h = fsutil::hash_file(&path)?;
+    let h = match fsutil::hash_file(&path) {
+        Ok(h) => h,
+        // Encrypted and locked: unknown for now.
+        Err(e) if crate::crypto::is_locked(&e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
     let h2 = h.clone();
     app.cache.write_blocking(|c| {
         c.execute(
@@ -897,8 +901,8 @@ async fn place(
     // Same name, same size, same hash: it's already here.
     if let Some(hash) = hash {
         let candidate = join(&name);
-        if std::fs::metadata(dest_dir.join(&name))
-            .map(|m| m.len() == size)
+        if crate::crypto::plain_len(&dest_dir.join(&name))
+            .map(|n| n == size)
             .unwrap_or(false)
         {
             let app2 = app.clone();
@@ -914,6 +918,9 @@ async fn place(
             }
         }
     }
+    // An encrypted group's folder gets the file sealed (its plaintext only sat in Cloudform's
+    // own tmp folder while it arrived). Locked: the phone tries again later.
+    let key = crate::private::upload_key(app, lib.id).await?;
     let tmp2 = tmp.to_path_buf();
     let tag = tag.map(sanitize_name);
     let (dest_dir2, name2) = (dest_dir.clone(), name.clone());
@@ -923,6 +930,15 @@ async fn place(
             .write(true)
             .open(&tmp2)?
             .sync_all()?;
+        if let Some((g, gk)) = key {
+            let sealed = tmp2.with_extension("sealed");
+            let src = std::fs::File::open(&tmp2)?;
+            let len = src.metadata()?.len();
+            let mut dst = std::io::BufWriter::new(std::fs::File::create(&sealed)?);
+            crate::crypto::seal(&gk, g, len, &mut std::io::BufReader::new(src), &mut dst)?;
+            dst.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            std::fs::rename(&sealed, &tmp2)?;
+        }
         for _ in 0..5 {
             let target = free_name(&dest_dir2, &name2, tag.as_deref());
             match fsutil::rename_no_replace(&tmp2, &target) {
@@ -1050,6 +1066,8 @@ pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
             res.checked += 1;
             budget = budget.saturating_sub(md.len());
             match fsutil::hash_file(&path) {
+                // An encrypted group that's locked: checked another time.
+                Err(e) if crate::crypto::is_locked(&e) => res.checked -= 1,
                 Ok(h) if h == hash => {}
                 Ok(_) if fsutil::mtime_ms(&md) > received => res.edited += 1,
                 Ok(_) => res.damaged.push(format!("{}\\{}", lib.name, rel.replace('/', "\\"))),
