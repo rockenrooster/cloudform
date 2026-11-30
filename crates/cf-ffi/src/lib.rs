@@ -218,8 +218,50 @@ pub struct DeviceState {
     pub app_update: Option<AppUpdate>,
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
+    /// This phone's account is an admin: it may update Cloudform on the PC.
+    pub admin: bool,
     /// The server's other addresses (store them for the next `set_session`).
     pub alt_urls: Vec<String>,
+}
+
+/// Cloudform on the PC, as an admin's phone sees it.
+#[derive(uniffi::Record)]
+pub struct ServerUpdate {
+    /// The version running now.
+    pub current: String,
+    /// "idle", "checking", "downloading", "ready" (downloaded, installs at the quiet hour or on
+    /// request), "installing" or "failed".
+    pub state: String,
+    /// The newest release found, when it's newer than `current`.
+    pub latest: Option<String>,
+    pub notes: Option<String>,
+    pub last_check: Option<i64>,
+    pub last_error: Option<String>,
+    /// Running under the supervisor, which can swap versions (false for a hand-started server).
+    pub supervised: bool,
+}
+
+impl From<p::UpdateStatus> for ServerUpdate {
+    fn from(u: p::UpdateStatus) -> Self {
+        let latest = u.latest.filter(|r| r.version != u.current);
+        ServerUpdate {
+            state: match u.state {
+                p::UpdateState::Idle => "idle",
+                p::UpdateState::Checking => "checking",
+                p::UpdateState::Downloading => "downloading",
+                p::UpdateState::Ready => "ready",
+                p::UpdateState::Installing => "installing",
+                p::UpdateState::Failed => "failed",
+            }
+            .into(),
+            latest: latest.as_ref().map(|r| r.version.clone()),
+            notes: latest.map(|r| r.notes),
+            current: u.current,
+            last_check: u.last_check,
+            last_error: u.last_error,
+            supervised: u.supervised,
+        }
+    }
 }
 
 /// A phone file, as MediaStore describes it.
@@ -625,6 +667,7 @@ impl CloudformCore {
             app_update: s.app_update.map(Into::into),
             backup_ready: s.backup_ready,
             backup_blocked_reason: s.backup_blocked_reason,
+            admin: s.admin,
             alt_urls: s.alt_urls,
         })
     }
@@ -1006,6 +1049,21 @@ impl CloudformCore {
     /// The app build this server carries.
     pub async fn app_latest(&self) -> R<AppUpdate> {
         Ok(self.core.client()?.app_latest().await?.into())
+    }
+
+    /// Cloudform on the PC: its version and any update (admins only).
+    pub async fn server_update(&self) -> R<ServerUpdate> {
+        Ok(self.core.client()?.server_update().await?.into())
+    }
+
+    /// Looks for a newer Cloudform for the PC now (admins only).
+    pub async fn server_update_check(&self) -> R<ServerUpdate> {
+        Ok(self.core.client()?.server_update_check().await?.into())
+    }
+
+    /// Installs the newest Cloudform on the PC now; it restarts in a moment (admins only).
+    pub async fn server_update_install(&self) -> R<ServerUpdate> {
+        Ok(self.core.client()?.server_update_install().await?.into())
     }
 
     /// Downloads `url_path` to `dest_path` and checks the BLAKE3 before keeping it.

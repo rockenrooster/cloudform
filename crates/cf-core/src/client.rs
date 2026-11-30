@@ -427,6 +427,25 @@ impl Client {
         self.get("/api/v1/app/latest").await
     }
 
+    // --- server updates (admins' phones) -------------------------------------
+
+    pub async fn server_update(&self) -> Result<UpdateStatus> {
+        self.get("/api/v1/device/server-update").await
+    }
+
+    pub async fn server_update_check(&self) -> Result<UpdateStatus> {
+        self.post("/api/v1/device/server-update/check", &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn server_update_install(&self) -> Result<UpdateStatus> {
+        self.post(
+            "/api/v1/device/server-update/install",
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// Streams `path` (absolute URL path on this server) to `dest`, then checks its BLAKE3.
     /// Writes to `dest.part` first, so a half download is never mistaken for a whole one.
     pub async fn download_verified(

@@ -527,6 +527,10 @@ pub struct DeviceStatus {
     /// The backup destination is reachable and has room.
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
+    /// This phone's account is an admin: it may update Cloudform on the PC
+    /// (`/api/v1/device/server-update`).
+    #[serde(default)]
+    pub admin: bool,
     /// The server's other addresses, so phones learn a public address set after pairing.
     #[serde(default)]
     pub alt_urls: Vec<String>,

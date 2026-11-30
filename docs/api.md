@@ -110,7 +110,10 @@ request isn't a browser at home (where it gets a session that can only set one u
 | GET | `/api/v1/devices` | W | → `DeviceInfo[]` (own; admins see all) |
 | PATCH | `/api/v1/devices/{id}` | W | `DevicePatch` → `DeviceInfo` |
 | DELETE | `/api/v1/devices/{id}` | W | → 204 (revokes the token) |
-| GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen) |
+| GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen; `admin` when its account is one) |
+| GET | `/api/v1/device/server-update` | D | → `UpdateStatus` (an admin's phone: Cloudform on the PC and its update) |
+| POST | `/api/v1/device/server-update/check` | D | → `UpdateStatus` (looks for a newer release now) |
+| POST | `/api/v1/device/server-update/install` | D | → `UpdateStatus` (installs the newest signed release now; the server restarts into it, and rolls back by itself if it fails) |
 
 `PairResponse` and `DeviceStatus` carry `alt_urls`: every address the phone may use for this server
 (the public URL, and the home-network address when listening on all interfaces). Clients try the

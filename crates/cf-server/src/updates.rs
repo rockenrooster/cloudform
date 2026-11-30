@@ -16,7 +16,7 @@ use cf_proto::*;
 use serde::Deserialize;
 
 use crate::app::{App, EXIT_UPDATE, VERSION, kv_get, kv_set};
-use crate::auth::Admin;
+use crate::auth::{Admin, Caller, Device};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 
@@ -80,6 +80,48 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/admin/updates/check", post(check))
         .route("/admin/updates/install", post(install))
         .route("/admin/updates/token", put(set_token))
+        .route("/device/server-update", get(phone_status))
+        .route("/device/server-update/check", post(phone_check))
+        .route("/device/server-update/install", post(phone_install))
+}
+
+/// An admin's paired phone, which may update Cloudform on the PC from anywhere: only a signed
+/// release installs, and a bad one rolls itself back.
+fn admin_phone(c: &Caller) -> ApiResult<()> {
+    if c.user.is_admin {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "Only an admin can update Cloudform on the PC.",
+        ))
+    }
+}
+
+async fn phone_status(
+    State(app): State<Arc<App>>,
+    Device(c): Device,
+) -> ApiResult<Json<UpdateStatus>> {
+    admin_phone(&c)?;
+    Ok(Json(status_of(&app).await))
+}
+
+async fn phone_check(
+    State(app): State<Arc<App>>,
+    Device(c): Device,
+) -> ApiResult<Json<UpdateStatus>> {
+    admin_phone(&c)?;
+    if let Err(e) = check_now(&app).await {
+        tracing::warn!("update check: {e:#}");
+    }
+    Ok(Json(status_of(&app).await))
+}
+
+async fn phone_install(
+    State(app): State<Arc<App>>,
+    Device(c): Device,
+) -> ApiResult<Json<UpdateStatus>> {
+    admin_phone(&c)?;
+    install_for(&app, &c).await
 }
 
 pub async fn status_of(app: &App) -> UpdateStatus {
@@ -110,6 +152,11 @@ async fn check(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiResult<Json<
 }
 
 async fn install(State(app): State<Arc<App>>, Admin(c): Admin) -> ApiResult<Json<UpdateStatus>> {
+    install_for(&app, &c).await
+}
+
+async fn install_for(app: &Arc<App>, c: &Caller) -> ApiResult<Json<UpdateStatus>> {
+    let app = app.clone();
     if app.updater.ready_version().is_none() {
         check_now(&app)
             .await
@@ -122,7 +169,11 @@ async fn install(State(app): State<Arc<App>>, Admin(c): Admin) -> ApiResult<Json
         Some(c.user.id),
         c.client.ip,
         "update_install",
-        app.updater.ready_version().unwrap_or_default(),
+        format!(
+            "{}{}",
+            app.updater.ready_version().unwrap_or_default(),
+            if c.is_device() { " (from a phone)" } else { "" }
+        ),
     )
     .await;
     install_now(&app).map_err(|e| AppError::bad(format!("{e:#}")))?;

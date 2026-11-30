@@ -281,6 +281,11 @@ CT=$(curl -s -H "Authorization: Bearer $PTOKEN" -o /dev/null -w "%{http_code} %{
 [[ $CT == "200 image/"* ]] || fail "the phone shows a deleted photo's picture ($CT)"
 curl -sf "${C[@]}" "$S/api/v1/trash/$OTID/original" -o "$WORK/to.bin" && cmp -s "$WORK/to.bin" "$WORK/phone/DCIM/Camera/$MIS" || fail "a deleted photo opens in full"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/trash/$OTID/preview") == 404 ]] || fail "kid saw the owner's deleted photo"
+# An admin's phone sees (and may update) Cloudform on the PC; a family member's phone may not.
+KTOKEN=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['token'])" "$WORK/kidcli/profile.json" | tr -d '\r')
+curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/me" | J "assert d['admin'] is True, d['admin']" || fail "an admin's phone should know it's an admin's"
+curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/server-update" | J "assert d['current'] and 'state' in d, d" || fail "an admin's phone sees the PC's version"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $KTOKEN" -X POST "$S/api/v1/device/server-update/install") == 403 ]] || fail "a family member's phone must not update the PC"
 # The phone app's Trash: a phone lists only its account's own deletes and can put them back.
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q " 2026/Kids$" || fail "kid's phone should list kid's Trash"
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q "2024/$MIS" && fail "kid's phone sees the owner's Trash"

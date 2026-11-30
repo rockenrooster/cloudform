@@ -2182,6 +2182,7 @@ async fn device_me(
         app_update,
         backup_ready,
         backup_blocked_reason,
+        admin: caller.user.is_admin,
         alt_urls: net::alt_urls(&app),
     }))
 }

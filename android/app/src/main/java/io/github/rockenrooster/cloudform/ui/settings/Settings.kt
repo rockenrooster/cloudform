@@ -33,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.rockenrooster.cloudform.BuildConfig
+import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.core.ServerUpdate
+import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.LocalNav
@@ -53,6 +57,7 @@ import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.Scheduler
 import io.github.rockenrooster.cloudform.work.Updater
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
@@ -114,6 +119,11 @@ fun SettingsScreen() {
 
             Section("App")
             AppUpdates()
+
+            if (device?.admin == true) {
+                Section("Cloudform on your PC")
+                PcUpdates()
+            }
 
             HorizontalDivider(Modifier.padding(vertical = Tokens.Space.md))
             ListItem(
@@ -190,6 +200,101 @@ private fun AppUpdates() {
         }
         if (state !is Updater.State.Downloading) {
             OutlinedButton(onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
+        }
+    }
+}
+
+/** Admins: the PC's Cloudform version, and updating it from here (it restarts into the new one). */
+@Composable
+private fun PcUpdates() {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val scope = rememberCoroutineScope()
+    var st by remember { mutableStateOf<ServerUpdate?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            st = g.core.serverUpdate()
+        } catch (e: FfiException) {
+            g.session.check(e)
+            message = e.plain()
+        }
+    }
+
+    fun check() {
+        busy = true
+        message = null
+        scope.launch {
+            try {
+                st = g.core.serverUpdateCheck()
+            } catch (e: FfiException) {
+                g.session.check(e)
+                message = e.plain()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun install() {
+        busy = true
+        message = null
+        scope.launch {
+            try {
+                val before = st?.current
+                st = g.core.serverUpdateInstall()
+                installing = true
+                // The PC restarts into the new version: wait for it to answer again (up to 3 minutes).
+                repeat(60) {
+                    delay(3_000)
+                    val now = try {
+                        g.core.serverUpdate()
+                    } catch (e: FfiException) {
+                        null
+                    }
+                    if (now != null && now.current != before && now.state != "installing") {
+                        st = now
+                        message = "Your PC is on Cloudform ${now.current} now."
+                        return@launch
+                    }
+                }
+                message = "Your PC hasn't answered yet. If the new version doesn't start, it goes back to the old one by itself."
+            } catch (e: FfiException) {
+                g.session.check(e)
+                message = e.plain()
+            } finally {
+                installing = false
+                busy = false
+            }
+        }
+    }
+
+    Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+        val u = st
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        when {
+            installing || u?.state == "installing" -> Text("Updating your PC… Cloudform there restarts in a moment.")
+            u == null -> if (message == null) Text("Checking…", color = muted)
+            u.state == "downloading" -> Text("Downloading ${u.latest ?: "the new version"} on your PC…", color = muted)
+            u.latest != null -> {
+                Text("Version ${u.latest} is ready for your PC (it has ${u.current}). It installs by itself at night, or now:")
+                Button(onClick = { install() }, enabled = !busy && u.supervised) {
+                    Icon(Icons.Outlined.SystemUpdate, null)
+                    Text("  Update your PC now")
+                }
+            }
+            u.state == "failed" -> Text(u.lastError ?: "The last update check didn't work.", color = LocalExtraColors.current.warning)
+            else -> Text("Cloudform ${u.current} · up to date", color = muted)
+        }
+        if (u != null && !u.supervised) {
+            Text("Cloudform on your PC was started by hand, so it can't update itself.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (!installing) {
+            OutlinedButton(onClick = { check() }, enabled = !busy) { Text("Check for updates") }
         }
     }
 }
