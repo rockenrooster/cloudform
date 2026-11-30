@@ -1,7 +1,9 @@
 # Signed releases for the seamless updater (README "Releases and updates"). Every push to main (and a run by hand,
 # which scripts\release-key.ps1 starts) builds the web app, the Android app and the Windows server, and publishes them
-# as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = the commit count. Servers install it at a
-# quiet hour; phones update from their server afterwards. Pushes that only touch docs or Markdown are skipped.
+# as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = the commit count. People install with
+# Cloudform-Setup.exe (installer/Cloudform.iss, tested here by a silent install and uninstall); installed servers update
+# from the signed server zip at a quiet hour, and phones from their server afterwards. Pushes that only touch docs or
+# Markdown are skipped.
 #
 # Secrets (scripts\release-key.ps1 sets them):
 #   CLOUDFORM_RELEASE_KEY        hex Ed25519 seed that signs manifest.json (public half: crates/cf-server/release-key.pub)
@@ -161,7 +163,7 @@ jobs:
           {
             echo "Cloudform $VERSION, build $BUILD: commit \`$(git rev-parse --short=7 HEAD)\`, built $(date -u '+%Y-%m-%d %H:%M') UTC."
             echo
-            echo "**Install:** unzip \`cloudform-$VERSION-windows-x64.zip\` on the PC and double-click \`cloudform.exe\`. Installed servers update themselves at a quiet hour, and phones update from their server afterwards."
+            echo "**Install:** download \`Cloudform-Setup.exe\` and run it on the PC. Installed servers update themselves at a quiet hour (from \`cloudform-$VERSION-windows-x64.zip\`, which you don't need), and phones update from their server afterwards."
             echo
             echo "**Android signing certificate SHA-256:** \`$CERT\`"
             echo
@@ -189,6 +191,49 @@ jobs:
           MSYS_NO_PATHCONV=1 target/release/cf-cli.exe release --version "$VERSION" --exe target/release/cloudform.exe \
             --apk apk/app-release.apk --extra-dir ffmpeg --out dist --notes "$(cat release-notes.md)"
           echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Installer (installer/Cloudform.iss, from the server zip's contents)
+        if: steps.sign.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          Expand-Archive "dist\cloudform-$env:VERSION-windows-x64.zip" -DestinationPath "$env:RUNNER_TEMP\payload"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" `
+            "/DSourceDir=$env:RUNNER_TEMP\payload" "/DOutputDir=$PWD\dist" installer\Cloudform.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+      - name: Test the installer (silent install, the service answers, silent uninstall)
+        if: steps.sign.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist\Cloudform-Setup.exe -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log"
+          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($setup.ExitCode)" }
+          $app = "$env:ProgramFiles\Cloudform"
+          Get-Content "$app\install.log" -ErrorAction SilentlyContinue
+          foreach ($f in 'cloudform.exe', 'cloudform-tray.exe', 'cloudform.ico', 'unins000.exe',
+                         "versions\$env:VERSION\cloudform.apk", "versions\$env:VERSION\ffmpeg\ffmpeg.exe") {
+            if (-not (Test-Path "$app\$f")) { throw "setup left no $f" }
+          }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Cloudform.lnk")) { throw 'no Start menu shortcut' }
+          $health = $null
+          foreach ($i in 1..60) {
+            try { $health = Invoke-RestMethod http://127.0.0.1:8420/health; if ($health.status -eq 'ok') { break } } catch {}
+            Start-Sleep -Seconds 2
+          }
+          if ($health.version -ne $env:VERSION) { throw "the installed service doesn't answer as $env:VERSION ($health)" }
+          Write-Host "installed, and the service answers as Cloudform $($health.version)"
+          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          foreach ($i in 1..60) { if (-not (Test-Path "$app\unins000.exe")) { break }; Start-Sleep -Seconds 1 }
+          if (Get-Service Cloudform -ErrorAction SilentlyContinue) { throw 'the service is still there after uninstall' }
+          if (Test-Path "$app\versions") { throw 'files left behind after uninstall' }
+          Write-Host 'uninstalled: the service and its files are gone'
+      - name: Notes (the installer's SHA-256)
+        if: steps.sign.outputs.publish == 'true'
+        shell: bash
+        run: |
+          {
+            echo
+            echo "**Cloudform-Setup.exe SHA-256:** \`$(sha256sum dist/Cloudform-Setup.exe | cut -d' ' -f1)\`"
+          } >> release-notes.md
       - name: Keep the unpublished build with the run
         if: steps.sign.outputs.publish != 'true'
         uses: actions/upload-artifact@v7

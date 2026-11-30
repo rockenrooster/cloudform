@@ -351,18 +351,34 @@ fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(C
     verify_or_roll_back(cfg, paths, trial, child, "")
 }
 
-/// The supervisor exe itself only changes through this copy: the running file is renamed aside,
-/// the new one takes its name, and it runs from the next service start.
-fn refresh_root_exe(cfg: &Config, version: &str) {
-    let src = cfg.install.join("versions").join(version).join(exe_name());
-    let dst = cfg.install.join(exe_name());
-    if !dst.is_file() {
-        return;
+/// The tray icon program; it runs from the install folder, next to the supervisor.
+pub const TRAY_EXE: &str = "cloudform-tray.exe";
+
+/// Puts `src` at `dst` even while `dst` runs: the running file is renamed aside (`<name>.old`),
+/// and the old program keeps running until it next starts. On failure `dst` is left as it was.
+fn swap_in(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if dst.is_file() {
+        let old = dst.with_extension("exe.old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(dst, &old)?;
+        if let Err(e) = std::fs::copy(src, dst) {
+            let _ = std::fs::rename(&old, dst);
+            return Err(e);
+        }
+        return Ok(());
     }
-    let old = cfg.install.join(format!("{}.old", exe_name()));
-    let _ = std::fs::remove_file(&old);
-    if std::fs::rename(&dst, &old).is_ok() && std::fs::copy(&src, &dst).is_err() {
-        let _ = std::fs::rename(&old, &dst);
+    std::fs::copy(src, dst).map(|_| ())
+}
+
+/// The supervisor exe and the tray icon only change through this copy, after a healthy update:
+/// each runs the new program from its next start (the service's, the next sign-in).
+fn refresh_root_exe(cfg: &Config, version: &str) {
+    for name in [exe_name(), TRAY_EXE] {
+        let src = cfg.install.join("versions").join(version).join(name);
+        let dst = cfg.install.join(name);
+        if dst.is_file() && src.is_file() {
+            let _ = swap_in(&src, &dst);
+        }
     }
 }
 
@@ -471,8 +487,9 @@ fn pending_request(cfg: &Config) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Lays out an install folder for the current exe: `<install>\cloudform.exe` (supervisor) and
-/// `<install>\versions\<version>\` with this exe and the APK next to it, if present.
+/// Lays out an install folder for the current exe: `<install>\cloudform.exe` (supervisor), the
+/// tray icon program, and `<install>\versions\<version>\` with this exe and what came next to it
+/// (tray program, APK, ffmpeg).
 pub fn lay_out(install: &Path, version: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let vdir = install.join("versions").join(version);
@@ -482,9 +499,9 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
         std::fs::copy(&me, &target).with_context(|| format!("copy to {}", target.display()))?;
     }
     if let Some(dir) = me.parent() {
-        for extra in ["cloudform.apk", "cloudform.apk.json"] {
+        for extra in [TRAY_EXE, "cloudform.apk", "cloudform.apk.json"] {
             let p = dir.join(extra);
-            if p.is_file() {
+            if p.is_file() && p != vdir.join(extra) {
                 std::fs::copy(&p, vdir.join(extra))?;
             }
         }
@@ -501,12 +518,12 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
     }
     let root = install.join(exe_name());
     if me != root {
-        if root.exists() {
-            let old = install.join(format!("{}.old", exe_name()));
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&root, &old)?;
-        }
-        std::fs::copy(&me, &root)?;
+        swap_in(&me, &root).with_context(|| format!("copy to {}", root.display()))?;
+    }
+    let tray = vdir.join(TRAY_EXE);
+    if tray.is_file() {
+        swap_in(&tray, &install.join(TRAY_EXE))
+            .context("put the tray icon program in place (close the icon and try again)")?;
     }
     write_ptr(&install.join("current"), version)?;
     Ok(())

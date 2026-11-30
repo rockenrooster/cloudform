@@ -29,9 +29,10 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   logs\                          rotating daily logs
   acme\                          Let's Encrypt account and certificate (when Cloudform handles HTTPS)
   snapshots\                     nightly state snapshots (point this at a folder your backups cover)
-<install dir>                    default C:\Program Files\Cloudform
+<install dir>                    default C:\Program Files\Cloudform (Cloudform-Setup.exe, Inno Setup)
   cloudform.exe                  supervisor (runs as the Windows service)
-  versions\<version>\cloudform.exe + cloudform.apk + ffmpeg\ (LGPL ffmpeg/ffprobe and DLLs)
+  cloudform-tray.exe             tray icon (a windowless program; starts at every sign-in)
+  versions\<version>\cloudform.exe + cloudform-tray.exe + cloudform.apk + ffmpeg\ (LGPL ffmpeg/ffprobe and DLLs)
   current, previous              version pointers
 <each library folder>\.cloudform\
   library.json                   marker: proves the drive is the right one and mounted

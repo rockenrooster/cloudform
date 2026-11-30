@@ -153,30 +153,42 @@ mod imp {
 
     const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 
-    fn conhost() -> PathBuf {
-        std::env::var_os("SystemRoot")
-            .map(|r| PathBuf::from(r).join("System32").join("conhost.exe"))
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\conhost.exe"))
+    /// The tray icon program (windowless), next to the supervisor.
+    fn tray_exe(install: &Path) -> PathBuf {
+        install.join(crate::supervisor::TRAY_EXE)
     }
 
-    /// Starts the tray icon now, for the signed-in user, without a console window.
-    pub fn start_tray(install: &Path, listen: SocketAddr) {
-        let _ = std::process::Command::new(conhost())
-            .arg("--headless")
-            .arg(install.join("cloudform.exe"))
-            .args(["tray", "--listen", &format!("127.0.0.1:{}", listen.port())])
+    /// Starts the tray icon now, for the signed-in user.
+    pub fn start_tray(install: &Path, port: u16) {
+        let _ = std::process::Command::new(tray_exe(install))
+            .args(["--port", &port.to_string()])
             .spawn();
     }
 
-    /// The command that starts the tray icon without a console window.
-    pub fn tray_command(install: &Path, listen: SocketAddr) -> String {
-        let conhost = conhost();
-        format!(
-            "\"{}\" --headless \"{}\" tray --listen 127.0.0.1:{}",
-            conhost.display(),
-            install.join("cloudform.exe").display(),
-            listen.port()
-        )
+    /// The command that starts the tray icon at sign-in.
+    fn tray_command(install: &Path, port: u16) -> String {
+        format!("\"{}\" --port {port}", tray_exe(install).display())
+    }
+
+    /// Stops the service if it's installed and running, and waits (up to 30 s) until it has.
+    fn stop_running() -> Result<()> {
+        let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let Ok(svc) = mgr.open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+        ) else {
+            return Ok(()); // not installed yet
+        };
+        if svc.query_status()?.current_state != ServiceState::Stopped {
+            let _ = svc.stop();
+            for _ in 0..60 {
+                if svc.query_status()?.current_state == ServiceState::Stopped {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        Ok(())
     }
 
     /// Starts the tray icon at every sign-in, for every user of this PC (or stops doing so).
@@ -264,6 +276,8 @@ mod imp {
     /// Installs and starts the service. Needs an administrator terminal.
     pub fn install(install: &Path, data: &Path, listen: SocketAddr) -> Result<()> {
         let version = crate::app::VERSION;
+        // Over an existing install (a newer setup): stop it, so the new version is what starts.
+        stop_running()?;
         supervisor::lay_out(install, version)?;
         // Bundle ffmpeg/ffprobe next to the supervisor if they're on PATH now (the service account's PATH may lack them).
         for tool in ["ffmpeg", "ffprobe"] {
@@ -337,7 +351,7 @@ mod imp {
         icacls(data, "(OI)(CI)M")?;
         icacls(install, "(OI)(CI)M")?;
         open_firewall(listen);
-        tray_at_sign_in(Some(&tray_command(install, listen)));
+        tray_at_sign_in(Some(&tray_command(install, listen.port())));
         let started = service.start::<&str>(&[]);
         match started {
             Ok(()) => println!(
@@ -352,21 +366,10 @@ mod imp {
     }
 
     pub fn uninstall() -> Result<()> {
+        stop_running()?;
         let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-        let svc = mgr.open_service(
-            SERVICE_NAME,
-            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
-        )?;
-        if svc.query_status()?.current_state != ServiceState::Stopped {
-            let _ = svc.stop();
-            for _ in 0..60 {
-                if svc.query_status()?.current_state == ServiceState::Stopped {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-        }
-        svc.delete()?;
+        mgr.open_service(SERVICE_NAME, ServiceAccess::DELETE)?
+            .delete()?;
         netsh(&["delete", "rule", "name=Cloudform"]);
         tray_at_sign_in(None);
         println!(

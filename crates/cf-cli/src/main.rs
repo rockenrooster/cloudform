@@ -434,6 +434,12 @@ fn release(
             .compression_method(zip::CompressionMethod::Deflated);
         z.start_file("cloudform.exe", opts)?;
         z.write_all(&std::fs::read(exe)?)?;
+        // The tray icon program, when it was built next to the server (cargo builds both).
+        let tray = exe.with_file_name("cloudform-tray.exe");
+        if tray.is_file() {
+            z.start_file("cloudform-tray.exe", opts)?;
+            z.write_all(&std::fs::read(&tray)?)?;
+        }
         if let Some(a) = apk {
             z.start_file("cloudform.apk", zip::write::SimpleFileOptions::default())?;
             z.write_all(&std::fs::read(a)?)?;

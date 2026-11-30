@@ -14,8 +14,8 @@ off. Never point an early build at the only copy of anything.
 
 ## 1. Install Cloudform
 
-1. Unzip the release and double-click `cloudform.exe`. It asks Windows for permission, installs the
-   service (it starts with Windows), opens the firewall for phones, and opens the setup page.
+1. Download `Cloudform-Setup.exe` from the latest release and run it. It installs the service (it
+   starts with Windows), opens the firewall for phones, adds the tray icon, and opens the setup page.
 2. In the setup page: name the server, add your photo folders as libraries (for example `D:\Media`;
    mark the one phones back up into as writable), create your account and set up the authenticator
    app (every account uses one).

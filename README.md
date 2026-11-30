@@ -47,22 +47,25 @@ cd android; .\gradlew assembleDebug           # builds the Rust core with cargo-
 Android also needs `rustup target add aarch64-linux-android x86_64-linux-android` and
 `cargo install cargo-ndk`. Add `-PskipRust` to reuse the last Rust build.
 
-## Run
+## Install
+
+Download `Cloudform-Setup.exe` from the
+[latest release](https://github.com/rockenrooster/cloudform/releases/latest) and run it. It isn't
+code-signed yet, so Windows SmartScreen may ask first: More info → Run anyway. Setup installs
+Cloudform as a Windows service that starts with Windows (data in `C:\ProgramData\Cloudform`; your
+photo folders are never changed by installing), opens the firewall for phones, and opens the
+first-run setup in your browser (library folders, account, two-step sign-in, phone pairing).
+
+There's no console window. A tray icon, green while Cloudform answers, starts at every sign-in:
+click it to open Cloudform, or right-click for Pair a phone, Health and Updates. Cloudform in the
+Start menu opens it too. Uninstall from Settings → Apps; your folders and the data folder stay.
+Installed servers update themselves, and running a newer setup also updates in place.
+
+For development, run it in a terminal instead (`cloudform.exe install` in an administrator terminal
+installs a local build as the service):
 
 ```powershell
 target\release\cloudform.exe serve --data-dir .\data --listen 0.0.0.0:8420
-```
-
-Open `http://localhost:8420` on the PC for the first-run wizard (library folders, account, two-step
-sign-in, phone pairing).
-
-To install it as a service that starts at boot, double-click `cloudform.exe` (from a release zip or
-`target\release`): it asks Windows for permission, installs or updates the service, opens the
-firewall for phones, and opens the setup page. A tray icon (green while Cloudform answers) starts at
-every sign-in; click it to open Cloudform. The same from an administrator terminal:
-
-```powershell
-target\release\cloudform.exe install
 ```
 
 The service runs as the low-privilege `NT SERVICE\Cloudform` account. Give it access to each library
@@ -88,8 +91,8 @@ Releases are signed: `manifest.json` lists every asset with its BLAKE3 hash and 
 Ed25519 key whose public half is compiled into the server (`crates/cf-server/release-key.pub`).
 Servers check GitHub Releases daily, verify, install at a quiet hour under the supervisor, health-check
 the new version, and roll back (restoring a state snapshot) if it isn't healthy. Phones update from
-their own server after it updates. The server zip carries an LGPL ffmpeg build in `ffmpeg\`
-(`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else; the health page shows
+their own server after it updates. Setup and the server zip it's built from carry an LGPL ffmpeg
+build in `ffmpeg\` (`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else; the health page shows
 which ffmpeg is in use, and also warns when Windows reports a failing drive.
 
 Every push to `main` (docs and Markdown aside) builds and publishes a signed release

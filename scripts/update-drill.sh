@@ -18,8 +18,10 @@ rm -rf "$WORK"; mkdir -p "$WORK"/{install/versions/0.1.0,build/0.1.1,build/0.1.2
 env -u CLOUDFORM_VERSION cargo build -q -p cf-server -p cf-cli
 cp target/debug/cloudform.exe "$WORK/install/versions/0.1.0/"; cp target/debug/cloudform.exe "$WORK/install/"
 printf 0.1.0 > "$WORK/install/current"
+printf tray-0.1.0 > "$WORK/install/cloudform-tray.exe"   # stand-ins: nothing here runs the tray icon
 CLOUDFORM_VERSION=0.1.1 cargo build -q -p cf-server
 cp target/debug/cloudform.exe "$WORK/build/0.1.1/"
+printf tray-0.1.1 > "$WORK/build/0.1.1/cloudform-tray.exe"   # cf-cli release packs it with the exe
 cp target/debug/cf-cli.exe "$WORK/build/0.1.2/cloudform.exe"   # signed, but not a server: must roll back
 env -u CLOUDFORM_VERSION cargo build -q -p cf-server           # leave the dev build at its normal version
 
@@ -56,6 +58,8 @@ echo "  ok  0.1.0 -> 0.1.1 installed"
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='ffmpeg'][0]; assert '0.1.1' in c['detail'] and 'ffmpeg' in c['detail'], c" \
   || fail "0.1.1 should use the ffmpeg it shipped with"
 echo "  ok  the new version uses the ffmpeg it shipped with"
+[[ $(cat "$WORK/install/cloudform-tray.exe") == tray-0.1.1 ]] || fail "the tray icon program wasn't updated with the server"
+echo "  ok  the tray icon program was updated with it"
 BEFORE=$(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true)
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/restart") == 202 ]] || fail "restart request"
 for _ in $(seq 1 60); do [[ $(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true) -gt $BEFORE ]] && break; sleep 0.5; done

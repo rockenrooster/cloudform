@@ -24,8 +24,6 @@ mod supervisor;
 mod tasks;
 mod templates;
 mod tls;
-#[cfg(windows)]
-mod tray;
 mod updates;
 mod web;
 mod webauthn;
@@ -101,12 +99,6 @@ enum Cmd {
         path: PathBuf,
         #[arg(long)]
         write: bool,
-    },
-    /// Tray icon with Cloudform's status for the signed-in user (the installer starts it at sign-in).
-    Tray {
-        /// The address Cloudform listens on (only the port matters).
-        #[arg(long, env = "CLOUDFORM_LISTEN", default_value = "0.0.0.0:8420")]
-        listen: SocketAddr,
     },
     /// Isolated media decoder (started by the server; speaks JSON over stdin/stdout).
     #[command(hide = true)]
@@ -193,17 +185,6 @@ fn main() -> Result<()> {
     });
     match cmd {
         Cmd::Worker => cf_media::worker::serve(),
-        Cmd::Tray { listen } => {
-            #[cfg(windows)]
-            {
-                tray::run(listen)
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = listen;
-                anyhow::bail!("the tray icon is Windows-only")
-            }
-        }
         Cmd::Serve { common, cache_dir } => {
             let _g = init_logs(Some(&common.data_dir.join("logs")), true);
             let code = tokio::runtime::Builder::new_multi_thread()
@@ -414,7 +395,7 @@ fn double_click_setup() -> Result<()> {
                 .args(["/C", "start", "", "http://localhost:8420/"])
                 .status();
             // The status icon, for this signed-in user now (later sign-ins start it themselves).
-            service::start_tray(&default_install_dir(), "0.0.0.0:8420".parse()?);
+            service::start_tray(&default_install_dir(), 8420);
             std::thread::sleep(std::time::Duration::from_secs(5));
             Ok(())
         }

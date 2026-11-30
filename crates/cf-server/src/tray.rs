@@ -1,10 +1,11 @@
-//! Tray icon for whoever is signed in to the PC (the plan's optional status icon): green while
-//! Cloudform answers, grey while it doesn't. Click to open the web app; right-click for Health and
-//! Quit. `cloudform install` starts it at every sign-in, without a console window.
+//! Tray icon for whoever is signed in to the PC: green while Cloudform answers, grey while it
+//! doesn't. Click to open the web app; right-click for Pair a phone, Health, Updates and Hide.
+//! Built into `cloudform-tray.exe` (a windowless program); setup starts it at every sign-in.
 
 use std::net::{SocketAddr, TcpStream};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{
@@ -19,10 +20,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, ICONINFO, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HICON, ICONINFO,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
+    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -30,9 +32,14 @@ const WM_STATUS: u32 = WM_APP + 2;
 const ID_OPEN: usize = 1;
 const ID_HEALTH: usize = 2;
 const ID_QUIT: usize = 3;
+const ID_PAIR: usize = 4;
+const ID_UPDATES: usize = 5;
+const CLASS: &str = "CloudformTray";
 
 static PORT: OnceLock<u16> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+/// When the web app was last opened (ms): a double-click is two clicks, but one browser tab.
+static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -129,6 +136,12 @@ fn remove_icon(hwnd: HWND) {
 }
 
 fn open(path: &str) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    if now.saturating_sub(LAST_OPEN.swap(now, Ordering::Relaxed)) < 1500 {
+        return;
+    }
     let url = wide(&format!(
         "http://localhost:{}{path}",
         PORT.get().copied().unwrap_or(8420)
@@ -151,15 +164,22 @@ fn menu(hwnd: HWND) {
     // SAFETY: a popup menu owned by this thread, destroyed after it closes.
     unsafe {
         let m = CreatePopupMenu();
-        let (o, h, q) = (
-            wide("Open Cloudform"),
-            wide("Health"),
-            wide("Quit tray icon"),
-        );
-        AppendMenuW(m, MF_STRING, ID_OPEN, o.as_ptr());
-        AppendMenuW(m, MF_STRING, ID_HEALTH, h.as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(m, MF_STRING, ID_QUIT, q.as_ptr());
+        let items = [
+            (ID_OPEN, wide("Open Cloudform")),
+            (ID_PAIR, wide("Pair a phone")),
+            (ID_HEALTH, wide("Health")),
+            (ID_UPDATES, wide("Updates")),
+            (0, Vec::new()),
+            (ID_QUIT, wide("Hide this icon (Cloudform keeps running)")),
+        ];
+        for (id, label) in &items {
+            if *id == 0 {
+                AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            } else {
+                AppendMenuW(m, MF_STRING, *id, label.as_ptr());
+            }
+        }
+        SetMenuDefaultItem(m, ID_OPEN as u32, 0); // bold: what a click on the icon does
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         // Without this the menu doesn't close when you click elsewhere.
@@ -194,7 +214,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COMMAND => {
             match wp & 0xFFFF {
                 ID_OPEN => open("/"),
+                ID_PAIR => open("/settings/devices"),
                 ID_HEALTH => open("/settings/health"),
+                ID_UPDATES => open("/settings/updates"),
                 ID_QUIT => {
                     remove_icon(hwnd);
                     // SAFETY: ends this thread's message loop.
@@ -214,17 +236,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-/// Runs the tray icon until Quit. A second copy for the same user exits right away.
-pub fn run(listen: SocketAddr) -> Result<()> {
-    let port = listen.port();
+/// Closes the icon if one runs for this user (before setup replaces or removes its program), and
+/// waits up to 5 seconds for it to go.
+pub fn close_running() {
+    let class = wide(CLASS);
+    // SAFETY: looks up a window by class and posts to it; both calls are thread-safe.
+    unsafe {
+        for _ in 0..50 {
+            let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+            if hwnd.is_null() {
+                return;
+            }
+            PostMessageW(hwnd, WM_COMMAND, ID_QUIT, 0);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Runs the tray icon until it's hidden; `open_now` also opens the web app (the Start menu
+/// shortcut). A second copy for the same user only does that, then exits.
+pub fn run(port: u16, open_now: bool) -> Result<()> {
     let _ = PORT.set(port);
+    if open_now {
+        open("/");
+    }
     let name = wide("Local\\CloudformTray");
     // SAFETY: a named mutex held for the life of the process (single instance per user).
     let _guard = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Ok(());
     }
-    let class = wide("CloudformTray");
+    let class = wide(CLASS);
     // SAFETY: registers a window class and creates a hidden window that receives the tray's
     // messages; the message loop below runs on this same thread.
     let hwnd = unsafe {
