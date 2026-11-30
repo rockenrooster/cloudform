@@ -57,6 +57,27 @@ type R<T> = Result<T, FfiError>;
 // Records
 // ---------------------------------------------------------------------------
 
+/// What [`CloudformCore::trash_check`] found: the photos this phone may delete, and the others.
+#[derive(uniffi::Record)]
+pub struct TrashCheck {
+    pub allowed: Vec<TrashedItem>,
+    pub refused: Vec<String>,
+}
+
+/// An entry in the Trash on the PC.
+#[derive(uniffi::Record)]
+pub struct TrashRow {
+    pub id: i64,
+    pub name: String,
+    /// Folder it came from, relative to its library.
+    pub folder: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub deleted_at: i64,
+    /// When it's removed for good.
+    pub purge_at: i64,
+}
+
 /// A photo moved to the Trash on the PC, with this phone's own id (content URI) for its copy.
 #[derive(uniffi::Record)]
 pub struct TrashedItem {
@@ -767,6 +788,53 @@ impl CloudformCore {
 
     pub async fn set_favorite(&self, uid: String, on: bool) -> R<()> {
         Ok(self.core.set_favorite(&uid, on).await?)
+    }
+
+    /// Which of these this phone may delete: the ones it backed up itself in the last 30 days.
+    pub async fn trash_check(&self, uids: Vec<String>) -> R<TrashCheck> {
+        let r = self.core.trash_check(uids).await?;
+        Ok(TrashCheck {
+            allowed: r
+                .trashed
+                .into_iter()
+                .map(|t| TrashedItem {
+                    uid: t.uid,
+                    local_id: t.local_id,
+                })
+                .collect(),
+            refused: r.refused,
+        })
+    }
+
+    /// What this account deleted, waiting in the Trash on the PC.
+    pub async fn trash_entries(&self) -> R<Vec<TrashRow>> {
+        Ok(self
+            .core
+            .client()?
+            .trash_list()
+            .await?
+            .into_iter()
+            .map(|t| {
+                let (folder, name) = match t.original_path.rsplit_once('/') {
+                    Some((d, n)) => (d.to_string(), n.to_string()),
+                    None => (String::new(), t.original_path.clone()),
+                };
+                TrashRow {
+                    id: t.id,
+                    name,
+                    folder,
+                    is_dir: t.is_dir,
+                    size: t.size,
+                    deleted_at: t.deleted_at,
+                    purge_at: t.purge_at,
+                }
+            })
+            .collect())
+    }
+
+    /// Puts a Trash entry back where it was.
+    pub async fn restore_trash(&self, id: i64) -> R<()> {
+        Ok(self.core.client()?.restore(id).await?)
     }
 
     /// Moves photos this phone backed up in the last 30 days to the Trash on the PC.

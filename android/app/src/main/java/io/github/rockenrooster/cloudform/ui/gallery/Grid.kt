@@ -2,6 +2,7 @@ package io.github.rockenrooster.cloudform.ui.gallery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -80,6 +81,8 @@ fun PhotoCell(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Starts a selection: also reachable from TalkBack ("double-tap and hold"). */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val placeholder = item?.let { Placeholders.get(it.uid) }
     val average = remember(item?.uid) { item?.let { Color(Placeholders.average(it)) } ?: EmptyCell }
@@ -96,7 +99,13 @@ fun PhotoCell(
             .then(
                 if (item == null) Modifier
                 else Modifier
-                    .clickable(interactionSource = null, indication = PhotoPress, onClick = onClick)
+                    .combinedClickable(
+                        interactionSource = null,
+                        indication = PhotoPress,
+                        hapticFeedbackEnabled = false, // the grid's own long-press buzzes once
+                        onLongClick = onLongClick,
+                        onClick = onClick,
+                    )
                     .semantics {
                         contentDescription = describe(item)
                         if (selecting) this.selected = selected

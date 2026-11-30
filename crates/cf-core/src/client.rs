@@ -344,10 +344,28 @@ impl Client {
             .map(|_| ())
     }
 
-    /// Moves photos this phone backed up (in the last 30 days) to the Trash on the PC.
-    pub async fn trash(&self, uids: Vec<String>) -> Result<PhoneTrashResult> {
-        self.post("/api/v1/backup/trash", &PhoneTrash { uids })
+    /// Moves photos this phone backed up (in the last 30 days) to the Trash on the PC; `dry_run`
+    /// only says which of them it may.
+    pub async fn trash(&self, uids: Vec<String>, dry_run: bool) -> Result<PhoneTrashResult> {
+        self.post("/api/v1/backup/trash", &PhoneTrash { uids, dry_run })
             .await
+    }
+
+    /// What this account deleted, waiting in the Trash.
+    pub async fn trash_list(&self) -> Result<Vec<TrashEntry>> {
+        self.get("/api/v1/trash").await
+    }
+
+    pub async fn restore(&self, id: i64) -> Result<()> {
+        let path = format!("/api/v1/trash/{id}/restore");
+        self.exec(
+            Method::POST,
+            &path,
+            &Payload::None,
+            Duration::from_secs(120),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn albums(&self) -> Result<Vec<AlbumSummary>> {

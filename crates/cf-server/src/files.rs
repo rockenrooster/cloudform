@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::app::{App, random_hex};
-use crate::auth::{Device, Web};
+use crate::auth::{Caller, Device, Web};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, INTERNAL, Library, free_name, norm_rel, safe_join, sanitize_name};
@@ -413,8 +413,10 @@ async fn phone_trash(
         return Err(AppError::bad("Send between 1 and 100 photos."));
     }
     let since = now_ms() - PHONE_TRASH_DAYS * 24 * 3600 * 1000;
-    // Check them all first: one that isn't allowed leaves the others untouched too.
+    // Check them all first: one that isn't allowed leaves the others untouched too (a dry run
+    // only reports which ones those are).
     let mut todo = vec![];
+    let mut refused: Vec<(String, AppError)> = vec![];
     for uid in &r.uids {
         let (u, libs) = (uid.clone(), caller.lib_sql());
         let found: Option<(i64, String)> = app
@@ -429,7 +431,11 @@ async fn phone_trash(
             })
             .await?;
         let Some((lib_id, rel)) = found else {
-            return Err(AppError::not_found("That photo isn't on your PC anymore."));
+            refused.push((
+                uid.clone(),
+                AppError::not_found("That photo isn't on your PC anymore."),
+            ));
+            continue;
         };
         let rel2 = rel.clone();
         let local_id: Option<Option<String>> = app
@@ -444,12 +450,27 @@ async fn phone_trash(
             })
             .await?;
         let Some(local_id) = local_id else {
-            return Err(AppError::forbidden(format!(
-                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete this one in Cloudform on your PC."
-            )));
+            refused.push((uid.clone(), AppError::forbidden(format!(
+                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete the others in Cloudform on your PC."
+            ))));
+            continue;
         };
-        let lib = writable(&app, &caller, lib_id).await?;
-        todo.push((uid.clone(), lib, rel, local_id));
+        match writable(&app, &caller, lib_id).await {
+            Ok(lib) => todo.push((uid.clone(), lib, rel, local_id)),
+            Err(e) => refused.push((uid.clone(), e)),
+        }
+    }
+    if r.dry_run {
+        return Ok(Json(PhoneTrashResult {
+            trashed: todo
+                .into_iter()
+                .map(|(uid, _, _, local_id)| PhoneTrashed { uid, local_id })
+                .collect(),
+            refused: refused.into_iter().map(|(uid, _)| uid).collect(),
+        }));
+    }
+    if let Some((_, e)) = refused.into_iter().next() {
+        return Err(e);
     }
     let phone: String = app
         .state
@@ -476,7 +497,10 @@ async fn phone_trash(
         }
         trashed.push(PhoneTrashed { uid, local_id });
     }
-    Ok(Json(PhoneTrashResult { trashed }))
+    Ok(Json(PhoneTrashResult {
+        trashed,
+        refused: vec![],
+    }))
 }
 
 async fn upload_start(
@@ -507,10 +531,11 @@ async fn upload_commit(
     Ok(Json(ingest::commit_file(&app, &caller, &id).await?))
 }
 
-/// The Trash: admins see everything in it; everyone else what they deleted themselves.
-async fn trash(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<TrashEntry>>> {
+/// The Trash: admins (in a browser) see everything in it; everyone else, and every phone, what
+/// they deleted themselves.
+async fn trash(State(app): S, caller: Caller) -> ApiResult<Json<Vec<TrashEntry>>> {
     let libs = caller.lib_sql();
-    let mine = if caller.user.is_admin {
+    let mine = if sees_all_trash(&caller) {
         String::new()
     } else {
         format!(" AND deleted_by = {}", caller.user.id)
@@ -540,6 +565,10 @@ async fn trash(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<TrashEntry
     ))
 }
 
+fn sees_all_trash(caller: &Caller) -> bool {
+    caller.user.is_admin && !caller.is_device()
+}
+
 /// A Trash entry as (library, original path, trash path). Not admins: only what they deleted.
 async fn trash_row(
     app: &Arc<App>,
@@ -558,13 +587,13 @@ async fn trash_row(
         })
         .await?
         .ok_or_else(|| AppError::not_found("That item isn't in the trash."))?;
-    if !caller.user.is_admin && deleted_by != Some(caller.user.id) {
+    if !sees_all_trash(caller) && deleted_by != Some(caller.user.id) {
         return Err(AppError::not_found("That item isn't in the trash."));
     }
     Ok((lib_id, original, trash_path))
 }
 
-async fn restore(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let (lib_id, original, trash_path) = trash_row(&app, &caller, id).await?;
     let lib = writable(&app, &caller, lib_id).await?;
     let from = lib

@@ -117,11 +117,14 @@ so every path is guarded:
   (`/files/delete` answers with the Trash entries to restore). Before asking, the web app does a
   dry run, so the confirmation lists only what this account may delete and says what stays.
 - Delete buttons sit apart from the other actions, behind a divider.
-- Phones: the viewer's Delete (top bar, away from Share and Favorite) shows only on photos this
-  phone backed up, and the server (`/backup/trash`) allows it only for files that phone uploaded
-  itself in the last 30 days, so a lost phone can't empty the library. The PC's copy goes to its
-  Trash; then Android asks before the phone's own copy goes to the phone's trash. Free up space
-  removes only phone copies the PC has just re-verified.
+- Phones: Delete is in the viewer (top bar, away from Share and Favorite; only on photos this
+  phone backed up) and in the selection bar (after a divider). The server (`/backup/trash`)
+  allows it only for files that phone uploaded itself in the last 30 days, so a lost phone can't
+  empty the library; a dry run first tells the app which of the picked photos qualify, and the
+  confirmation says how many others stay. The PC's copies go to its Trash; then Android asks
+  before the phone's own copies go to the phone's trash. Settings → Trash on the phone lists what
+  the account deleted and puts it back. Free up space removes only phone copies the PC has just
+  re-verified.
 
 ## Immich albums
 

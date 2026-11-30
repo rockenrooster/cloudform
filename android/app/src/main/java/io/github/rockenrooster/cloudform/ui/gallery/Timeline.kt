@@ -1,12 +1,16 @@
 package io.github.rockenrooster.cloudform.ui.gallery
 
 import android.app.Application
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -51,7 +55,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,8 +86,11 @@ import io.github.rockenrooster.cloudform.ui.LocalViewer
 import io.github.rockenrooster.cloudform.ui.isUnmetered
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerRequest
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -290,7 +300,49 @@ fun TimelineGrid(
     }
 
     val columnsNow by rememberUpdatedState(columns)
-    Box(modifier.fillMaxSize()) {
+
+    // Pinch: the grid follows the fingers (scaled about where the pinch started), moves to the next
+    // column count the moment a photo reaches that size, and eases onto the nearest one when let go.
+    // The photo under the fingers stays where it is through each change.
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var zoomAt by remember { mutableStateOf(Offset.Zero) }
+    var settling by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun switchColumns(from: Int, to: Int) {
+        val info = state.layoutInfo
+        val at = Offset(zoomAt.x, zoomAt.y - info.beforeContentPadding)
+        val hit = info.visibleItemsInfo.firstOrNull {
+            at.y >= it.offset.y && at.y < it.offset.y + it.size.height && at.x >= it.offset.x && at.x < it.offset.x + it.size.width
+        } ?: info.visibleItemsInfo.firstOrNull { at.y >= it.offset.y && at.y < it.offset.y + it.size.height }
+        if (hit != null) {
+            // Its top moves to where the new size puts it, seen from the pinch point.
+            val top = at.y + (hit.offset.y - at.y) * from.toFloat() / to
+            state.requestScrollToItem(hit.index, -top.roundToInt())
+        }
+        settings.gridColumns = to
+    }
+
+    fun settle(cols: Int) {
+        val s = zoom
+        val to = when {
+            cols > MIN_COLUMNS && s > sqrt(cols / (cols - 1f)) -> cols - 1
+            cols < MAX_COLUMNS && s < sqrt(cols / (cols + 1f)) -> cols + 1
+            else -> cols
+        }
+        val start = if (to != cols) {
+            switchColumns(cols, to)
+            s * to / cols
+        } else {
+            s
+        }
+        zoom = start
+        settling = scope.launch {
+            animate(start, 1f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> zoom = v }
+        }
+    }
+
+    Box(modifier.fillMaxSize().clipToBounds()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = state,
@@ -307,17 +359,31 @@ fun TimelineGrid(
                     // Pinch to change density; two fingers never scroll the grid.
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
-                        var zoom = 1f
+                        var cols = 0 // set when a second finger lands
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (event.changes.count { it.pressed } >= 2) {
-                                zoom *= event.calculateZoom()
+                                if (cols == 0) {
+                                    cols = columnsNow
+                                    settling?.cancel()
+                                    zoomAt = event.calculateCentroid(useCurrent = true)
+                                }
                                 event.changes.forEach { it.consume() }
-                                val c = columnsNow
-                                if (zoom > 1.3f && c > MIN_COLUMNS) { settings.gridColumns = c - 1; zoom = 1f }
-                                else if (zoom < 0.77f && c < MAX_COLUMNS) { settings.gridColumns = c + 1; zoom = 1f }
+                                var s = zoom * event.calculateZoom()
+                                if (cols > MIN_COLUMNS && s >= cols / (cols - 1f)) {
+                                    switchColumns(cols, cols - 1)
+                                    s *= (cols - 1f) / cols
+                                    cols--
+                                } else if (cols < MAX_COLUMNS && s <= cols / (cols + 1f)) {
+                                    switchColumns(cols, cols + 1)
+                                    s *= (cols + 1f) / cols
+                                    cols++
+                                }
+                                // A little give past the biggest and smallest grids; it springs back.
+                                zoom = s.coerceIn(if (cols >= MAX_COLUMNS) 0.85f else 0.5f, if (cols <= MIN_COLUMNS) 1.2f else 2f)
                             }
                         } while (event.changes.any { it.pressed })
+                        if (cols != 0) settle(cols)
                     }
                 }
                 .pointerInput(layout) {
@@ -371,6 +437,14 @@ fun TimelineGrid(
                             }
                         }
                     }
+                }
+                .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                    transformOrigin = TransformOrigin(
+                        if (size.width > 0f) zoomAt.x / size.width else 0.5f,
+                        if (size.height > 0f) zoomAt.y / size.height else 0.5f,
+                    )
                 },
         ) {
             items(
@@ -391,6 +465,9 @@ fun TimelineGrid(
                         px = px,
                         selecting = selecting,
                         selected = selecting && item != null && selection.containsKey(item.uid),
+                        onLongClick = if (pickMode || item == null) null else {
+                            { if (!selection.containsKey(item.uid)) selection[item.uid] = true }
+                        },
                         onClick = {
                             if (item == null) return@PhotoCell
                             if (selecting) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
@@ -94,6 +95,7 @@ fun SettingsScreen() {
             Link(Icons.Outlined.CloudSync, "Backup status", "What's backed up, what's waiting, and why") { nav.navigate("backup") }
             Link(Icons.Outlined.Folder, "Phone folders", "${s.buckets.size} folder(s) back up") { nav.navigate("phone-folders") }
             Link(Icons.Outlined.BatteryChargingFull, "Battery checklist", "Keep your phone from stopping backups") { nav.navigate("battery") }
+            Link(Icons.Outlined.Delete, "Trash", "Photos you deleted wait on your PC for 30 days") { nav.navigate("trash") }
 
             Section("Viewing")
             Choice("Photos on Wi-Fi", qualities, s.qualityWifi) { s.qualityWifi = it }

@@ -1,5 +1,7 @@
 package io.github.rockenrooster.cloudform.ui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.height
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,11 +76,13 @@ import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
 import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
 import io.github.rockenrooster.cloudform.ui.folders.FoldersScreen
+import io.github.rockenrooster.cloudform.ui.gallery.rememberPhoneDelete
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
 import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
+import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
 import io.github.rockenrooster.cloudform.ui.settings.SettingsScreen
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
@@ -179,6 +185,7 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                     composable("phone") { PhoneScreen() }
                     composable("battery") { BatteryScreen() }
                     composable("settings") { SettingsScreen() }
+                    composable("trash") { TrashScreen() }
                 }
             }
             ViewerOverlay(viewer)
@@ -199,6 +206,7 @@ private fun PhotosScreen(padding: PaddingValues) {
     var sharing by remember { mutableStateOf<List<String>?>(null) }
     var adding by remember { mutableStateOf<List<String>?>(null) }
     val selected = vm.selection.keys.toList()
+    val deletePhotos = rememberPhoneDelete(onDone = { vm.selection.clear() })
     val backupIcon = when {
         progress != null -> Icons.Outlined.CloudUpload
         g.settings.pausedReason.isNotEmpty() -> Icons.Outlined.CloudOff
@@ -228,6 +236,9 @@ private fun PhotosScreen(padding: PaddingValues) {
                     actions = {
                         IconButton(onClick = { sharing = selected }) { Icon(Icons.Outlined.Share, "Share") }
                         IconButton(onClick = { adding = selected }) { Icon(Icons.Outlined.LibraryAdd, "Add to album") }
+                        // Apart from the others: the divider keeps a stray tap off it.
+                        VerticalDivider(Modifier.height(24.dp).padding(horizontal = Tokens.Space.xs))
+                        IconButton(onClick = { deletePhotos(selected) }) { Icon(Icons.Outlined.Delete, "Delete") }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                 )

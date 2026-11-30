@@ -262,10 +262,15 @@ impl Core {
     /// Moves photos this phone backed up to the Trash on the PC and drops them from the local
     /// listing. Returns each one with the phone's own id for it, to delete the phone's copy too.
     pub async fn trash_items(&self, uids: Vec<String>) -> Result<Vec<PhoneTrashed>> {
-        let r = self.client()?.trash(uids).await?;
+        let r = self.client()?.trash(uids, false).await?;
         let gone: Vec<String> = r.trashed.iter().map(|t| t.uid.clone()).collect();
         self.store.forget_items(&gone)?;
         Ok(r.trashed)
+    }
+
+    /// Which of these this phone may delete (nothing moves).
+    pub async fn trash_check(&self, uids: Vec<String>) -> Result<PhoneTrashResult> {
+        self.client()?.trash(uids, true).await
     }
 
     pub async fn set_favorite(&self, uid: &str, on: bool) -> Result<()> {

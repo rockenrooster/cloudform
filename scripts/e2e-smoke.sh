@@ -225,6 +225,17 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" trash "$MUID" 2>&1) || fail "phone
 echo "$OUT" | grep -q "trashed $MUID (local copy: .*$MIS)" || fail "phone delete should name the phone's own copy: $OUT"
 [[ ! -f "$WORK/lib/Media/2024/$MIS" ]] || fail "phone delete left the file in place"
 curl -sf "${C[@]}" "$S/api/v1/trash" | J "assert any(t['original_path']=='2024/$MIS' for t in d), d" || fail "phone delete must go to the Trash"
+# A dry run tells the phone which of these it may delete (multi-select), and moves nothing.
+TWO=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print(' '.join(i['uid'] for i in d['items'] if i['kind']=='image')[:2*33-1])" | tr -d '\r')
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" trash --check $TWO "$MUID" 2>&1) || fail "dry run: $OUT"
+echo "$OUT" | grep -q "may not delete $MUID" || fail "a photo already in the Trash can't be deleted again: $OUT"
+[[ $(echo "$OUT" | grep -c "may delete") -ge 1 ]] || fail "the phone's own recent backups may be deleted: $OUT"
+TID2=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" trash-list | awk '$2=="2024/'"$MIS"'" {print $1}' | tr -d '\r')
+[[ -n "$TID2" ]] || fail "the phone should see what it deleted in its Trash"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" restore "$TID2" >/dev/null || fail "restore from the phone"
+[[ -f "$WORK/lib/Media/2024/$MIS" ]] || fail "restored from the phone, but the file isn't back"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" trash "$MUID" >/dev/null 2>&1 || fail "delete it again from the phone"
+[[ ! -f "$WORK/lib/Media/2024/$MIS" ]] || fail "deleted again, but the file is still there"
 pass "a phone deletes only its own recent backups, into the Trash"
 
 # Each account deletes only what it added (its phones' backups, its browser uploads); admins delete
@@ -264,6 +275,9 @@ KTID=$(J "assert len(d['trash_ids'])==1, d; print(d['trash_ids'][0])" <"$WORK/kd
 curl -sf "${K[@]}" "$S/api/v1/trash" | J "assert [t['original_path'] for t in d]==['2026/Kids'], d" || fail "kid's Trash should show only what kid deleted"
 OTID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print([t['id'] for t in d if t['original_path']=='2024/$MIS'][0])" | tr -d '\r')
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X POST "$S/api/v1/trash/$OTID/restore") == 404 ]] || fail "kid restored the owner's Trash entry"
+# The phone app's Trash: a phone lists only its account's own deletes and can put them back.
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q " 2026/Kids$" || fail "kid's phone should list kid's Trash"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q "2024/$MIS" && fail "kid's phone sees the owner's Trash"
 curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KTID/restore" >/dev/null || fail "kid's undo"
 [[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's undo didn't put the video back"
 # A browser upload is its uploader's.

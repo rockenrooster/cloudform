@@ -878,11 +878,16 @@ pub struct DeleteResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhoneTrash {
     pub uids: Vec<Uid>,
+    /// Only check: `trashed` lists what this phone may delete, `refused` the rest; nothing moves.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhoneTrashResult {
     pub trashed: Vec<PhoneTrashed>,
+    #[serde(default)]
+    pub refused: Vec<Uid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

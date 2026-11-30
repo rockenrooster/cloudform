@@ -52,7 +52,16 @@ enum Cmd {
     /// Ask the server to re-hash backed-up files; prints the ones safe to delete locally.
     Verify { files: Vec<PathBuf> },
     /// Move photos this device backed up (by uid) to the Trash on the server, like the app's Delete.
-    Trash { uids: Vec<String> },
+    Trash {
+        uids: Vec<String>,
+        /// Only print which of them this device may delete.
+        #[arg(long)]
+        check: bool,
+    },
+    /// List what this account deleted (its Trash).
+    TrashList,
+    /// Put a Trash entry back.
+    Restore { id: i64 },
     /// Make a release signing key (keep the secret file out of the repo).
     Keygen {
         #[arg(long)]
@@ -313,7 +322,16 @@ async fn main() -> Result<()> {
                 println!("safe to delete: {v}");
             }
         }
-        Cmd::Trash { uids } => {
+        Cmd::Trash { uids, check: true } => {
+            let r = open(&dir)?.trash_check(uids).await?;
+            for t in r.trashed {
+                println!("may delete {}", t.uid);
+            }
+            for u in r.refused {
+                println!("may not delete {u}");
+            }
+        }
+        Cmd::Trash { uids, check: false } => {
             let core = open(&dir)?;
             for t in core.trash_items(uids).await? {
                 println!(
@@ -322,6 +340,15 @@ async fn main() -> Result<()> {
                     t.local_id.unwrap_or_default()
                 );
             }
+        }
+        Cmd::TrashList => {
+            for t in open(&dir)?.client()?.trash_list().await? {
+                println!("{} {}", t.id, t.original_path);
+            }
+        }
+        Cmd::Restore { id } => {
+            open(&dir)?.client()?.restore(id).await?;
+            println!("restored {id}");
         }
         Cmd::Keygen { out } => {
             let mut seed = [0u8; 32];
