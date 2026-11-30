@@ -21,6 +21,16 @@
 	let token = $state('');
 
 	async function saveToken(value: string) {
+		if (
+			!value &&
+			!(await confirmDialog({
+				title: 'Remove the saved token?',
+				body: "Cloudform can't see new releases in a private repository without it.",
+				confirm: 'Remove token',
+				danger: true
+			}))
+		)
+			return;
 		busy = true;
 		try {
 			status = await api.setUpdateToken(value);

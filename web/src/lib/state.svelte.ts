@@ -48,7 +48,13 @@ export type Ask = {
 	title: string;
 	body?: string;
 	confirm?: string;
+	/** Deletes or ends something: red button, Cancel focused, and the button waits a moment
+	 * before it works, so a double click or a quick tap can't confirm by accident. */
 	danger?: boolean;
+	/** What it affects, shown above the buttons: photos as thumbnails, anything else by name. */
+	items?: { name: string; uid?: string; v?: number }[];
+	/** Can't be undone: the button stays off until this is typed. */
+	typed?: string;
 	input?: { label: string; value?: string; type?: string; placeholder?: string; hint?: string };
 	resolve: (v: string | null) => void;
 };

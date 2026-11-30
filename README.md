@@ -6,12 +6,15 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
 
 - **Backup:** QR-code pairing, automatic background backup of chosen phone folders into year folders
   (`2026\`, `2027\`, … created on their own), chunked resumable uploads, every file hash-verified,
-  nothing ever overwritten or deleted by a phone.
+  nothing ever overwritten by a phone.
 - **Gallery:** your folders exactly as Explorer shows them, a date timeline across all of them,
   curated albums and folder albums (real subfolders), favorites, search, full-quality video.
   Immich's albums come over in one step; the photos stay where they are.
 - **Sharing:** links for photos, albums, folders and files with expiry, password and "Download all";
   locations are stripped unless you allow them; chat apps show a preview.
+- **Careful deletes:** deleted files wait in a Trash folder on their own drive (30 days), every
+  delete asks first and shows what it affects, its button works only after a second, and Undo is
+  offered right after. A phone can delete only a mistaken picture it backed up in the last 30 days.
 - **Low admin:** one Windows service with SQLite built in, a health page and phone alerts, nightly
   state snapshots, and seamless signed updates for the server, web app and phone app with
   automatic rollback.

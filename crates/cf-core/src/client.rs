@@ -344,6 +344,12 @@ impl Client {
             .map(|_| ())
     }
 
+    /// Moves photos this phone backed up (in the last 30 days) to the Trash on the PC.
+    pub async fn trash(&self, uids: Vec<String>) -> Result<PhoneTrashResult> {
+        self.post("/api/v1/backup/trash", &PhoneTrash { uids })
+            .await
+    }
+
     pub async fn albums(&self) -> Result<Vec<AlbumSummary>> {
         self.get("/api/v1/albums").await
     }

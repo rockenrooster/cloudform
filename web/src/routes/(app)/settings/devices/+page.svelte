@@ -98,9 +98,10 @@
 						</p>
 					</div>
 					{#if !d.revoked}
-						<div class="flex gap-1">
+						<div class="flex items-center gap-1">
 							<button type="button" class="icon-btn" aria-label="Rename {d.name}" title="Rename" onclick={() => rename(d)}><Icon name="pencil" size={18} /></button>
 							<button type="button" class="icon-btn" aria-label="Backup folder for {d.name}" title="Backup folder" onclick={() => editDest(d)}><Icon name="folder" size={18} /></button>
+							<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 							<button type="button" class="icon-btn text-danger" aria-label="Revoke {d.name}" title="Revoke" onclick={() => revoke(d)}><Icon name="x-circle" size={18} /></button>
 						</div>
 					{/if}

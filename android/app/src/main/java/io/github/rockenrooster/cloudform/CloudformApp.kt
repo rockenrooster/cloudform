@@ -19,6 +19,7 @@ import io.github.rockenrooster.cloudform.work.Scheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.util.concurrent.TimeUnit
@@ -52,6 +53,9 @@ class Graph(val app: Application) {
     }
 
     val session = Session(this)
+
+    /** Bumped when photos leave the local listing outside a sync (deleted from this phone), so lists reload. */
+    val listingChanged = MutableStateFlow(0)
 
     /** Long-lived work that must not be cancelled with a screen or a worker (e.g. winding down a backup). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

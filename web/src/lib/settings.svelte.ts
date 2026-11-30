@@ -2,7 +2,8 @@
 import { untrack } from 'svelte';
 import { invalidateAll } from '$app/navigation';
 import { api } from '#lib/api.ts';
-import { report, toast } from '#lib/state.svelte.ts';
+import { plural } from '#lib/format.ts';
+import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
 import type { IconName } from '#lib/components/Icon.svelte';
 import type { Settings } from '#lib/types.ts';
 
@@ -44,6 +45,17 @@ export function settingsForm(get: () => Settings) {
 			draft = copy(get());
 		},
 		async save(done = 'Settings saved') {
+			const keep = draft.trash_retention_days;
+			if (
+				keep < get().trash_retention_days &&
+				!(await confirmDialog({
+					title: `Keep deleted files for only ${plural(keep, 'day')}?`,
+					body: `Anything in the Trash longer than ${plural(keep, 'day')} is removed for good at the next nightly cleanup, and can't be restored.`,
+					confirm: 'Save',
+					danger: true
+				}))
+			)
+				return;
 			busy = true;
 			try {
 				await api.saveSettings(copy(draft));

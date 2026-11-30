@@ -116,6 +116,7 @@ paired address first and fail over to the others on connect errors or timeouts.
 | PUT | `/api/v1/backup/uploads/{id}?offset=N` | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
 | POST | `/api/v1/backup/uploads/{id}/commit` | → `CommitResult` (422 `hash_mismatch`: restart from 0) |
 | POST | `/api/v1/backup/verify` | `VerifyRequest` → `VerifyResponse` (server re-hashes files on disk; only verified ids may be freed on the phone) |
+| POST | `/api/v1/backup/trash` | `PhoneTrash` (1–100 uids) → `PhoneTrashResult` (a mistaken picture: to the Trash, only photos this device backed up in the last 30 days, else 403 and nothing moves; answers with the phone's own ids for its copies) |
 
 Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full` (below the free-space floor).
 
@@ -164,7 +165,7 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | POST | `/api/v1/files/mkdir` | `MkdirRequest` → 204 |
 | POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
 | POST | `/api/v1/files/move` | `MoveRequest` → 204 |
-| POST | `/api/v1/files/delete` | `DeleteRequest` → 204 (to trash) |
+| POST | `/api/v1/files/delete` | `DeleteRequest` → `DeleteResult` (`trash_ids`: moved to the Trash; restoring them is the undo) |
 | POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState` |
 | PUT | `/api/v1/files/uploads/{id}?offset=N` | raw bytes → `UploadState` |
 | POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone` (name clashes get a suffix) |

@@ -16,7 +16,6 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -31,7 +30,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.rockenrooster.cloudform.BuildConfig
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.ui.formatBytes
@@ -122,17 +121,15 @@ fun SettingsScreen() {
         }
     }
     if (confirmSignOut) {
-        AlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text("Sign out?") },
-            text = { Text("This phone stops backing up until you pair it again. Nothing is deleted on your PC or this phone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmSignOut = false
-                    scope.launch { g.session.signOut() }
-                }) { Text("Sign out") }
+        DangerConfirm(
+            title = "Sign out?",
+            text = "This phone stops backing up until you pair it again. Nothing is deleted on your PC or this phone.",
+            confirm = "Sign out",
+            onConfirm = {
+                confirmSignOut = false
+                scope.launch { g.session.signOut() }
             },
-            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
+            onDismiss = { confirmSignOut = false },
         )
     }
 }

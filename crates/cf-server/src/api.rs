@@ -1518,6 +1518,10 @@ async fn put_settings(
     if s.updates.quiet_hour > 23 || s.snapshots.hour > 23 || s.rescan_hour > 23 {
         return Err(AppError::bad("Hours go from 0 to 23."));
     }
+    if s.trash_retention_days == 0 {
+        // 0 would empty the whole Trash at the next nightly cleanup.
+        return Err(AppError::bad("Keep deleted files for at least 1 day."));
+    }
     for n in s.home_networks.iter().chain(s.trusted_proxies.iter()) {
         if n.parse::<ipnet::IpNet>().is_err() && n.parse::<std::net::IpAddr>().is_err() {
             return Err(AppError::bad(format!(

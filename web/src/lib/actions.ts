@@ -1,5 +1,5 @@
 // Actions shared by the grid selection bar, the viewer and the pages.
-import { goto, invalidateAll } from '$app/navigation';
+import { invalidateAll } from '$app/navigation';
 import { page } from '$app/state';
 import { api } from '#lib/api.ts';
 import { plural } from '#lib/format.ts';
@@ -72,25 +72,43 @@ export async function trashItems(items: ItemSummary[]) {
 	const ok = await confirmDialog({
 		title: `Move ${plural(writable.length, 'item')} to the Trash?`,
 		body:
-			'The files move to the Trash folder on their drive, and you can restore them from the Trash page until they expire.' +
+			'They go to the Trash folder on their own drive. You can undo this right after, or restore them from the Trash page until they expire.' +
 			(skipped ? ` ${plural(skipped, 'item')} in read-only folders will stay where they are.` : ''),
-		confirm: 'Move to Trash',
+		items: writable.map((it) => ({ name: it.path.split('/').pop() ?? it.path, uid: it.uid, v: it.thumb_v })),
+		confirm: `Move ${plural(writable.length, 'item')} to Trash`,
 		danger: true
 	});
 	if (!ok) return false;
+	const ids: number[] = [];
 	try {
 		for (const [library_id, its] of Map.groupBy(writable, (it) => it.library_id)) {
-			await api.deleteFiles({ library_id, paths: its.map((it) => it.path) });
+			ids.push(...(await api.deleteFiles({ library_id, paths: its.map((it) => it.path) })).trash_ids);
 		}
-		toast(`Moved ${plural(writable.length, 'item')} to the Trash`, {
-			action: { label: 'Open Trash', run: () => goto('/trash') }
-		});
+		trashed(ids, `Moved ${plural(writable.length, 'item')} to the Trash`);
 		await invalidateAll();
 		return true;
 	} catch (e) {
 		report(e);
+		if (ids.length) await invalidateAll();
 		return false;
 	}
+}
+
+/** The toast after a move to the Trash, with Undo (puts everything back where it was). */
+export function trashed(ids: number[], text: string) {
+	if (!ids.length) return;
+	toast(text, {
+		ms: 12_000,
+		action: {
+			label: 'Undo',
+			run: async () => {
+				const errors = await pool(ids, 4, (id) => api.restore(id));
+				await invalidateAll();
+				if (errors.length) report(errors[0]);
+				else toast(`Put back ${plural(ids.length, 'item')}`);
+			}
+		}
+	});
 }
 
 export async function copyText(text: string) {

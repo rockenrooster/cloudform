@@ -51,6 +51,8 @@ enum Cmd {
     Sync,
     /// Ask the server to re-hash backed-up files; prints the ones safe to delete locally.
     Verify { files: Vec<PathBuf> },
+    /// Move photos this device backed up (by uid) to the Trash on the server, like the app's Delete.
+    Trash { uids: Vec<String> },
     /// Make a release signing key (keep the secret file out of the repo).
     Keygen {
         #[arg(long)]
@@ -309,6 +311,16 @@ async fn main() -> Result<()> {
                 .collect();
             for v in core.verify_for_free_up(&ids).await? {
                 println!("safe to delete: {v}");
+            }
+        }
+        Cmd::Trash { uids } => {
+            let core = open(&dir)?;
+            for t in core.trash_items(uids).await? {
+                println!(
+                    "trashed {} (local copy: {})",
+                    t.uid,
+                    t.local_id.unwrap_or_default()
+                );
             }
         }
         Cmd::Keygen { out } => {

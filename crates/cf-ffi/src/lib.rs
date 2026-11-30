@@ -57,6 +57,13 @@ type R<T> = Result<T, FfiError>;
 // Records
 // ---------------------------------------------------------------------------
 
+/// A photo moved to the Trash on the PC, with this phone's own id (content URI) for its copy.
+#[derive(uniffi::Record)]
+pub struct TrashedItem {
+    pub uid: String,
+    pub local_id: Option<String>,
+}
+
 #[derive(uniffi::Record)]
 pub struct DeviceHello {
     pub name: String,
@@ -760,6 +767,20 @@ impl CloudformCore {
 
     pub async fn set_favorite(&self, uid: String, on: bool) -> R<()> {
         Ok(self.core.set_favorite(&uid, on).await?)
+    }
+
+    /// Moves photos this phone backed up in the last 30 days to the Trash on the PC.
+    pub async fn trash_items(&self, uids: Vec<String>) -> R<Vec<TrashedItem>> {
+        Ok(self
+            .core
+            .trash_items(uids)
+            .await?
+            .into_iter()
+            .map(|t| TrashedItem {
+                uid: t.uid,
+                local_id: t.local_id,
+            })
+            .collect())
     }
 
     pub async fn search(&self, query: String) -> R<Vec<MediaItem>> {

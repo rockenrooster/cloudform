@@ -91,6 +91,7 @@
 			<Icon name="download" /><span class="max-lg:hidden">Download</span>
 		</button>
 		{#if canDelete}
+			<span class="mx-1 h-6 w-px shrink-0 bg-outline lg:mx-2" aria-hidden="true"></span>
 			<button
 				type="button"
 				class="btn btn-ghost px-2.5 text-danger lg:px-3"

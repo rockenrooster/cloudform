@@ -590,6 +590,11 @@ export interface DeleteRequest {
 	paths: string[];
 }
 
+/** The Trash entries a delete made, so it can be undone. */
+export interface DeleteResult {
+	trash_ids: number[];
+}
+
 export interface FileUploadStart {
 	library_id: number;
 	dir: string;

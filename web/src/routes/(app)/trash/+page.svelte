@@ -31,7 +31,7 @@
 	async function purge(t: TrashEntry) {
 		const ok = await confirmDialog({
 			title: `Delete “${basename(t.original_path)}” forever?`,
-			body: "It's removed from the drive right away and can't be restored.",
+			body: `It's removed from the drive right away and can't be restored.${t.is_dir ? ' Everything inside the folder goes with it.' : ''} Left alone, it goes by itself when its time runs out.`,
 			confirm: 'Delete forever',
 			danger: true
 		});
@@ -69,13 +69,14 @@
 					</p>
 				</div>
 				<span class="badge {days <= 3 ? 'badge-warn' : ''}">{days === 0 ? 'Goes today' : `${plural(days, 'day')} left`}</span>
-				<div class="flex gap-1">
+				<div class="flex items-center gap-1">
 					<button type="button" class="btn btn-sm" disabled={busy === t.id} onclick={() => restore(t)}>
 						<Icon name="restore" size={16} /> Restore
 					</button>
 					{#if admin}
+						<span class="mx-2 h-5 w-px bg-outline" aria-hidden="true"></span>
 						<button type="button" class="icon-btn h-8 w-8 text-danger" aria-label="Delete {basename(t.original_path)} forever" title="Delete forever" onclick={() => purge(t)}>
-							<Icon name="x" size={16} />
+							<Icon name="trash" size={16} />
 						</button>
 					{/if}
 				</div>

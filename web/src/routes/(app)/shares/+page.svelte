@@ -101,6 +101,7 @@
 								editOpen = true;
 							}}><Icon name="pencil" size={18} /></button
 						>
+						<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 						<button type="button" class="icon-btn text-danger" aria-label="Stop sharing {s.title}" title="Stop sharing" onclick={() => revoke(s)}>
 							<Icon name="x-circle" size={18} />
 						</button>

@@ -15,6 +15,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -24,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -177,8 +187,13 @@ fun formatDay(takenAt: Long, tzMinutes: Int?): String {
     return DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withZone(zone).format(Instant.ofEpochMilli(takenAt))
 }
 
-fun relativeTime(ms: Long): String =
-    if (ms <= 0) "never" else DateUtils.getRelativeTimeSpanString(ms, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+fun relativeTime(ms: Long): String {
+    if (ms <= 0) return "never"
+    val now = System.currentTimeMillis()
+    // Under a minute, or a moment ahead (the PC's clock can run ahead of the phone's): not "In 0 minutes".
+    if (now - ms < DateUtils.MINUTE_IN_MILLIS) return "just now"
+    return DateUtils.getRelativeTimeSpanString(ms, now, DateUtils.MINUTE_IN_MILLIS).toString()
+}
 
 fun formatDuration(ms: Long): String {
     val s = ms / 1000
@@ -194,3 +209,39 @@ fun describe(item: MediaItem): String {
 
 /** Fills the parent width; used for full-width buttons. */
 val FullWidth = Modifier.fillMaxWidth()
+
+/**
+ * Confirms something that deletes or ends. Cancel is the safe side; the red button works only once
+ * the bar under the text has filled (a second), so a double tap or a stray touch can't confirm.
+ */
+@Composable
+fun DangerConfirm(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val arm = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { arm.animateTo(1f, tween(1000, easing = LinearEasing)) }
+    val armed = arm.value >= 1f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+                Text(text)
+                // Faded out, not removed, when full: the buttons mustn't jump as they come on.
+                LinearProgressIndicator(progress = { arm.value }, modifier = Modifier.fillMaxWidth().alpha(if (armed) 0f else 1f))
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = armed,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

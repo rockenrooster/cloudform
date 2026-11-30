@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::app::{App, random_hex};
-use crate::auth::Web;
+use crate::auth::{Device, Web};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, INTERNAL, Library, free_name, norm_rel, safe_join, sanitize_name};
@@ -28,6 +28,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/files/rename", post(rename))
         .route("/files/move", post(move_files))
         .route("/files/delete", post(delete_files))
+        .route("/backup/trash", post(phone_trash))
         .route("/files/uploads", post(upload_start))
         .route("/files/uploads/{id}", put(upload_chunk))
         .route("/files/uploads/{id}/commit", post(upload_commit))
@@ -253,55 +254,151 @@ fn tree_size(p: &std::path::Path) -> u64 {
         .sum()
 }
 
+/// Moves one file or folder to the Trash folder on its own drive. Returns the Trash entry, or
+/// None when it was already gone.
+async fn trash_one(
+    app: &Arc<App>,
+    lib: &Library,
+    rel: &str,
+    user_id: i64,
+) -> ApiResult<Option<i64>> {
+    let from = safe_join(&lib.path, rel)?;
+    if !from.exists() {
+        return Ok(None);
+    }
+    let name = from
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "item".into());
+    let slot = random_hex(8);
+    let trash_rel = format!("{INTERNAL}/trash/{slot}/{name}");
+    let to = lib
+        .path
+        .join(INTERNAL)
+        .join("trash")
+        .join(&slot)
+        .join(&name);
+    let (is_dir, size) = (from.is_dir(), tree_size(&from));
+    library::move_no_replace(&from, &to).map_err(|e| AppError::internal(format!("{e:#}")))?;
+    let (lib_id, rel2) = (lib.id, rel.to_string());
+    let id = app.state
+        .write(move |c| {
+            c.execute(
+                "INSERT INTO trash(library_id, original_path, trash_path, is_dir, size, deleted_at, deleted_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![lib_id, rel2, trash_rel, is_dir, size as i64, now_ms(), user_id],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .await?;
+    scanner::remove_prefix(app, lib.id, rel).await?;
+    Ok(Some(id))
+}
+
 async fn delete_files(
     State(app): S,
     Web(caller): Web,
     Json(r): Json<DeleteRequest>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Json<DeleteResult>> {
     let lib = writable(&app, &caller, r.library_id).await?;
-    for p in &r.paths {
-        let rel = norm_rel(p);
-        if rel.is_empty() {
-            return Err(AppError::bad("The library root can't be deleted."));
+    let rels: Vec<String> = r.paths.iter().map(|p| norm_rel(p)).collect();
+    if rels.iter().any(|r| r.is_empty()) {
+        return Err(AppError::bad("The library root can't be deleted."));
+    }
+    let mut trash_ids = vec![];
+    for rel in rels {
+        if let Some(id) = trash_one(&app, &lib, &rel, caller.user.id).await? {
+            trash_ids.push(id);
+            app.audit(
+                Some(caller.user.id),
+                caller.client.ip,
+                "delete",
+                format!("{}: {rel}", lib.name),
+            )
+            .await;
         }
-        let from = safe_join(&lib.path, &rel)?;
-        if !from.exists() {
-            continue;
-        }
-        let name = from
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "item".into());
-        let slot = random_hex(8);
-        let trash_rel = format!("{INTERNAL}/trash/{slot}/{name}");
-        let to = lib
-            .path
-            .join(INTERNAL)
-            .join("trash")
-            .join(&slot)
-            .join(&name);
-        let (is_dir, size) = (from.is_dir(), tree_size(&from));
-        library::move_no_replace(&from, &to).map_err(|e| AppError::internal(format!("{e:#}")))?;
-        let (lib_id, uid, rel2) = (lib.id, caller.user.id, rel.clone());
-        app.state
-            .write(move |c| {
-                c.execute(
-                    "INSERT INTO trash(library_id, original_path, trash_path, is_dir, size, deleted_at, deleted_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![lib_id, rel2, trash_rel, is_dir, size as i64, now_ms(), uid],
-                )?;
-                Ok(())
+    }
+    Ok(Json(DeleteResult { trash_ids }))
+}
+
+/// How far back a phone may delete what it backed up itself (a mistaken picture). A lost phone
+/// can't empty the library: older photos are deleted from a browser, and everything waits in the
+/// Trash first.
+const PHONE_TRASH_DAYS: i64 = 30;
+
+async fn phone_trash(
+    State(app): S,
+    Device(caller): Device,
+    Json(r): Json<PhoneTrash>,
+) -> ApiResult<Json<PhoneTrashResult>> {
+    let device = caller.device_id.unwrap_or_default();
+    if r.uids.is_empty() || r.uids.len() > 100 {
+        return Err(AppError::bad("Send between 1 and 100 photos."));
+    }
+    let since = now_ms() - PHONE_TRASH_DAYS * 24 * 3600 * 1000;
+    // Check them all first: one that isn't allowed leaves the others untouched too.
+    let mut todo = vec![];
+    for uid in &r.uids {
+        let (u, libs) = (uid.clone(), caller.lib_sql());
+        let found: Option<(i64, String)> = app
+            .cache
+            .read(move |c| {
+                Ok(c.query_row(
+                    &format!("SELECT library_id, path FROM items WHERE uid = ?1 AND library_id IN ({libs})"),
+                    [u],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
             })
             .await?;
-        scanner::remove_prefix(&app, lib.id, &rel).await?;
-        app.audit(
-            Some(caller.user.id),
-            caller.client.ip,
-            "delete",
-            format!("{}: {rel}", lib.name),
-        )
-        .await;
+        let Some((lib_id, rel)) = found else {
+            return Err(AppError::not_found("That photo isn't on your PC anymore."));
+        };
+        let rel2 = rel.clone();
+        let local_id: Option<Option<String>> = app
+            .state
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT local_id FROM ledger WHERE device_id = ?1 AND library_id = ?2 AND rel_path = ?3 AND received_at >= ?4",
+                    params![device, lib_id, rel2, since],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+            .await?;
+        let Some(local_id) = local_id else {
+            return Err(AppError::forbidden(format!(
+                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete this one in Cloudform on your PC."
+            )));
+        };
+        let lib = writable(&app, &caller, lib_id).await?;
+        todo.push((uid.clone(), lib, rel, local_id));
     }
-    Ok(StatusCode::NO_CONTENT)
+    let phone: String = app
+        .state
+        .read(move |c| {
+            Ok(
+                c.query_row("SELECT name FROM devices WHERE id = ?1", [device], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .unwrap_or_else(|| "a phone".to_string()),
+            )
+        })
+        .await?;
+    let mut trashed = vec![];
+    for (uid, lib, rel, local_id) in todo {
+        if trash_one(&app, &lib, &rel, caller.user.id).await?.is_some() {
+            app.audit(
+                Some(caller.user.id),
+                caller.client.ip,
+                "delete",
+                format!("{}: {rel} (from {phone})", lib.name),
+            )
+            .await;
+        }
+        trashed.push(PhoneTrashed { uid, local_id });
+    }
+    Ok(Json(PhoneTrashResult { trashed }))
 }
 
 async fn upload_start(

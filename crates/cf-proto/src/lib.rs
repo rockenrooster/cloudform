@@ -844,6 +844,31 @@ pub struct DeleteRequest {
     pub paths: Vec<String>,
 }
 
+/// Answer to [`DeleteRequest`]: the Trash entries made, so the move can be undone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteResult {
+    pub trash_ids: Vec<i64>,
+}
+
+/// `POST /api/v1/backup/trash` (paired phone): moves photos this phone backed up in the last
+/// 30 days to the Trash, e.g. a mistaken picture. Anything else is deleted from a browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneTrash {
+    pub uids: Vec<Uid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneTrashResult {
+    pub trashed: Vec<PhoneTrashed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneTrashed {
+    pub uid: Uid,
+    /// The phone's own id for the file it backed up (its content URI), if it sent one.
+    pub local_id: Option<String>,
+}
+
 /// `POST /api/v1/files/uploads`: start a browser upload (chunks and commit like backups).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileUploadStart {

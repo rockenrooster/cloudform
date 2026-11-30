@@ -437,6 +437,15 @@ impl Store {
         Ok(())
     }
 
+    /// Drops items from the local listing copy (the server sends their tombstones later too).
+    pub fn forget_items(&self, uids: &[String]) -> Result<()> {
+        let c = self.c();
+        for u in uids {
+            c.execute("DELETE FROM items WHERE uid = ?1", [u])?;
+        }
+        Ok(())
+    }
+
     pub fn set_favorite_local(&self, uid: &str, on: bool) -> Result<()> {
         self.c().execute(
             "UPDATE items SET favorite = ?2 WHERE uid = ?1",

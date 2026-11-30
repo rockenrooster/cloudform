@@ -73,10 +73,10 @@
 
 	async function remove() {
 		const ok = await confirmDialog({
-			title: `Delete “${album.name}”?`,
+			title: `Delete the album “${album.name}”?`,
 			body: folder
-				? `Its photos move back to their year folders and the empty “${album.dir}” folder is removed. No photo is deleted.`
-				: 'Only the album goes away. Its photos stay exactly where they are.',
+				? `Its ${plural(album.count, 'photo')} move back to their year folders and the empty “${album.dir}” folder is removed. No photo is deleted.`
+				: `The album and its list of ${plural(album.count, 'photo')} go away, and this can't be undone. The photos themselves stay exactly where they are.`,
 			confirm: 'Delete album',
 			danger: true
 		});
@@ -91,17 +91,26 @@
 	}
 
 	async function takeOut(items: ItemSummary[], clear: () => void) {
-		if (
-			folder &&
-			!(await confirmDialog({
-				title: `Move ${plural(items.length, 'photo')} out of this album?`,
-				body: 'They move back to their year folders. Nothing is deleted.',
-				confirm: 'Move out'
-			}))
-		)
-			return;
+		const ok = await confirmDialog({
+			title: `Remove ${plural(items.length, 'photo')} from this album?`,
+			body: folder ? 'They move back to their year folders. Nothing is deleted.' : 'They stay in your library. Only the album stops listing them.',
+			items: items.map((it) => ({ name: it.path.split('/').pop() ?? it.path, uid: it.uid, v: it.thumb_v })),
+			confirm: `Remove ${plural(items.length, 'photo')}`,
+			danger: true
+		});
+		if (!ok) return;
 		clear();
-		await act(() => api.albumItems(album.id, { remove: items.map((i) => i.uid) }), `Removed ${plural(items.length, 'photo')}`);
+		const uids = items.map((i) => i.uid);
+		try {
+			await api.albumItems(album.id, { remove: uids });
+			toast(`Removed ${plural(uids.length, 'photo')} from the album`, {
+				ms: 12_000,
+				action: { label: 'Undo', run: () => act(() => api.albumItems(album.id, { add: uids }), `Put back ${plural(uids.length, 'photo')}`) }
+			});
+		} catch (e) {
+			report(e);
+		}
+		await invalidateAll();
 	}
 
 	async function addPhotos(items: ItemSummary[]) {
@@ -135,6 +144,7 @@
 		>
 			<Icon name={folder ? 'album' : 'folder-move'} />
 		</button>
+		<span class="mx-1 h-6 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 		<button type="button" class="icon-btn text-danger" aria-label="Delete album" title="Delete album" onclick={remove}><Icon name="trash" /></button>
 	{/if}
 </PageHeader>

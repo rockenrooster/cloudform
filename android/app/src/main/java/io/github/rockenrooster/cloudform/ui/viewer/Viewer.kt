@@ -1,10 +1,16 @@
 package io.github.rockenrooster.cloudform.ui.viewer
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.view.View
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -34,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryAdd
@@ -93,6 +100,7 @@ import io.github.rockenrooster.cloudform.core.ItemInfo
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
 import io.github.rockenrooster.cloudform.ui.describe
 import io.github.rockenrooster.cloudform.ui.formatBytes
@@ -105,8 +113,10 @@ import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.thumbRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
@@ -195,6 +205,45 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     var sheet by remember { mutableStateOf<String?>(null) } // "info" | "share" | "album"
     val favorites = remember { mutableStateMapOf<String, Boolean>() }
     var message by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<MediaItem?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+
+    // Step two of a delete: Android asks before this phone's own copy goes to its trash.
+    val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val text = if (r.resultCode == Activity.RESULT_OK) {
+            "Deleted. It waits in the Trash on your PC, and in this phone's trash, for 30 days."
+        } else {
+            "Moved to the Trash on your PC. This phone's copy was kept."
+        }
+        Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
+        viewer.dismiss()
+    }
+
+    /** A mistaken picture: the PC's copy goes to its Trash, then (if it's still here) this phone's. */
+    fun delete(item: MediaItem) {
+        if (deleting) return
+        deleting = true
+        scope.launch {
+            try {
+                val done = g.core.trashItems(listOf(item.uid))
+                g.listingChanged.value++
+                val local = done.firstOrNull()?.localId?.let(Uri::parse)
+                    ?.takeIf { withContext(Dispatchers.IO) { stillOnPhone(ctx, it) } }
+                if (local != null) {
+                    val request = MediaStore.createTrashRequest(ctx.contentResolver, listOf(local), true)
+                    phoneTrash.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                } else {
+                    Toast.makeText(ctx, "Moved to the Trash on your PC. You can restore it there for 30 days.", Toast.LENGTH_LONG).show()
+                    viewer.dismiss()
+                }
+            } catch (e: FfiException) {
+                g.session.check(e)
+                message = e.plain()
+            } finally {
+                deleting = false
+            }
+        }
+    }
     val settled by remember { derivedStateOf { progress.value == 1f && !closing } }
     val heroVisible by remember { derivedStateOf { progress.value < 1f || closing } }
     val dragging by remember { derivedStateOf { dragY.floatValue > 0f } }
@@ -318,6 +367,12 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                             Text(formatTaken(it.takenAt, it.tz, FormatStyle.LONG), color = Color.White, style = MaterialTheme.typography.titleMedium)
                             Text(it.path.substringAfterLast('/'), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }
+                        // Up here, away from Share and Favorite below: only for what this phone backed up.
+                        if (it.originDevice != null && it.originDevice == g.settings.deviceId) {
+                            IconButton(onClick = { confirmDelete = it }, enabled = !deleting) {
+                                Icon(Icons.Outlined.Delete, "Delete", tint = Color.White)
+                            }
+                        }
                     }
                 }
                 if (current != null) {
@@ -356,6 +411,19 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
             )
         }
 
+        confirmDelete?.let { item ->
+            DangerConfirm(
+                title = if (item.isVideo) "Delete this video?" else "Delete this photo?",
+                text = "It moves to the Trash on your PC, where you can restore it for 30 days. If it's still on this phone, Android asks about this phone's copy next.",
+                confirm = "Delete",
+                onConfirm = {
+                    confirmDelete = null
+                    delete(item)
+                },
+                onDismiss = { confirmDelete = null },
+            )
+        }
+
         val item = current
         if (item != null) when (sheet) {
             "info" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { InfoPanel(item) }
@@ -364,6 +432,10 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
         }
     }
 }
+
+private fun stillOnPhone(ctx: Context, uri: Uri): Boolean = runCatching {
+    ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true
+}.getOrDefault(false)
 
 @Composable
 private fun ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {

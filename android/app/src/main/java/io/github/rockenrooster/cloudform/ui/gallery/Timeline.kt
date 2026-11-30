@@ -85,6 +85,7 @@ import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.YearMonth
@@ -222,6 +223,7 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
             source.reload()
             sync()
         }
+        viewModelScope.launch { g.listingChanged.drop(1).collect { source.reload() } }
     }
 
     fun sync() {

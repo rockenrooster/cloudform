@@ -71,7 +71,8 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
    without replacing. Name clash → `name (Phone name).ext`, then `(2)`… Identical file already there →
    `duplicate`.
 4. Only then a ledger row (device, hash) is written and the phone marks the item backed up.
-5. Device tokens cannot delete. Missing drive marker or free space below the floor → pause + alert.
+5. Device tokens cannot delete, except a mistaken picture (see Deleting). Missing drive marker or
+   free space below the floor → pause + alert.
 6. Nightly (after the rescan) a self-check re-reads the newest backups and a random sample of older
    ones and compares them with the ledger. Content that changed while the file's date did not is
    damage → alert; edits, moves and deletes made in Explorer are not.
@@ -84,6 +85,27 @@ network and charging conditions allow, retrying with backoff while the PC stays 
 Property tests cover the protocol (chunks resent, interrupted uploads resumed, gaps refused: the
 committed file is always byte-for-byte what the phone sent), path safety, name clashes and
 file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
+
+## Deleting
+
+Deletes are rare and deliberate (normally done on the PC itself, or a mistaken picture on a phone),
+so every path is guarded:
+
+- Nothing in a library is deleted outright: files go to `.cloudform\trash` on their own drive and
+  are removed for good only after the retention period (Settings → Backups, 30 days by default) or
+  when an admin deletes one early from the Trash page.
+- Every delete asks first. The confirmation shows what it affects (thumbnails for photos, names for
+  files), focuses Cancel, and its red button works only after a second (a bar fills meanwhile), so
+  Enter, a double click or a quick tap can't confirm it. Deleting an account, which can't be undone,
+  also asks for the username to be typed.
+- Moving to the Trash and taking photos out of an album offer Undo right after
+  (`/files/delete` answers with the Trash entries to restore).
+- Delete buttons sit apart from the other actions, behind a divider.
+- Phones: the viewer's Delete (top bar, away from Share and Favorite) shows only on photos this
+  phone backed up, and the server (`/backup/trash`) allows it only for ones it received from that
+  phone in the last 30 days, so a lost phone can't empty the library. The PC's copy goes to its
+  Trash; then Android asks before the phone's own copy goes to the phone's trash. Free up space
+  removes only phone copies the PC has just re-verified.
 
 ## Immich albums
 

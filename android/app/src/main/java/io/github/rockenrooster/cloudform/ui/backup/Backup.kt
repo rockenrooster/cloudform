@@ -35,7 +35,6 @@ import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -79,6 +78,7 @@ import io.github.rockenrooster.cloudform.data.PhoneItem
 import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.PhotoPress
@@ -426,12 +426,16 @@ fun PhoneScreen() {
     }
 
     confirm?.let { chosen ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("Free up ${formatBytes(chosen.sumOf { it.size })}?") },
-            text = { Text("Your PC checks each file first. Only confirmed copies are removed from this phone; your PC keeps everything.") },
-            confirmButton = { TextButton(onClick = { confirm = null; verifyAndDelete(chosen) }) { Text("Check and free up") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        DangerConfirm(
+            title = "Free up ${formatBytes(chosen.sumOf { it.size })}?",
+            text = "Deletes ${chosen.size} ${if (chosen.size == 1) "file" else "files"} from this phone. Your PC checks each one first: " +
+                "only copies it confirms are removed here, and your PC keeps everything.",
+            confirm = "Check and free up",
+            onConfirm = {
+                confirm = null
+                verifyAndDelete(chosen)
+            },
+            onDismiss = { confirm = null },
         )
     }
 }

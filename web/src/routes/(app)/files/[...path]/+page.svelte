@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, fileUrl } from '#lib/api.ts';
-	import { download } from '#lib/actions.ts';
+	import { download, trashed } from '#lib/actions.ts';
 	import { encPath, fmtBytes, fmtDateTime, joinPath, plural } from '#lib/format.ts';
 	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
 	import { enqueue } from '#lib/uploads.svelte.ts';
@@ -87,16 +87,26 @@
 	}
 
 	async function trash(list: FileEntry[]) {
+		const one = list.length === 1;
 		const ok = await confirmDialog({
-			title: `Move ${list.length === 1 ? `“${list[0].name}”` : plural(list.length, 'item')} to the Trash?`,
-			body: 'It goes to the Trash folder on the same drive. You can restore it from the Trash page until it expires.',
-			confirm: 'Move to Trash',
+			title: `Move ${one ? `“${list[0].name}”` : plural(list.length, 'item')} to the Trash?`,
+			body:
+				`${one ? 'It goes' : 'They go'} to the Trash folder on the same drive. You can undo this right after, or restore ` +
+				`${one ? 'it' : 'them'} from the Trash page until ${one ? 'it expires' : 'they expire'}.` +
+				(list.some((e) => e.is_dir) ? ' Folders go with everything inside them.' : ''),
+			items: list.map((e) => ({ name: e.is_dir ? `${e.name}/` : e.name, uid: e.uid ?? undefined, v: e.thumb_v ?? 0 })),
+			confirm: `Move ${plural(list.length, 'item')} to Trash`,
 			danger: true
 		});
-		if (ok)
-			act(() => api.deleteFiles({ library_id: L!.library_id, paths: list.map(pathOf) }), `Moved ${plural(list.length, 'item')} to the Trash`, {
-				action: { label: 'Open Trash', run: () => goto('/trash') }
-			});
+		if (!ok) return;
+		try {
+			const { trash_ids } = await api.deleteFiles({ library_id: L!.library_id, paths: list.map(pathOf) });
+			trashed(trash_ids, `Moved ${plural(list.length, 'item')} to the Trash`);
+			sel.clear();
+		} catch (e) {
+			report(e);
+		}
+		await invalidateAll();
 	}
 
 	function share(e: FileEntry) {
@@ -198,6 +208,7 @@
 							<button type="button" class="btn btn-ghost btn-sm" onclick={() => rename(picked[0])}><Icon name="pencil" size={16} /><span class="max-sm:sr-only">Rename</span></button>
 						{/if}
 						<button type="button" class="btn btn-ghost btn-sm" onclick={() => (moving = true)}><Icon name="folder-move" size={16} /><span class="max-sm:sr-only">Move</span></button>
+						<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 						<button type="button" class="btn btn-ghost btn-sm text-danger" onclick={() => trash(picked)}><Icon name="trash" size={16} /><span class="max-sm:sr-only">Delete</span></button>
 					{/if}
 				</div>

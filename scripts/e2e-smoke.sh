@@ -136,6 +136,11 @@ TID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print(d[0]['id'])")
 curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$TID/restore" >/dev/null
 [[ -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "restore"
 pass "delete to trash and restore"
+R=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["2025/IMG_20250608_110100.jpg","2025/not-there.jpg"]}')
+UNDO=$(echo "$R" | J "assert len(d['trash_ids'])==1, d; print(d['trash_ids'][0])" | tr -d '\r') || fail "delete should answer with its Trash entries: $R"
+curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$UNDO/restore" >/dev/null
+[[ -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "undo"
+pass "delete answers with its Trash entries, for undo"
 
 [[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$S/api/v1/files/delete" -H "content-type: application/json" -b "$WORK/cookies.txt" -d '{}') == 403 ]] || fail "CSRF guard"
 pass "CSRF header required"
@@ -201,6 +206,22 @@ mkdir -p "$WORK/away/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').wri
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
 pass "home address unreachable: backup fails over to the public address"
+
+# A phone deletes a mistaken picture: only one it backed up itself in the last 30 days, into the Trash.
+MIS=IMG_20240422_130300.jpg
+MUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2024" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$MIS')][0])" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/backup/trash" -d "{\"uids\":[\"$MUID\"]}") == 403 ]] || fail "a browser must not use the phone delete"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli2" trash "$MUID" >/dev/null 2>&1 && fail "a phone deleted another phone's photo"
+AGE() { python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE ledger SET received_at = received_at + ? WHERE rel_path = ?', (int(sys.argv[2]), sys.argv[3])); c.commit()" "$WORK/data/state/cloudform.db" "$1" "2024/$MIS"; }
+AGE -2678400000   # received 31 days earlier
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" trash "$MUID" >/dev/null 2>&1 && fail "a phone deleted a photo it backed up over 30 days ago"
+AGE 2678400000
+[[ -f "$WORK/lib/Media/2024/$MIS" ]] || fail "a refused delete still moved the file"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" trash "$MUID" 2>&1) || fail "phone delete: $OUT"
+echo "$OUT" | grep -q "trashed $MUID (local copy: .*$MIS)" || fail "phone delete should name the phone's own copy: $OUT"
+[[ ! -f "$WORK/lib/Media/2024/$MIS" ]] || fail "phone delete left the file in place"
+curl -sf "${C[@]}" "$S/api/v1/trash" | J "assert any(t['original_path']=='2024/$MIS' for t in d), d" || fail "phone delete must go to the Trash"
+pass "a phone deletes only its own recent backups, into the Trash"
 
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this

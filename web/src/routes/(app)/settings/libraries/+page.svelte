@@ -122,9 +122,10 @@
 						<p class="hint mt-1">{fmtBytes(l.free_bytes)} free of {fmtBytes(l.total_bytes)}</p>
 					{/if}
 				</div>
-				<div class="flex gap-1">
+				<div class="flex items-center gap-1">
 					<button type="button" class="icon-btn" aria-label="Rescan {l.name}" title="Rescan now" onclick={() => act(() => api.rescanLibrary(l.id), `Rescanning ${l.name}`)}><Icon name="refresh" size={18} /></button>
 					<button type="button" class="icon-btn" aria-label="Rename {l.name}" title="Rename" onclick={() => rename(l)}><Icon name="pencil" size={18} /></button>
+					<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 					<button type="button" class="icon-btn text-danger" aria-label="Remove {l.name}" title="Remove" onclick={() => remove(l)}><Icon name="trash" size={18} /></button>
 				</div>
 			</div>

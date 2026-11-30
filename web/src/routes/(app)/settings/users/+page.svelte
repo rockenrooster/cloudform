@@ -77,7 +77,8 @@
 	async function remove() {
 		const ok = await confirmDialog({
 			title: `Delete ${editing!.user.display_name}'s account?`,
-			body: 'They can no longer sign in and their phones stop backing up. Photos and files they backed up stay on the PC.',
+			body: "Their albums, favorites and share links are deleted too, and this can't be undone. Photos and files stay on the PC. To only stop them signing in, switch on Disabled instead.",
+			typed: editing!.user.username,
 			confirm: 'Delete account',
 			danger: true
 		});
