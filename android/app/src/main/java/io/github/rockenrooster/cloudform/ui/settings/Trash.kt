@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -63,11 +65,14 @@ import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.Banner
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import io.github.rockenrooster.cloudform.ui.viewer.VideoProblem
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.launch
 import me.saket.telephoto.zoomable.ZoomSpec
@@ -138,6 +143,10 @@ fun TrashScreen() {
     ) { pad ->
         val list = rows
         val err = error
+        if (list != null && err != null) {
+            // Showing the last list; a reload (after a restore) didn't reach the PC.
+            Banner(err, LocalExtraColors.current.warning, Modifier.padding(pad)) { reload++ }
+        }
         when {
             list == null && err != null ->
                 StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, Modifier.padding(pad), action = "Try again") { reload++ }
@@ -145,7 +154,7 @@ fun TrashScreen() {
             list.isEmpty() ->
                 StateMessage(
                     Icons.Outlined.Delete, "Trash is empty",
-                    "Photos you delete wait here, on your PC, for 30 days, so you can put them back.",
+                    "Photos you delete wait here, on your PC, for a while, so you can put them back.",
                     Modifier.padding(pad),
                 )
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
@@ -218,8 +227,14 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
                 TrashVideo(trashOriginal(server, t.id), g.session.token)
             } else {
                 val image = rememberZoomableImageState(rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f)))
-                if (!image.isImageDisplayed) {
-                    AsyncImage(trashPicture(server, t.id, 360), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                var failed by remember { mutableStateOf(false) }
+                if (failed) {
+                    Column(Modifier.align(Alignment.Center).padding(Tokens.Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Outlined.Image, null, Modifier.size(48.dp), tint = Color.White.copy(alpha = 0.7f))
+                        Text("No picture of this file. Restore it to open it on your PC.", color = Color.White, textAlign = TextAlign.Center)
+                    }
+                } else if (!image.isImageDisplayed) {
+                    AsyncImage(trashPicture(server, t.id, 360), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, onError = { failed = true })
                 }
                 ZoomableAsyncImage(
                     model = trashPicture(server, t.id, 2160),
@@ -274,6 +289,7 @@ private fun TrashVideo(url: String, token: String?) {
                 this.player = player
                 setShowNextButton(false)
                 setShowPreviousButton(false)
+                setErrorMessageProvider(VideoProblem)
             }
         },
         modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(top = 56.dp, bottom = 72.dp),

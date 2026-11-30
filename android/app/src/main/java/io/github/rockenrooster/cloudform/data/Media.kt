@@ -97,6 +97,12 @@ object PhoneMedia {
      * Returns the items and the generation marks to store once they are safely queued.
      */
     fun delta(ctx: Context, settings: Settings): Pair<List<LocalMedia>, Set<String>> {
+        if (settings.autoFolders) {
+            defaultBuckets(buckets(ctx)).takeIf { it.isNotEmpty() }?.let {
+                settings.buckets = it
+                settings.autoFolders = false
+            }
+        }
         val buckets = settings.buckets
         if (buckets.isEmpty()) return emptyList<LocalMedia>() to settings.mediaGenerations
         val stored = settings.mediaGenerations.associate { s ->

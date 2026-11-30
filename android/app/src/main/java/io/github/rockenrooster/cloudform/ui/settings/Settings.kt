@@ -51,6 +51,7 @@ import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.backup.foldersSummary
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -59,6 +60,8 @@ import io.github.rockenrooster.cloudform.work.Scheduler
 import io.github.rockenrooster.cloudform.work.Updater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val intervals = listOf("15" to "15 min", "60" to "1 hour", "120" to "2 hours", "360" to "6 hours", "1440" to "1 day")
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
@@ -93,16 +96,28 @@ fun SettingsScreen() {
             Section("Backup")
             Toggle("Back up over mobile data", "Off: backups wait for Wi-Fi.", s.backupMobileData) {
                 s.backupMobileData = it
-                Scheduler.ensure(ctx)
+                Scheduler.reschedule(ctx)
             }
-            Toggle("Only while charging", "Saves battery during big first backups.", s.backupChargingOnly) {
+            Toggle("Only while charging", "Saves battery during big first backups. Back up now still runs any time.", s.backupChargingOnly) {
                 s.backupChargingOnly = it
+                Scheduler.reschedule(ctx)
+            }
+            Choice("Also check for new photos every", intervals, s.backupEveryMinutes.toString()) {
+                s.backupEveryMinutes = it.toInt()
                 Scheduler.ensure(ctx)
             }
+            Text(
+                "New photos back up a minute or two after you take them, and anything waiting starts as soon as " +
+                    (if (s.backupMobileData) "the phone is online" else "Wi-Fi connects") +
+                    (if (s.backupChargingOnly) " and the phone charges" else "") + ". This check catches anything missed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs),
+            )
             Link(Icons.Outlined.CloudSync, "Backup status", "What's backed up, what's waiting, and why") { nav.navigate("backup") }
-            Link(Icons.Outlined.Folder, "Phone folders", "${s.buckets.size} folder(s) back up") { nav.navigate("phone-folders") }
+            Link(Icons.Outlined.Folder, "Phone folders", foldersSummary(s)) { nav.navigate("phone-folders") }
             Link(Icons.Outlined.BatteryChargingFull, "Battery checklist", "Keep your phone from stopping backups") { nav.navigate("battery") }
-            Link(Icons.Outlined.Delete, "Trash", "Photos you deleted wait on your PC for 30 days") { nav.navigate("trash") }
+            Link(Icons.Outlined.Delete, "Trash", "Put back photos you deleted") { nav.navigate("trash") }
 
             Section("Viewing")
             Choice("Photos on Wi-Fi", qualities, s.qualityWifi) { s.qualityWifi = it }
@@ -155,6 +170,8 @@ private fun AppUpdates() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by Updater.state.collectAsStateWithLifecycle()
+    var tapped by remember { mutableStateOf<Updater.State?>(null) } // the state a button was pressed in
+    LaunchedEffect(state) { if (state != tapped) tapped = null } // it moved on: the next offer is tappable again
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         Text("Cloudform ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         if (Smoothness.frames > 0) {
@@ -167,7 +184,7 @@ private fun AppUpdates() {
         when (val st = state) {
             is Updater.State.Available -> {
                 Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")
-                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
+                Button(enabled = tapped != st, onClick = { tapped = st; scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
                     Icon(Icons.Outlined.SystemUpdate, null)
                     Text("  Update now")
                 }
@@ -178,14 +195,14 @@ private fun AppUpdates() {
             }
             is Updater.State.Ready -> {
                 Text("Version ${st.update.versionName} is downloaded. It installs when you leave the app, or now:")
-                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
+                Button(enabled = tapped != st, onClick = { tapped = st; scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
                     Icon(Icons.Outlined.SystemUpdate, null)
                     Text("  Restart and update")
                 }
             }
             Updater.State.Installing -> Text("Installing… Cloudform closes for a moment; tap the notification to open it again.")
             is Updater.State.Confirm -> {
-                Text("Version ${st.update?.versionName ?: ""} is downloaded and waits for your OK to install.".replace("  ", " "))
+                Text((st.update?.let { "Version ${it.versionName}" } ?: "An update") + " is downloaded and waits for your OK to install.")
                 Button(onClick = { Updater.confirm(ctx) }) {
                     Icon(Icons.Outlined.SystemUpdate, null)
                     Text("  Install")
@@ -200,8 +217,8 @@ private fun AppUpdates() {
             is Updater.State.Failed -> Text(st.message, color = LocalExtraColors.current.warning)
             Updater.State.Idle -> Text("Updates install by themselves after your PC updates.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (state !is Updater.State.Downloading) {
-            OutlinedButton(onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
+        if (state !is Updater.State.Downloading && state != Updater.State.Installing) {
+            OutlinedButton(enabled = state != Updater.State.Checking, onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
         }
     }
 }

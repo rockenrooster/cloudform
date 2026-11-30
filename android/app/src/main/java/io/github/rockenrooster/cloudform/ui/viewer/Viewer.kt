@@ -82,7 +82,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.media3.common.ErrorMessageProvider
 import androidx.media3.common.MediaItem as ExoItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -422,6 +424,15 @@ private fun PhotoPage(
     }
 }
 
+/** What the player shows when a video won't play, in plain words. */
+val VideoProblem = ErrorMessageProvider<PlaybackException> { e ->
+    android.util.Pair.create(
+        0,
+        if (e.errorCode in 2000..2999) "This video can't play right now: your PC can't be reached."
+        else "This video can't play on this phone.",
+    )
+}
+
 /** Full-quality video, streamed from the original with the device token (Range requests for seeking). */
 @Composable
 private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: Boolean, token: String?, onChrome: (Boolean) -> Unit) {
@@ -448,6 +459,7 @@ private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: 
                     this.player = player
                     setShowNextButton(false)
                     setShowPreviousButton(false)
+                    setErrorMessageProvider(VideoProblem)
                     setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> onChrome(v == View.VISIBLE) })
                     contentDescription = describe(item)
                 }

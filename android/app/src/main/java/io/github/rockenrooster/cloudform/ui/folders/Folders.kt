@@ -49,6 +49,9 @@ import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
+import io.github.rockenrooster.cloudform.ui.albums.Load
+import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
@@ -58,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.net.Uri
+import androidx.compose.runtime.mutableIntStateOf
 
 fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
 
@@ -67,7 +71,9 @@ fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.enc
 fun FoldersScreen(padding: PaddingValues) {
     val g = LocalContext.current.graph
     val nav = LocalNav.current
-    val libraries by produceState<List<MediaLibrary>?>(null) { value = withContext(Dispatchers.IO) { g.core.libraries() } }
+    val libraries by produceState<List<MediaLibrary>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { g.core.libraries() }.getOrDefault(emptyList()) }
+    }
     Scaffold(modifier = Modifier.padding(bottom = padding.calculateBottomPadding()), topBar = { TopAppBar(title = { Text("Folders") }) }) { pad ->
         val libs = libraries
         when {
@@ -83,7 +89,7 @@ fun FoldersScreen(padding: PaddingValues) {
                         leadingContent = { Icon(Icons.Outlined.Storage, null) },
                         headlineContent = { Text(lib.name) },
                         supportingContent = {
-                            Text("${lib.itemCount} items" + (if (!lib.online) " · drive not connected on the PC" else "") + (if (!lib.writable) " · read-only" else ""))
+                            Text(plural(lib.itemCount, "item") + (if (!lib.online) " · drive not connected on the PC" else "") + (if (!lib.writable) " · read-only" else ""))
                         },
                         modifier = Modifier.clickable { nav.navigate(folderRoute(lib.id, "")) },
                     )
@@ -100,11 +106,15 @@ fun FolderScreen(libraryId: Long, dir: String) {
     val g = ctx.graph
     val nav = LocalNav.current
     val server = g.session.serverUrl ?: return
-    val folder by produceState<Folder?>(null, libraryId, dir) {
-        value = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
+    var reload by remember { mutableIntStateOf(0) }
+    val folder by produceState<Load<Folder>>(Load.Loading, libraryId, dir, reload) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { g.core.folder(libraryId, dir) }
+                .fold({ Load.Ready(it.also { f -> Placeholders.warm(f.items) }) }, { Load.Failed(it.plain()) })
+        }
     }
     val libraryName by produceState("Folder", libraryId) {
-        value = withContext(Dispatchers.IO) { g.core.libraries().firstOrNull { it.id == libraryId }?.name } ?: "Folder"
+        value = withContext(Dispatchers.IO) { runCatching { g.core.libraries() }.getOrNull()?.firstOrNull { it.id == libraryId }?.name } ?: "Folder"
     }
     val title = dir.substringAfterLast('/').ifEmpty { libraryName }
     val scope = rememberCoroutineScope()
@@ -117,8 +127,9 @@ fun FolderScreen(libraryId: Long, dir: String) {
             )
         },
     ) { pad ->
-        val f = folder
+        val f = (folder as? Load.Ready)?.value
         when {
+            folder is Load.Failed -> StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", (folder as Load.Failed).message, Modifier.padding(pad), "Try again") { reload++ }
             f == null -> Loading(Modifier.padding(pad))
             f.dirs.isEmpty() && f.items.isEmpty() -> StateMessage(Icons.Outlined.Folder, "This folder is empty", null, Modifier.padding(pad))
             else -> PhotoGrid(f.items, server, contentPadding = pad) {
@@ -138,7 +149,7 @@ fun FolderScreen(libraryId: Long, dir: String) {
                                     }
                                 },
                                 headlineContent = { Text(d.name) },
-                                supportingContent = { Text(if (d.count == 1uL) "1 item" else "${d.count} items") },
+                                supportingContent = { Text(plural(d.count, "item")) },
                                 trailingContent = {
                                     // Long-press: show this folder in Albums, as it is (its subfolders become sub-albums).
                                     DropdownMenu(expanded = menuFor == d.dir, onDismissRequest = { menuFor = null }) {

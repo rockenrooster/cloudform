@@ -10,6 +10,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,16 +39,15 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     val scope = rememberCoroutineScope()
     val done by rememberUpdatedState(onDone)
     var asking by remember { mutableStateOf<DeleteAsk?>(null) }
+    var count by remember { mutableIntStateOf(1) } // how many the last delete took, for its message
 
     fun say(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
 
     val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         say(
-            if (r.resultCode == Activity.RESULT_OK) {
-                "Deleted. You can put it back from Settings → Trash for 30 days."
-            } else {
-                "In the Trash on your PC (Settings → Trash). Phone copies kept."
-            },
+            if (r.resultCode == Activity.RESULT_OK) deleted(count)
+            else if (count == 1) "In the Trash on your PC (Settings → Trash). The phone's copy stays."
+            else "In the Trash on your PC (Settings → Trash). The phone's copies stay.",
         )
         done()
     }
@@ -62,6 +62,11 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
                 scope.launch {
                     try {
                         val trashed = g.core.trashItems(a.items.map { it.uid })
+                        if (trashed.isEmpty()) {
+                            say("Nothing was deleted.")
+                            return@launch
+                        }
+                        count = trashed.size
                         g.listingChanged.value++
                         val local = withContext(Dispatchers.IO) {
                             trashed.mapNotNull { t -> t.localId?.let(Uri::parse) }.filter { stillOnPhone(ctx, it) }
@@ -70,7 +75,7 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
                             val request = MediaStore.createTrashRequest(ctx.contentResolver, local, true)
                             phoneTrash.launch(IntentSenderRequest.Builder(request.intentSender).build())
                         } else {
-                            say("Deleted. You can put it back from Settings → Trash for 30 days.")
+                            say(deleted(count))
                             done()
                         }
                     } catch (e: FfiException) {
@@ -111,6 +116,9 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     }
 }
 
+private fun deleted(n: Int) =
+    if (n == 1) "Deleted. You can put it back from Settings → Trash." else "Deleted $n. You can put them back from Settings → Trash."
+
 private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun title(): String {
         val videos = items.count { it.isVideo }
@@ -127,10 +135,10 @@ private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun text(): String {
         val one = items.size == 1
         val main = if (one) {
-            "It moves to the Trash on your PC, where you can put it back for 30 days (Settings → Trash). " +
+            "It moves to the Trash on your PC, where you can put it back (Settings → Trash). " +
                 "If it's still on this phone, Android asks about this phone's copy next."
         } else {
-            "They move to the Trash on your PC, where you can put them back for 30 days (Settings → Trash). " +
+            "They move to the Trash on your PC, where you can put them back (Settings → Trash). " +
                 "Android then asks about this phone's copies."
         }
         val rest = when (others) {

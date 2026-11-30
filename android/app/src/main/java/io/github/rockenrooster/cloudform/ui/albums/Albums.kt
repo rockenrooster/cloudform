@@ -33,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -73,6 +74,7 @@ import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
+import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
@@ -155,7 +157,7 @@ private fun AlbumCard(a: Album, server: String, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (a.kind == "folder") Icon(Icons.Outlined.Folder, "Folder album", Modifier.size(16.dp).padding(end = Tokens.Space.xxs), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                (if (a.kind == "folder") "Folder · " else "") + if (a.count == 1uL) "1 item" else "${a.count} items",
+                (if (a.kind == "folder") "Folder · " else "") + plural(a.count, "item"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -224,7 +226,7 @@ fun AlbumScreen(id: String) {
                                         }
                                     },
                                     headlineContent = { Text(a.name) },
-                                    supportingContent = { Text(if (a.count == 1uL) "1 item" else "${a.count} items") },
+                                    supportingContent = { Text(plural(a.count, "item")) },
                                     modifier = Modifier.clickable { nav.navigate(albumRoute(a.id)) },
                                 )
                             }
@@ -329,8 +331,14 @@ fun CreateAlbumScreen() {
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
             )
-            if (picker.source.layout.totalItems == 0) Loading(label = "Loading your photos…")
-            else TimelineGrid(picker.source, picker.selection, server, pickMode = true)
+            when {
+                !picker.source.loaded || (picker.source.layout.totalItems == 0 && picker.syncing) -> Loading(label = "Loading your photos…")
+                picker.source.layout.totalItems == 0 -> StateMessage(
+                    Icons.Outlined.PhotoAlbum, "No photos to pick yet",
+                    "You can still make an empty album and add photos later.",
+                )
+                else -> TimelineGrid(picker.source, picker.selection, server, pickMode = true)
+            }
         }
     }
 }
@@ -344,6 +352,7 @@ fun AddToAlbumSheet(uids: List<String>, onDismiss: () -> Unit, onDone: (String) 
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<Load<List<Album>>>(Load.Loading) }
     var creating by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) } // adding: one tap, one add
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         state = try {
@@ -353,17 +362,24 @@ fun AddToAlbumSheet(uids: List<String>, onDismiss: () -> Unit, onDone: (String) 
             Load.Failed(e.plain())
         }
     }
-    fun add(albumId: String, albumName: String) = scope.launch {
-        try {
-            g.core.addToAlbum(albumId, uids)
-            onDone("Added to $albumName")
-        } catch (e: FfiException) {
-            g.session.check(e)
-            error = e.plain()
+    fun add(albumId: String, albumName: String) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                g.core.addToAlbum(albumId, uids)
+                onDone("Added to $albumName")
+            } catch (e: FfiException) {
+                g.session.check(e)
+                error = e.plain()
+            } finally {
+                busy = false
+            }
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text("Add to album", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Tokens.Space.lg))
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm))
         error?.let { Text(it, color = LocalExtraColors.current.danger, modifier = Modifier.padding(Tokens.Space.lg)) }
         when (val s = state) {
             Load.Loading -> Box(Modifier.fillMaxWidth().padding(Tokens.Space.xl), Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() }
@@ -373,15 +389,15 @@ fun AddToAlbumSheet(uids: List<String>, onDismiss: () -> Unit, onDone: (String) 
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.Add, null) },
                         headlineContent = { Text("New album…") },
-                        modifier = Modifier.clickable(interactionSource = null, indication = PhotoPress) { creating = true },
+                        modifier = Modifier.clickable(enabled = !busy, interactionSource = null, indication = PhotoPress) { creating = true },
                     )
                 }
                 items(s.value, key = { it.id }) { a ->
                     ListItem(
                         leadingContent = { Icon(if (a.kind == "folder") Icons.Outlined.Folder else Icons.Outlined.PhotoAlbum, null) },
                         headlineContent = { Text(a.name) },
-                        supportingContent = { Text("${a.count} items") },
-                        modifier = Modifier.clickable { add(a.id, a.name) },
+                        supportingContent = { Text(plural(a.count, "item")) },
+                        modifier = Modifier.clickable(enabled = !busy) { add(a.id, a.name) },
                     )
                 }
             }
@@ -389,6 +405,8 @@ fun AddToAlbumSheet(uids: List<String>, onDismiss: () -> Unit, onDone: (String) 
     }
     if (creating) NewAlbumDialog(onDismiss = { creating = false }) { name, move ->
         creating = false
+        busy = true
+        error = null
         scope.launch {
             try {
                 val a = g.core.createAlbum(name, uids, move)
@@ -396,6 +414,8 @@ fun AddToAlbumSheet(uids: List<String>, onDismiss: () -> Unit, onDone: (String) 
             } catch (e: FfiException) {
                 g.session.check(e)
                 error = e.plain()
+            } finally {
+                busy = false
             }
         }
     }

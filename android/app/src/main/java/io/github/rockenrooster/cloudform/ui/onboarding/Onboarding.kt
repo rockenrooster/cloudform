@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,17 +25,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Password
@@ -69,6 +73,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -89,7 +95,9 @@ import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.data.plain
+import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.Scheduler
@@ -147,13 +155,13 @@ fun Onboarding(pendingLink: MutableState<String?>) {
                 Button(onClick = { step = Step.Folders }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             }
             Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }) {
-                PhoneFolderPicker(saveLabel = "Start backing up") {
+                PhoneFolderPicker(saveLabel = "Start backing up", emptyLabel = "Continue without backups") {
                     Scheduler.ensure(ctx)
                     Scheduler.backUpNow(ctx) // the first backlog runs as a user-initiated transfer
                     step = Step.Done
                 }
             }
-            Step.Done -> DoneStep { g.settings.onboarded = true }
+            Step.Done -> DoneStep(backingUp = g.settings.buckets.isNotEmpty() || g.settings.autoFolders) { g.settings.onboarded = true }
         }
     }
 }
@@ -180,8 +188,9 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg, Alignment.CenterVertically),
     ) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer) {
-            Icon(Icons.Outlined.Cloud, null, Modifier.padding(Tokens.Space.xl).size(56.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        // The launcher icon's own layers; its visible part is the middle 72 of 108 units.
+        Box(Modifier.size(104.dp).clip(RoundedCornerShape(28.dp)).background(colorResource(R.color.ic_launcher_background)), Alignment.Center) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(156.dp))
         }
         Text("Cloudform", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
         Text(
@@ -352,8 +361,8 @@ private fun SignInStep(onBack: () -> Unit) {
             )
             error?.let { Notice(it, warning = true) }
             Button(
-                enabled = !busy && server.length > 8 && user.isNotBlank() && pass.isNotEmpty(),
-                onClick = { run { g.core.login(server.trim(), user.trim(), pass, g.session.hello()) } },
+                enabled = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty(),
+                onClick = { server = withScheme(server); run { g.core.login(server, user.trim(), pass, g.session.hello()) } },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in") }
         } else {
@@ -380,6 +389,16 @@ private fun SignInStep(onBack: () -> Unit) {
             }
         }
     }
+}
+
+/** "192.168.1.20:8420" → http (a PC at home answers on an address and port); a bare name → https. */
+private fun withScheme(address: String): String {
+    val a = address.trim()
+    if (a.contains("://")) return a
+    val host = a.substringBefore('/')
+    val local = host.contains(':') || host.substringBefore(':').all { it.isDigit() || it == '.' } ||
+        host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")
+    return (if (local) "http://" else "https://") + a
 }
 
 @Composable
@@ -458,7 +477,7 @@ fun Notice(text: String, warning: Boolean = false, modifier: Modifier = Modifier
     val color = if (warning) extra.warning else MaterialTheme.colorScheme.primary
     Surface(color = color.copy(alpha = 0.14f), shape = MaterialTheme.shapes.medium, modifier = modifier.fillMaxWidth()) {
         Row(Modifier.padding(Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-            Icon(if (warning) Icons.Outlined.Warning else Icons.Outlined.Cloud, null, tint = color)
+            Icon(if (warning) Icons.Outlined.Warning else Icons.Outlined.Info, null, tint = color)
             Text(text, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -466,7 +485,7 @@ fun Notice(text: String, warning: Boolean = false, modifier: Modifier = Modifier
 
 /** Which phone folders back up. Also used from Backup status → Folders. */
 @Composable
-fun PhoneFolderPicker(saveLabel: String, modifier: Modifier = Modifier, onSaved: () -> Unit) {
+fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier = Modifier, onSaved: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val buckets by produceState<List<Bucket>?>(null) {
@@ -478,13 +497,15 @@ fun PhoneFolderPicker(saveLabel: String, modifier: Modifier = Modifier, onSaved:
         Box(modifier.fillMaxWidth().padding(Tokens.Space.xl), Alignment.Center) { CircularProgressIndicator() }
         return
     }
-    val chosen = selected ?: g.settings.buckets.ifEmpty { PhoneMedia.defaultBuckets(list) }
+    // First time: the usual folders are ticked. Later: exactly what was saved (even none).
+    val chosen = selected ?: if (g.settings.onboarded) g.settings.buckets else g.settings.buckets.ifEmpty { PhoneMedia.defaultBuckets(list) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         Text(
-            "New photos and videos in these folders back up automatically. Camera, screenshots and WhatsApp media are chosen for you.",
+            "New photos and videos in the ticked folders back up automatically." +
+                if (g.settings.onboarded) "" else " Camera, screenshots and WhatsApp media are ticked for you.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (list.isEmpty()) Notice("No photos or videos found on this phone yet. You can come back here later from Backup.")
+        if (list.isEmpty()) Notice("No photos or videos on this phone yet. The camera and screenshot folders back up once they have some; you can change that later in Backup.")
         list.forEach { b ->
             val on = b.id in chosen
             ListItem(
@@ -494,7 +515,7 @@ fun PhoneFolderPicker(saveLabel: String, modifier: Modifier = Modifier, onSaved:
                     }
                 },
                 headlineContent = { Text(b.name) },
-                supportingContent = { Text("${b.path} · ${b.count} items") },
+                supportingContent = { Text(listOf(b.path, plural(b.count, "item")).filter { it.isNotEmpty() }.joinToString(" · ")) },
                 trailingContent = { Checkbox(checked = on, onCheckedChange = null) },
                 modifier = Modifier.clickable(role = Role.Checkbox) { selected = if (on) chosen - b.id else chosen + b.id },
             )
@@ -504,13 +525,14 @@ fun PhoneFolderPicker(saveLabel: String, modifier: Modifier = Modifier, onSaved:
                 g.settings.buckets = chosen
                 g.settings.mediaGenerations = emptySet() // rescan everything in the new set (done items are skipped)
             }
+            g.settings.autoFolders = list.isEmpty() // nothing to choose from yet: take the usual ones when they appear
             onSaved()
-        }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(saveLabel) }
+        }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (chosen.isEmpty() && list.isNotEmpty()) emptyLabel else saveLabel) }
     }
 }
 
 @Composable
-private fun DoneStep(onDone: () -> Unit) {
+private fun DoneStep(backingUp: Boolean, onDone: () -> Unit) {
     val extra = LocalExtraColors.current
     Column(
         Modifier.fillMaxSize().padding(Tokens.Space.xl),
@@ -520,7 +542,8 @@ private fun DoneStep(onDone: () -> Unit) {
         Icon(Icons.Filled.CheckCircle, null, Modifier.size(72.dp), tint = extra.success)
         Text("You're all set", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         Text(
-            "Your first backup has started. You can close the app: new photos back up on their own over Wi-Fi.",
+            if (backingUp) "Your first backup has started. You can close the app: new photos back up on their own over Wi-Fi."
+            else "Nothing on this phone backs up for now. Choose folders any time under Backup.",
             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Button(onClick = onDone, modifier = Modifier.widthIn(min = 240.dp).height(52.dp)) { Text("Open my photos") }

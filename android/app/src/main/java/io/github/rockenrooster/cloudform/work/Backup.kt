@@ -50,6 +50,8 @@ import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.grouped
+import io.github.rockenrooster.cloudform.ui.plural
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,29 +82,92 @@ class BackupRunner(private val g: Graph) {
     val progress: StateFlow<BackupProgress?> = _progress
     val queue = MutableStateFlow<QueueState?>(null)
     val device = MutableStateFlow<DeviceState?>(null)
+    /** A pass is running (checking, scanning or uploading). */
+    val running = MutableStateFlow(false)
+    /** How the last pass ended, in plain words; "Back up now" shows the one it started. */
+    val outcome = MutableStateFlow<Outcome?>(null)
     private var offline = false // set by upload(), read under the mutex
+
+    class Outcome(val startedAt: Long, val message: String, val problem: Boolean)
 
     /** One pass. False if the PC couldn't be reached with files still to send (try again once online). */
     suspend fun run(): Boolean {
         if (!g.session.isPaired) return true
         return mutex.withLock {
-            offline = false
-            val s = g.settings
-            val previousRun = s.lastRunAt
-            s.lastRunAt = System.currentTimeMillis()
-            val status = heartbeat()
-            if (PhoneMedia.access(g.app) != MediaAccess.None) {
-                runCatching { enqueueDelta() }.onFailure { Log.w(TAG, "scan failed", it) }
+            running.value = true
+            try {
+                pass()
+            } finally {
+                running.value = false
             }
-            refreshQueue()
-            val pending = queue.value?.pending ?: 0uL
-            val result = if (pending > 0uL && status?.backupReady != false) upload() else null
-            refreshQueue()
-            // Refresh the PC's view (backed-up count, last backup) after anything was sent.
-            if (result != null && result.uploaded + result.alreadyThere > 0uL) heartbeat()
-            checkStall(previousRun)
-            !offline
         }
+    }
+
+    private suspend fun pass(): Boolean {
+        offline = false
+        val s = g.settings
+        val started = System.currentTimeMillis()
+        val previousRun = s.lastRunAt
+        s.lastRunAt = started
+        val status = heartbeat()
+        val canSee = PhoneMedia.access(g.app) != MediaAccess.None
+        if (canSee) runCatching { enqueueDelta() }.onFailure { Log.w(TAG, "scan failed", it) }
+        refreshQueue()
+        val pending = queue.value?.pending ?: 0uL
+        val result = if (pending > 0uL && status?.backupReady != false) upload() else null
+        refreshQueue()
+        val left = queue.value?.pending ?: 0uL
+        if (result != null && result.uploaded + result.alreadyThere > 0uL) {
+            heartbeat() // the PC's view (backed-up count, last backup) after anything was sent
+            if (result.uploaded > 0uL) runCatching { g.syncListing() } // new photos show in Photos without a pull
+        }
+        // The PC answered and nothing is left to send or stuck: this phone is backed up as of now.
+        if (canSee && left == 0uL && (queue.value?.failed ?: 0uL) == 0uL && (status != null || result != null)) {
+            s.lastBackupAt = System.currentTimeMillis()
+            s.lastRunError = ""
+        }
+        val (message, problem) = describe(status, result, pending, left)
+        outcome.value = Outcome(started, message, problem)
+        checkStall(previousRun)
+        return !offline
+    }
+
+    /** The end of a pass in plain words, for "Back up now"; true when something needs attention. */
+    private fun describe(status: DeviceState?, result: BackupResult?, pending: ULong, left: ULong): Pair<String, Boolean> {
+        val s = g.settings
+        val failed = queue.value?.failed ?: 0uL
+        return when {
+            PhoneMedia.access(g.app) == MediaAccess.None -> "Cloudform can't see your photos. Allow Photos and videos in Settings." to true
+            s.buckets.isEmpty() && !s.autoFolders -> "No phone folders are chosen, so nothing backs up. Choose them under Phone folders." to true
+            s.buckets.isEmpty() -> "There are no photos on this phone yet. New ones back up on their own." to false
+            s.pausedReason.isNotEmpty() -> "Your PC has paused backups. ${s.pausedReason}" to true
+            result == null && pending > 0uL ->
+                (if (offline) "Couldn't reach your PC." else "Couldn't back up. ${s.lastRunError}") +
+                    " It tries again by itself (${grouped(pending)} waiting)." to true
+            result == null ->
+                if (status == null) "Nothing new to back up, but your PC didn't answer just now." to true
+                else "Everything is already on your PC." to false
+            left > 0uL && failed > 0uL -> "${plural(failed, "file")} couldn't back up. ${queue.value?.lastError.orEmpty()}".trim() to true
+            left > 0uL -> (if (result.uploaded > 0uL) "Backed up ${grouped(result.uploaded)}, " else "") +
+                "${grouped(left)} still to go. It carries on by itself." to false
+            result.uploaded > 0uL -> "Backed up ${plural(result.uploaded, "new photo or video", "new photos and videos")}." to false
+            else -> "Everything is already on your PC." to false
+        }
+    }
+
+    /**
+     * Finds new photos now, on the phone alone (no network), so what's waiting shows on screen
+     * before a pass can run (no Wi-Fi yet, say). Skipped while a pass runs: it scans anyway.
+     */
+    suspend fun scan() {
+        if (g.session.isPaired && PhoneMedia.access(g.app) != MediaAccess.None && mutex.tryLock()) {
+            try {
+                runCatching { enqueueDelta() }.onFailure { Log.w(TAG, "scan failed", it) }
+            } finally {
+                mutex.unlock()
+            }
+        }
+        refreshQueue()
     }
 
     suspend fun refreshQueue() {
@@ -287,7 +352,8 @@ object Scheduler {
         val wm = WorkManager.getInstance(ctx)
         wm.enqueueUniquePeriodicWork(
             PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<BackupWorker>(2, TimeUnit.HOURS).setConstraints(constraints(g.settings).build()).build(),
+            PeriodicWorkRequestBuilder<BackupWorker>(g.settings.backupEveryMinutes.coerceAtLeast(15).toLong(), TimeUnit.MINUTES)
+                .setConstraints(constraints(g.settings).build()).build(),
         )
         scheduleMediaTrigger(ctx, ExistingWorkPolicy.KEEP)
         wm.enqueueUniquePeriodicWork(
@@ -311,10 +377,15 @@ object Scheduler {
         )
     }
 
-    /** Backup settings changed: apply the new conditions to pending work. */
+    /**
+     * Backup settings changed: apply the new conditions to pending work, and run a pass under them
+     * (mobile data just allowed, or new folders chosen: what waits goes now, not at the next photo).
+     */
     fun reschedule(ctx: Context) {
+        if (!ctx.graph.session.isPaired) return
         ensure(ctx)
         scheduleMediaTrigger(ctx, ExistingWorkPolicy.REPLACE)
+        resume(ctx, ExistingWorkPolicy.REPLACE)
     }
 
     /** Content-URI triggers are one-shot, so each triggered run appends the next one. */

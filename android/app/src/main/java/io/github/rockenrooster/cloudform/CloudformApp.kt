@@ -25,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.util.concurrent.TimeUnit
@@ -67,8 +69,13 @@ class Graph(val app: Application) {
 
     val session = Session(this)
 
-    /** Bumped when photos leave the local listing outside a sync (deleted from this phone), so lists reload. */
+    /** Bumped when the local listing changes (a sync brought changes, or photos were deleted here), so lists reload. */
     val listingChanged = MutableStateFlow(0)
+
+    private val syncLock = Mutex()
+
+    /** Brings the local listing up to date with the PC, one sync at a time (Photos, backups and Trash all ask). */
+    suspend fun syncListing(): ULong = syncLock.withLock { core.syncListing() }.also { if (it > 0uL) listingChanged.value++ }
 
     /** Long-lived work that must not be cancelled with a screen or a worker (e.g. winding down a backup). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

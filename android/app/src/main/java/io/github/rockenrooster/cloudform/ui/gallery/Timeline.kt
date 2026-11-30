@@ -1,6 +1,7 @@
 package io.github.rockenrooster.cloudform.ui.gallery
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -228,6 +229,8 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
     /** Selected uids (a map used as an observable set). */
     val selection = mutableStateMapOf<String, Boolean>()
 
+    private var syncedAt = 0L
+
     init {
         viewModelScope.launch {
             source.reload()
@@ -236,14 +239,20 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { g.listingChanged.drop(1).collect { source.reload() } }
     }
 
+    /** A sync unless one finished in the last half minute (screens call this whenever they show). */
+    fun refresh() {
+        if (SystemClock.elapsedRealtime() - syncedAt > 30_000) sync()
+    }
+
     fun sync() {
         if (syncing) return
+        syncing = true // before the launch: a second call in the same frame must see it
         viewModelScope.launch {
-            syncing = true
             try {
-                val changed = g.core.syncListing()
+                g.syncListing() // reloads through listingChanged when anything changed
                 syncError = null
-                if (changed > 0uL || !source.loaded) source.reload()
+                syncedAt = SystemClock.elapsedRealtime()
+                if (!source.loaded) source.reload()
             } catch (e: FfiException) {
                 g.session.check(e)
                 syncError = e.plain()

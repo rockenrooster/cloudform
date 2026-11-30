@@ -1,6 +1,8 @@
 package io.github.rockenrooster.cloudform.ui.backup
 
 import android.app.Activity
+import android.content.Context
+import android.os.BatteryManager
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +79,7 @@ import io.github.rockenrooster.cloudform.data.LocalThumb
 import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.PhoneItem
 import io.github.rockenrooster.cloudform.data.PhoneMedia
+import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
@@ -84,6 +88,8 @@ import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
+import io.github.rockenrooster.cloudform.ui.grouped
+import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionMark
 import io.github.rockenrooster.cloudform.ui.gallery.cellPx
 import io.github.rockenrooster.cloudform.ui.isUnmetered
@@ -93,6 +99,7 @@ import io.github.rockenrooster.cloudform.ui.onboarding.isBatteryExempt
 import io.github.rockenrooster.cloudform.ui.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.work.STALL_MS
 import io.github.rockenrooster.cloudform.work.Scheduler
 import kotlinx.coroutines.Dispatchers
@@ -112,9 +119,14 @@ fun rememberBackupHeadline(): BackupHeadline {
     val s = g.settings
     val progress by g.backup.progress.collectAsStateWithLifecycle()
     val queue by g.backup.queue.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { while (true) { g.backup.refreshQueue(); delay(5_000) } }
+    val running by g.backup.running.collectAsStateWithLifecycle()
+    // Every few seconds: new photos and the queue, and what isn't a flow (Wi-Fi, charging, "Checked 2 minutes ago").
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { g.backup.scan(); tick++; delay(5_000) } }
     val pending = queue?.pending ?: 0uL
-    val now = System.currentTimeMillis()
+    val failed = queue?.failed ?: 0uL
+    val size = formatBytes((queue?.pendingBytes ?: 0uL).toLong())
+    val now = remember(tick) { System.currentTimeMillis() }
     val p = progress
     return when {
         PhoneMedia.access(ctx) == MediaAccess.None -> BackupHeadline(Icons.Outlined.ErrorOutline, "Cloudform can't see your photos", "Allow Photos and videos in Settings so backups can run.", BackupHeadline.Tone.Problem)
@@ -128,17 +140,41 @@ fun rememberBackupHeadline(): BackupHeadline {
             } + if (p.bytesTotal > 0uL) " · ${formatBytes(p.bytesDone.toLong())} of ${formatBytes(p.bytesTotal.toLong())}" else "",
             BackupHeadline.Tone.Busy,
         )
+        running -> BackupHeadline(Icons.Outlined.CloudSync, "Checking for new photos", "Looking through your chosen folders.", BackupHeadline.Tone.Busy)
         s.pausedReason.isNotEmpty() -> BackupHeadline(Icons.Outlined.PauseCircle, "Paused by your PC", s.pausedReason, BackupHeadline.Tone.Problem)
         s.lastRunAt > 0 && now - s.lastRunAt > STALL_MS -> BackupHeadline(
             Icons.Outlined.BatteryAlert, "Backups have stalled",
             "Cloudform hasn't been able to run for ${(now - s.lastRunAt) / 86_400_000} days. Check the battery settings.", BackupHeadline.Tone.Problem,
         )
-        pending > 0uL && !s.backupMobileData && !isUnmetered(ctx) -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for Wi-Fi", "$pending to back up (${formatBytes((queue?.pendingBytes ?: 0uL).toLong())}). Mobile data is off for backups.", BackupHeadline.Tone.Waiting)
-        pending > 0uL && s.backupChargingOnly -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for charging", "$pending to back up. Backups run while the phone charges.", BackupHeadline.Tone.Waiting)
-        pending > 0uL -> BackupHeadline(Icons.Outlined.CloudUpload, "$pending waiting to back up", "${formatBytes((queue?.pendingBytes ?: 0uL).toLong())}. Starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting)
-        s.lastRunError.isNotEmpty() -> BackupHeadline(Icons.Outlined.CloudOff, "Couldn't reach your PC", s.lastRunError, BackupHeadline.Tone.Problem)
-        else -> BackupHeadline(Icons.Filled.CloudDone, "Backed up", "Last backup ${relativeTime(s.lastBackupAt)}.", BackupHeadline.Tone.Good)
+        s.buckets.isEmpty() && !s.autoFolders -> BackupHeadline(Icons.Outlined.Folder, "No phone folders chosen", "Nothing on this phone backs up until you choose folders.", BackupHeadline.Tone.Problem)
+        pending > 0uL && !s.backupMobileData && !isUnmetered(ctx) -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for Wi-Fi", "${grouped(pending)} to back up ($size). Mobile data is off for backups.", BackupHeadline.Tone.Waiting)
+        pending > 0uL && s.backupChargingOnly && !isCharging(ctx) -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for charging", "${grouped(pending)} to back up ($size). Backups run while the phone charges.", BackupHeadline.Tone.Waiting)
+        pending > 0uL && s.lastRunError.isNotEmpty() -> BackupHeadline(
+            Icons.Outlined.CloudOff, "Couldn't back up",
+            "${grouped(pending)} waiting. ${s.lastRunError} Cloudform tries again by itself.", BackupHeadline.Tone.Problem,
+        )
+        pending > 0uL -> BackupHeadline(Icons.Outlined.CloudUpload, "${grouped(pending)} waiting to back up", "$size. Starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting)
+        failed > 0uL -> BackupHeadline(
+            Icons.Outlined.ErrorOutline, "${plural(failed, "file")} couldn't back up",
+            queue?.lastError ?: "Tap Retry to try again.", BackupHeadline.Tone.Problem,
+        )
+        s.buckets.isEmpty() -> BackupHeadline(Icons.Filled.CloudDone, "Nothing to back up yet", "New photos back up once there are some on this phone.", BackupHeadline.Tone.Good)
+        s.lastBackupAt <= 0 -> BackupHeadline(Icons.Outlined.CloudUpload, "Not backed up yet", "The first backup starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting)
+        else -> BackupHeadline(
+            Icons.Filled.CloudDone, "Backed up",
+            "Everything in your chosen folders is on your PC. Checked ${relativeTime(s.lastBackupAt)}.", BackupHeadline.Tone.Good,
+        )
     }
+}
+
+private fun isCharging(ctx: Context) = ctx.getSystemService(BatteryManager::class.java).isCharging
+
+/** Which phone folders back up, in a few words. */
+fun foldersSummary(s: Settings): String = when {
+    s.buckets.size == 1 -> "1 folder backs up"
+    s.buckets.isNotEmpty() -> "${s.buckets.size} folders back up"
+    s.autoFolders -> "Camera and screenshots, once there are photos"
+    else -> "None chosen: nothing backs up"
 }
 
 @Composable
@@ -164,7 +200,40 @@ fun BackupStatusScreen() {
     val progress by g.backup.progress.collectAsStateWithLifecycle()
     val queue by g.backup.queue.collectAsStateWithLifecycle()
     val device by g.backup.device.collectAsStateWithLifecycle()
-    var note by remember { mutableStateOf<String?>(null) }
+    val running by g.backup.running.collectAsStateWithLifecycle()
+    val outcome by g.backup.outcome.collectAsStateWithLifecycle()
+    // "Back up now" (or Retry): what it's doing, then how the pass it started ended. That stays a
+    // little while (longer for a problem); after that the card above says it all.
+    var tappedAt by remember { mutableLongStateOf(0L) }
+    var startText by remember { mutableStateOf("") }
+    // The first pass to end after the tap answers it (when Wi-Fi returns, a waiting pass may run
+    // first and do the work; a second one would only say there's nothing left).
+    var result by remember { mutableStateOf<BackupRunner.Outcome?>(null) }
+    LaunchedEffect(outcome) {
+        val o = outcome
+        if (result == null && tappedAt > 0 && o != null && o.startedAt >= tappedAt) result = o
+    }
+    LaunchedEffect(result) {
+        val r = result ?: return@LaunchedEffect
+        delay(if (r.problem) 20_000 else 8_000)
+        tappedAt = 0
+        result = null
+    }
+    fun started(text: String) {
+        tappedAt = System.currentTimeMillis()
+        startText = text
+        result = null
+    }
+    val shown = result
+    val note: Pair<String, Boolean>? = when {
+        tappedAt == 0L -> null
+        shown != null -> shown.message to shown.problem
+        progress != null -> "It keeps going if you leave the app." to false
+        running -> null // the card says it's checking
+        !s.backupMobileData && !isUnmetered(ctx) -> "Starts as soon as Wi-Fi connects (backups don't use mobile data; see Settings)." to false
+        else -> startText to false
+    }
+    val idle = progress == null && !running && (tappedAt == 0L || shown != null)
 
     Scaffold(
         topBar = {
@@ -190,36 +259,39 @@ fun BackupStatusScreen() {
                         if (p.bytesTotal > 0uL) LinearProgressIndicator(progress = { (p.bytesDone.toDouble() / p.bytesTotal.toDouble()).toFloat() }, modifier = Modifier.fillMaxWidth())
                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    Text(
-                        "Last backup: ${relativeTime(s.lastBackupAt)}" + (device?.let { " · ${it.backedUpCount} from this phone on your PC" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    val small = listOfNotNull(
+                        if (headline.tone != BackupHeadline.Tone.Good && s.lastBackupAt > 0) "Fully backed up ${relativeTime(s.lastBackupAt)}" else null,
+                        device?.let { "${grouped(it.backedUpCount)} from this phone on your PC" },
+                    ).joinToString(" · ")
+                    if (small.isNotEmpty()) {
+                        Text(small, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-                Button(enabled = progress == null, onClick = { Scheduler.backUpNow(ctx); note = "Backup started. It keeps going if you leave the app." }) {
+                Button(enabled = idle, onClick = { started("Starting… It keeps going if you leave the app."); Scheduler.backUpNow(ctx) }) {
                     Icon(Icons.Outlined.PlayArrow, null)
                     Text(" Back up now")
                 }
                 val failed = queue?.failed ?: 0uL
                 if (failed > 0uL) {
-                    FilledTonalButton(onClick = {
+                    FilledTonalButton(enabled = idle, onClick = {
                         scope.launch {
                             val n = withContext(Dispatchers.IO) { runCatching { g.core.retryFailed() }.getOrDefault(0uL) }
                             g.backup.refreshQueue()
+                            started("Trying ${plural(n, "file")} again…")
                             Scheduler.backUpNow(ctx)
-                            note = "Trying $n again."
                         }
-                    }) { Text("Retry $failed failed") }
+                    }) { Text("Retry ${grouped(failed)} failed") }
                 }
             }
-            note?.let { Notice(it) }
+            note?.let { (text, problem) -> Notice(text, warning = problem) }
 
             val q = queue
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Stat("Backed up from this phone", "${q?.done ?: 0uL}")
-                Stat("Waiting", "${q?.pending ?: 0uL}" + if ((q?.pendingBytes ?: 0uL) > 0uL) " · ${formatBytes(q!!.pendingBytes.toLong())}" else "")
-                if ((q?.failed ?: 0uL) > 0uL) Stat("Couldn't back up", "${q!!.failed}" + (q.lastError?.let { "\n$it" } ?: ""))
+                Stat("On this phone and backed up", grouped(q?.done ?: 0uL))
+                Stat("Waiting", grouped(q?.pending ?: 0uL) + if ((q?.pendingBytes ?: 0uL) > 0uL) " · ${formatBytes(q!!.pendingBytes.toLong())}" else "")
+                if ((q?.failed ?: 0uL) > 0uL) Stat("Couldn't back up", grouped(q!!.failed) + (q.lastError?.let { "\n$it" } ?: ""))
             }
 
             Text("Settings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = Tokens.Space.sm))
@@ -227,7 +299,7 @@ fun BackupStatusScreen() {
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.Folder, null) },
                     headlineContent = { Text("Phone folders") },
-                    supportingContent = { Text(if (s.buckets.isEmpty()) "None chosen" else "${s.buckets.size} folders back up") },
+                    supportingContent = { Text(foldersSummary(s)) },
                     modifier = Modifier.clickable { nav.navigate("phone-folders") },
                 )
                 ListItem(
@@ -275,7 +347,7 @@ fun PhoneFoldersScreen() {
         },
     ) { pad ->
         Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(Tokens.Space.lg)) {
-            PhoneFolderPicker(saveLabel = "Save") {
+            PhoneFolderPicker(saveLabel = "Save", emptyLabel = "Save: nothing backs up") {
                 Scheduler.reschedule(ctx)
                 nav.popBackStack()
             }
@@ -312,7 +384,7 @@ fun PhoneScreen() {
 
     val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
-            message = "Freed ${formatBytes(pendingDelete.sumOf { it.size })} on this phone. The copies on your PC are untouched."
+            message = "Freed ${formatBytes(pendingDelete.sumOf { it.size })} on this phone. Your PC keeps its copies."
             selection.clear()
             freeing = false
             reload++
@@ -332,7 +404,7 @@ fun PhoneScreen() {
                     message = "Your PC couldn't confirm these files yet, so nothing was deleted."
                 } else {
                     pendingDelete = ok
-                    if (kept > 0) message = "$kept couldn't be confirmed on your PC and will stay on this phone."
+                    if (kept > 0) message = "${plural(kept, "file")} couldn't be confirmed on your PC, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
                     val request = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
                     deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
                 }
@@ -428,7 +500,7 @@ fun PhoneScreen() {
     confirm?.let { chosen ->
         DangerConfirm(
             title = "Free up ${formatBytes(chosen.sumOf { it.size })}?",
-            text = "Deletes ${chosen.size} ${if (chosen.size == 1) "file" else "files"} from this phone. Your PC checks each one first: " +
+            text = "Deletes ${plural(chosen.size, "file")} from this phone. Your PC checks each one first: " +
                 "only copies it confirms are removed here, and your PC keeps everything.",
             confirm = "Check and free up",
             onConfirm = {

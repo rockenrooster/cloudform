@@ -19,9 +19,7 @@ import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.PhotoAlbum
@@ -58,6 +56,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import android.widget.Toast
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -74,7 +74,9 @@ import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
 import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
 import io.github.rockenrooster.cloudform.ui.albums.CreateAlbumScreen
+import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.BackupStatusScreen
+import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
 import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
@@ -214,16 +216,16 @@ private fun PhotosScreen(padding: PaddingValues) {
     val nav = LocalNav.current
     val vm: TimelineViewModel = viewModel()
     val server = g.session.serverUrl ?: return
-    val progress by g.backup.progress.collectAsStateWithLifecycle()
+    val backup = rememberBackupHeadline()
     val extra = LocalExtraColors.current
     var sharing by remember { mutableStateOf<List<String>?>(null) }
     var adding by remember { mutableStateOf<List<String>?>(null) }
     val selected = vm.selection.keys.toList()
     val deletePhotos = rememberPhoneDelete(onDone = { vm.selection.clear() })
-    val backupIcon = when {
-        progress != null -> Icons.Outlined.CloudUpload
-        g.settings.pausedReason.isNotEmpty() -> Icons.Outlined.CloudOff
-        else -> Icons.Outlined.CloudDone
+    // Back on Photos (app reopened, or back from another screen): pick up what changed on the PC.
+    LifecycleStartEffect(vm) {
+        vm.refresh()
+        onStopOrDispose { }
     }
     Scaffold(
         modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
@@ -234,9 +236,13 @@ private fun PhotosScreen(padding: PaddingValues) {
                     actions = {
                         IconButton(onClick = { nav.navigate("backup") }) {
                             Icon(
-                                backupIcon,
-                                contentDescription = "Backup status",
-                                tint = if (g.settings.pausedReason.isNotEmpty()) extra.warning else MaterialTheme.colorScheme.onSurface,
+                                backup.icon,
+                                contentDescription = "Backup: ${backup.title}",
+                                tint = when (backup.tone) {
+                                    BackupHeadline.Tone.Problem -> extra.warning
+                                    BackupHeadline.Tone.Busy -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         }
                         IconButton(onClick = { nav.navigate("settings") }) { Icon(Icons.Outlined.Settings, "Settings") }
@@ -258,9 +264,11 @@ private fun PhotosScreen(padding: PaddingValues) {
             }
         },
     ) { pad ->
-        PullToRefreshBox(isRefreshing = vm.syncing, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
+        val empty = vm.source.loaded && vm.source.layout.totalItems == 0
+        PullToRefreshBox(isRefreshing = vm.syncing && !empty, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
             val err = vm.syncError
             when {
+                empty && vm.syncing -> Loading(label = "Getting your library from your PC…")
                 vm.source.loaded && vm.source.layout.totalItems == 0 && err != null ->
                     StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, action = "Try again") { vm.sync() }
                 vm.source.loaded && vm.source.layout.totalItems == 0 ->
@@ -286,9 +294,10 @@ private fun PhotosScreen(padding: PaddingValues) {
     }
     sharing?.let { uids -> ShareSheet(uids, null, null) { sharing = null } }
     adding?.let { uids ->
-        AddToAlbumSheet(uids, onDismiss = { adding = null }) {
+        AddToAlbumSheet(uids, onDismiss = { adding = null }) { done ->
             adding = null
             vm.selection.clear()
+            Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
         }
     }
 }

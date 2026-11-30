@@ -44,8 +44,12 @@ class Settings(context: Context) {
 
     // Backup
     var buckets by stringSet("buckets", emptySet())
+    /** Folders were saved before this phone had any photos: take the usual ones (camera, ...) once they appear. */
+    var autoFolders by bool("auto_folders", false)
     var backupMobileData by bool("backup_mobile", false)
     var backupChargingOnly by bool("backup_charging", false)
+    /** The safety-net check between the instant triggers (new photo, Wi-Fi back), in minutes (15 at least). */
+    var backupEveryMinutes by int("backup_every", 120)
     var mediaGenerations by stringSet("media_gen", emptySet()) // "volume|version|generation"
     var lastBackupAt by long("last_backup_at", 0)
     var lastRunAt by long("last_run_at", 0)
@@ -76,7 +80,7 @@ class Settings(context: Context) {
 
     fun clearSession() = p.edit {
         listOf("server_url", "alt_urls", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
-            "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
+            "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
     }.also { reloadAll() }
 
     private fun reloadAll() = all.forEach { it.reload() }

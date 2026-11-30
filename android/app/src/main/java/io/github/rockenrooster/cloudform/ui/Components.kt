@@ -174,7 +174,6 @@ fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-/** Date taken, in the local time where it was taken when the offset is known. */
 /** Date and time as they were where the photo was taken (no raw UTC offset in the text). */
 fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle.MEDIUM): String {
     val zone = tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()
@@ -194,6 +193,15 @@ fun relativeTime(ms: Long): String {
     if (now - ms < DateUtils.MINUTE_IN_MILLIS) return "just now"
     return DateUtils.getRelativeTimeSpanString(ms, now, DateUtils.MINUTE_IN_MILLIS).toString()
 }
+
+/** 1234 → "1,234", grouped the phone's way. */
+fun grouped(n: Long): String = String.format(Locale.getDefault(), "%,d", n)
+fun grouped(n: ULong): String = grouped(n.toLong())
+
+/** "1 photo", "2 photos", "1,234 photos". */
+fun plural(n: Long, one: String, many: String = one + "s"): String = if (n == 1L) "1 $one" else "${grouped(n)} $many"
+fun plural(n: ULong, one: String, many: String = one + "s"): String = plural(n.toLong(), one, many)
+fun plural(n: Int, one: String, many: String = one + "s"): String = plural(n.toLong(), one, many)
 
 fun formatDuration(ms: Long): String {
     val s = ms / 1000

@@ -47,6 +47,7 @@ import io.github.rockenrooster.cloudform.core.ShareLink
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.originalUrl
+import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +68,10 @@ private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, 
 fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
+    // One item picked in a grid: look it up (local listing) to name it and offer the original.
+    val one = single ?: remember(uids, albumId) {
+        if (albumId == null && uids.size == 1) runCatching { g.core.item(uids[0]) }.getOrNull() else null
+    }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     var options by remember { mutableStateOf(false) }
@@ -81,8 +86,8 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
         Column(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg).padding(bottom = Tokens.Space.xl), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
             val what = when {
                 albumId != null -> "this album"
-                uids.size == 1 -> if (single?.isVideo == true) "this video" else "this photo"
-                else -> "${uids.size} items"
+                uids.size == 1 -> if (one?.isVideo == true) "this video" else "this photo"
+                else -> plural(uids.size, "item")
             }
             Text("Share $what", style = MaterialTheme.typography.titleLarge)
             val made = link
@@ -158,13 +163,13 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                     }
                 }
             }
-            if (single != null && made == null) {
+            if (one != null && made == null) {
                 OutlinedButton(enabled = !busy, onClick = {
                     busy = true
                     error = null
                     scope.launch {
                         try {
-                            sendOriginal(ctx, single)
+                            sendOriginal(ctx, one)
                             onDismiss()
                         } catch (e: Exception) {
                             error = e.plain()
@@ -191,7 +196,7 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
         val dir = File(ctx.cacheDir, "shared").apply { deleteRecursively(); mkdirs() }
         val f = File(dir, item.path.substringAfterLast('/').ifEmpty { item.uid })
         g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Your PC answered ${r.code}.")
+            if (!r.isSuccessful) throw IOException("Your PC couldn't send this file (error ${r.code}).")
             r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
         }
         f
