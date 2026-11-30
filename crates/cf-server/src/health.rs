@@ -104,9 +104,47 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             checks.push(check(&cid, &name, Level::Ok, "Checked in recently.", None));
         }
     }
+    // Disks Windows says are failing (pool members included); "Unknown" is common on USB enclosures.
+    if let Ok(Some(disks)) = tokio::task::spawn_blocking(crate::fsutil::disk_health).await {
+        let failing: Vec<_> = disks
+            .iter()
+            .filter(|d| matches!(d.health.as_str(), "Warning" | "Unhealthy"))
+            .collect();
+        if failing.is_empty() {
+            checks.push(check(
+                "disks",
+                "Drive health",
+                Level::Ok,
+                format!("Windows reports all {} drives healthy.", disks.len()),
+                None,
+            ));
+        }
+        for d in failing {
+            let level = if d.health == "Unhealthy" {
+                Level::Error
+            } else {
+                Level::Warn
+            };
+            let status = if d.status.is_empty() || d.status == "OK" {
+                String::new()
+            } else {
+                format!(" ({})", d.status)
+            };
+            checks.push(check(
+                &format!("disk:{}", d.id),
+                &format!("Drive health: {}", d.name),
+                level,
+                format!(
+                    "Windows reports this drive as {}{status}.",
+                    d.health.to_lowercase()
+                ),
+                Some("Copy anything on it that isn't backed up elsewhere, then replace the drive."),
+            ));
+        }
+    }
     let tools = cf_media::Tools::discover();
-    checks.push(if tools.ffmpeg.is_some() && tools.ffprobe.is_some() {
-        check("ffmpeg", "Video and HEIC support", Level::Ok, "ffmpeg found.", None)
+    checks.push(if let (Some(ff), Some(_)) = (&tools.ffmpeg, &tools.ffprobe) {
+        check("ffmpeg", "Video and HEIC support", Level::Ok, format!("Using {}", ff.display()), None)
     } else {
         check("ffmpeg", "Video and HEIC support", Level::Warn, "ffmpeg isn't installed, so videos and HEIC photos have no thumbnails.", Some("Install it (winget install Gyan.FFmpeg) or put ffmpeg.exe and ffprobe.exe next to cloudform.exe."))
     });
@@ -336,6 +374,7 @@ pub async fn raise_alerts(app: &Arc<App>) -> Result<()> {
     for c in &r.checks {
         let alertable = c.id.starts_with("library:")
             || c.id.starts_with("device:")
+            || c.id.starts_with("disk:")
             || c.id == "snapshots"
             || c.id == "update_token";
         if !alertable {

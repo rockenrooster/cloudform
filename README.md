@@ -66,9 +66,14 @@ target\release\cloudform.exe install
 The service runs as the low-privilege `NT SERVICE\Cloudform` account. Give it access to each library
 folder with `cloudform grant "D:\Photos" --write` (or without `--write` for read-only folders).
 
-Behind a reverse proxy, add the proxy's address under Settings → Network → Trusted proxies, allow
-8 MB request bodies and long timeouts. Requests that carry forwarding headers from an untrusted peer
-are always treated as coming from outside your home. The proxy handles the HTTPS certificate.
+Settings → Network → "Who handles the HTTPS certificate" picks the setup. **My reverse proxy**
+(default): the proxy holds the certificate; add its address under Trusted proxies and allow 8 MB
+request bodies and long timeouts in it. Requests with forwarding headers from any other peer count
+as coming from outside your home. **Cloudform**: it gets and renews a Let's Encrypt certificate for
+your domain itself (forward port 443 to the PC; the installer opens it in Windows Firewall).
+
+Every account signs in with its password and a code from an authenticator app such as Google
+Authenticator; a new account sets it up at its first sign-in (from a browser at home).
 
 ## Releases and updates
 
@@ -76,7 +81,9 @@ Releases are signed: `manifest.json` lists every asset with its BLAKE3 hash and 
 Ed25519 key whose public half is compiled into the server (`crates/cf-server/release-key.pub`).
 Servers check GitHub Releases daily, verify, install at a quiet hour under the supervisor, health-check
 the new version, and roll back (restoring a state snapshot) if it isn't healthy. Phones update from
-their own server after it updates.
+their own server after it updates. The server zip carries an LGPL ffmpeg build in `ffmpeg\`
+(`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else; the health page shows
+which ffmpeg is in use, and also warns when Windows reports a failing drive.
 
 To publish: push a tag `vX.Y.Z`; `.github/workflows/release.yml` builds and signs everything. It needs
 these repository secrets:

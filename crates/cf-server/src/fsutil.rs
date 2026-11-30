@@ -181,9 +181,100 @@ pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// One physical disk's health, as Windows reports it (`Get-PhysicalDisk`; no admin rights needed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiskHealth {
+    pub name: String,
+    /// Serial number (or the disk's id), for telling alerts apart.
+    pub id: String,
+    /// "Healthy", "Warning", "Unhealthy" or "Unknown".
+    pub health: String,
+    pub status: String,
+}
+
+/// Reads `Get-PhysicalDisk | ConvertTo-Json` output (one object or an array).
+pub fn parse_disks(json: &str) -> Option<Vec<DiskHealth>> {
+    let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    let list = match v {
+        serde_json::Value::Array(a) => a,
+        o @ serde_json::Value::Object(_) => vec![o],
+        _ => return None,
+    };
+    let text = |d: &serde_json::Value, k: &str| match &d[k] {
+        serde_json::Value::String(s) => s.trim().to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    Some(
+        list.iter()
+            .map(|d| DiskHealth {
+                name: text(d, "FriendlyName"),
+                id: Some(text(d, "SerialNumber"))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| text(d, "FriendlyName")),
+                health: text(d, "HealthStatus"),
+                status: text(d, "OperationalStatus"),
+            })
+            .collect(),
+    )
+}
+
+/// Every physical disk's health, cached for 30 minutes (asking starts PowerShell). `None` when
+/// Windows won't say.
+#[cfg(windows)]
+pub fn disk_health() -> Option<Vec<DiskHealth>> {
+    use std::os::windows::process::CommandExt;
+    use std::sync::Mutex;
+    type Cached = Option<(i64, Option<Vec<DiskHealth>>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let now = crate::db::now_ms();
+    if let Some((at, v)) = &*CACHE.lock().unwrap_or_else(|p| p.into_inner())
+        && now - at < 30 * 60_000
+    {
+        return v.clone();
+    }
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-PhysicalDisk | Select-Object FriendlyName, SerialNumber, HealthStatus, @{n='OperationalStatus';e={\"$($_.OperationalStatus)\"}} | ConvertTo-Json -Compress",
+        ])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let v = out.and_then(|o| parse_disks(&String::from_utf8_lossy(&o.stdout)));
+    *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some((now, v.clone()));
+    v
+}
+
+#[cfg(not(windows))]
+pub fn disk_health() -> Option<Vec<DiskHealth>> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_disk_health() {
+        let one = r#"{"FriendlyName":"WDC WD80","SerialNumber":"VGGSD0TG","HealthStatus":"Warning","OperationalStatus":"Predictive Failure"}"#;
+        assert_eq!(
+            parse_disks(one).unwrap(),
+            vec![DiskHealth {
+                name: "WDC WD80".into(),
+                id: "VGGSD0TG".into(),
+                health: "Warning".into(),
+                status: "Predictive Failure".into()
+            }]
+        );
+        let many = r#"[{"FriendlyName":"A","SerialNumber":null,"HealthStatus":"Healthy","OperationalStatus":"OK"},{"FriendlyName":"B","SerialNumber":"2","HealthStatus":2,"OperationalStatus":"OK"}]"#;
+        let d = parse_disks(many).unwrap();
+        assert_eq!((d[0].id.as_str(), d[1].health.as_str()), ("A", "2"));
+        assert_eq!(parse_disks(""), None);
+    }
 
     #[test]
     fn atomic_write_replaces_whole_file() {

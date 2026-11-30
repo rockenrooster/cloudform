@@ -76,6 +76,9 @@ enum Cmd {
         /// Also write releases.json, a GitHub-style feed whose asset URLs start here (local update tests).
         #[arg(long)]
         feed_base: Option<String>,
+        /// A folder to ship inside the server zip under its own name (e.g. `ffmpeg`).
+        #[arg(long)]
+        extra_dir: Vec<PathBuf>,
     },
 }
 
@@ -336,6 +339,7 @@ async fn main() -> Result<()> {
             out,
             notes,
             feed_base,
+            extra_dir,
         } => {
             release(
                 &version,
@@ -346,6 +350,7 @@ async fn main() -> Result<()> {
                 &out,
                 &notes,
                 feed_base.as_deref(),
+                &extra_dir,
             )?;
         }
     }
@@ -388,6 +393,7 @@ fn release(
     out: &Path,
     notes: &str,
     feed_base: Option<&str>,
+    extra_dirs: &[PathBuf],
 ) -> Result<()> {
     let v = version.trim_start_matches('v');
     let sk = signing_key(key)?;
@@ -418,6 +424,25 @@ fn release(
                     .to_string()
                     .as_bytes(),
             )?;
+        }
+        for d in extra_dirs {
+            let name = d
+                .file_name()
+                .context("--extra-dir needs a folder name")?
+                .to_string_lossy()
+                .into_owned();
+            let mut files: Vec<PathBuf> = std::fs::read_dir(d)
+                .with_context(|| format!("read {}", d.display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            files.sort();
+            for f in files {
+                let file = f.file_name().unwrap_or_default().to_string_lossy();
+                z.start_file(format!("{name}/{file}"), opts)?;
+                z.write_all(&std::fs::read(&f)?)?;
+            }
         }
         z.finish()?;
     }

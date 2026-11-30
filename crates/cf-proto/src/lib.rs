@@ -926,6 +926,9 @@ pub struct ThumbSettings {
     /// 1..=100.
     pub quality: u8,
     pub preview_cap_gb: u32,
+    /// Folder for thumbnails, previews and the metadata index (best on an SSD); empty means
+    /// `cache` in Cloudform's data folder. Takes effect after a restart; the cache rebuilds there.
+    pub cache_dir: Option<String>,
 }
 
 impl Default for ThumbSettings {
@@ -935,6 +938,7 @@ impl Default for ThumbSettings {
             format: ThumbFormat::Webp,
             quality: 75,
             preview_cap_gb: 20,
+            cache_dir: None,
         }
     }
 }

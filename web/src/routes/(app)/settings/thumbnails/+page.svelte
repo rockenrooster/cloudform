@@ -1,12 +1,45 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import { api } from '#lib/api.ts';
 	import { settingsForm } from '#lib/settings.svelte.ts';
+	import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import Field from '#lib/components/Field.svelte';
 	import SaveBar from '#lib/components/SaveBar.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	let { data } = $props();
 	const f = settingsForm(() => data.settings);
 	const t = $derived(f.draft.thumbs);
+	// The folder the running server opened; a saved change applies after a restart.
+	const started = untrack(() => data.settings.thumbs.cache_dir ?? '');
+	const pending = $derived((data.settings.thumbs.cache_dir ?? '') !== started);
+	let restarting = $state(false);
+
+	async function restart() {
+		const ok = await confirmDialog({
+			title: 'Restart Cloudform now?',
+			body: 'It takes a few seconds. Phones pick up their uploads where they left off. Thumbnails are made again in the new folder, newest photos first.',
+			confirm: 'Restart'
+		});
+		if (!ok) return;
+		restarting = true;
+		try {
+			await api.restart();
+			for (let i = 0; i < 60; i++) {
+				await new Promise((r) => setTimeout(r, 1000));
+				if (await api.info().catch(() => null)) {
+					location.reload();
+					return;
+				}
+			}
+			toast('Cloudform is taking a while to come back. Check the Health page.', { kind: 'error' });
+		} catch (e) {
+			report(e);
+		} finally {
+			restarting = false;
+		}
+	}
 </script>
 
 <PageHeader title="Thumbnails" subtitle="The small pictures in grids, and viewer previews" back="/settings" />
@@ -38,6 +71,29 @@
 				<span class="text-muted">GB</span>
 			</div>
 		</Field>
+		<Field
+			label="Cache folder"
+			hint="Where thumbnails and the photo index live; an SSD keeps the gallery fast. Empty uses Cloudform's data folder. Applies after a restart, and the cache is rebuilt there."
+			for="cache"
+		>
+			<input
+				id="cache"
+				class="input font-code"
+				placeholder="Cloudform's data folder"
+				spellcheck="false"
+				value={t.cache_dir ?? ''}
+				oninput={(e) => (t.cache_dir = e.currentTarget.value.trim() || null)}
+			/>
+		</Field>
+		{#if pending}
+			<div class="flex flex-wrap items-center gap-3 py-4">
+				<Icon name="refresh" class="text-primary" />
+				<p class="min-w-0 flex-1 text-label">The new cache folder is used after Cloudform restarts. You can delete the old one then.</p>
+				<button type="button" class="btn btn-primary btn-sm" disabled={restarting} onclick={restart}>
+					{#if restarting}<span class="spinner"></span> Restarting…{:else}Restart now{/if}
+				</button>
+			</div>
+		{/if}
 	</section>
 	<p class="hint px-1">After a change, Cloudform re-renders thumbnails in the background, newest photos first. The gallery keeps working meanwhile.</p>
 	<SaveBar form={f} />

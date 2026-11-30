@@ -195,6 +195,21 @@ sleep 3
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear"
 pass "HTTPS by Cloudform: failures alert; switching back to the reverse proxy stops it"
 
+# The cache folder is a setting: it applies after a restart, and the cache rebuilds there.
+NEWCACHE=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/cache2")
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['thumbs']['cache_dir']='$NEWCACHE'; print(json.dumps(d))" >"$WORK/settings.json"
+curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save cache folder"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/restart") == 409 ]] || fail "restart outside the service must say so"
+kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
+"$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
+SERVER=$!
+for _ in $(seq 1 40); do curl -sf "$S/health" >/dev/null && break; sleep 0.25; done
+sleep 3
+[[ -f "$WORK/cache2/metadata.db" ]] || fail "the cache should be in the new folder"
+N=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+(( N >= 15 )) || fail "timeline after moving the cache: $N"
+pass "cache folder setting: rebuilt in the new folder after a restart ($N items)"
+
 # --- Fault injection: kill the phone side, then the server, in the middle of an upload. ---
 sha() { python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }
 mkdir -p "$WORK/big1/DCIM" "$WORK/big2/DCIM"

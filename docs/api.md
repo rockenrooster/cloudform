@@ -16,7 +16,10 @@ timestamps are milliseconds since the Unix epoch (UTC), errors are `ApiError { e
 - Device tokens may: back up, browse, read media, add to albums (including "move into a folder").
   They can never delete, rename or move arbitrary files, or reach admin routes.
 - **home** = request comes from a home network / VPN range (settings `home_networks`). Admin routes
-  answer only at home. Logins from outside need MFA.
+  answer only at home.
+- Every account uses an authenticator app (TOTP), and every sign-in asks for its code. A browser
+  session of an account without one may only call `/me`, `/account/totp/*` and `/auth/logout`
+  (anything else: 403 `mfa_setup_required`) until it is set up.
 - Every API response carries `X-Cloudform-Version`. When it changes, web tabs reload on their next
   page change.
 
@@ -49,9 +52,8 @@ A = admin + home.
 | POST | `/api/v1/auth/passkey/options` | P | `PasskeyOptionsRequest` → WebAuthn `PublicKeyCredentialRequestOptions` JSON (`{publicKey:{...}}`, binary fields base64url) |
 | POST | `/api/v1/auth/logout` | W | → 204 |
 | POST | `/api/v1/account/password` | W | `PasswordChange` → 204 |
-| POST | `/api/v1/account/totp/begin` | W | → `TotpBegin` |
-| POST | `/api/v1/account/totp/confirm` | W | `CodeRequest` → `RecoveryCodes` |
-| DELETE | `/api/v1/account/totp` | W | `PasswordConfirm` → 204 |
+| POST | `/api/v1/account/totp/begin` | W | `{"password"?}` → `TotpBegin` (password only to move to a new app) |
+| POST | `/api/v1/account/totp/confirm` | W | `CodeRequest` → `RecoveryCodes` (the new app replaces the old one here) |
 | POST | `/api/v1/account/recovery-codes` | W | `PasswordConfirm` → `RecoveryCodes` |
 | GET | `/api/v1/account/sessions` | W | → `SessionInfo[]` |
 | DELETE | `/api/v1/account/sessions/{id}` | W | → 204 |
@@ -60,8 +62,10 @@ A = admin + home.
 | POST | `/api/v1/account/passkeys/finish` | W | `PasskeyRegister` → `PasskeyInfo` |
 | DELETE | `/api/v1/account/passkeys/{id}` | W | → 204 |
 
-`LoginResponse.status = "mfa_required"` → show the second-factor step (`methods`). A 403
-`mfa_setup_required` means: outside the home network and no MFA set up yet ("Set up MFA at home first").
+`LoginResponse.status = "mfa_required"` → show the second-factor step (`methods`: `totp`,
+`recovery`, and `passkey` when the account has one). Accounts with an authenticator app always get
+it. A 403 `mfa_setup_required` on sign-in means the account has no authenticator app yet and the
+request isn't a browser at home (where it gets a session that can only set one up).
 
 ## Admin
 

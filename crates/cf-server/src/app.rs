@@ -24,6 +24,9 @@ pub const VERSION: &str = match option_env!("CLOUDFORM_VERSION") {
 pub const MIN_APP_VERSION_CODE: i64 = 100;
 /// Exit code that asks the supervisor to swap to the downloaded version.
 pub const EXIT_UPDATE: i32 = 42;
+/// Exit code asking the supervisor to start the same version again right away (settings that
+/// apply on restart).
+pub const EXIT_RESTART: i32 = 43;
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -124,9 +127,20 @@ impl App {
             .as_deref()
             .map(std::path::absolute)
             .transpose()?;
-        let paths = Paths::new(&data_dir, cache_dir.as_deref(), cfg.install_dir.clone());
+        let mut paths = Paths::new(&data_dir, cache_dir.as_deref(), cfg.install_dir.clone());
         let state = Db::open(&paths.state_db, schema::STATE, 3, true, None)?;
         let state_path = paths.state_db.clone();
+        let settings = state.read_blocking(load_settings)?;
+        if cache_dir.is_none()
+            && let Some(dir) = settings
+                .thumbs
+                .cache_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+        {
+            paths = Paths::new(&data_dir, Some(Path::new(dir)), cfg.install_dir.clone());
+        }
         let cache = open_cache(&paths, &state_path)?;
 
         let (server_id, secret) = state.write_blocking(|c| {
@@ -146,7 +160,6 @@ impl App {
         let mut sec = [0u8; 32];
         sec.copy_from_slice(&secret);
 
-        let settings = state.read_blocking(load_settings)?;
         let (cache_id, seq) = cache.write_blocking(|c| {
             let id = match c.query_row("SELECT value FROM meta WHERE key='cache_id'", [], |r| r.get::<_, String>(0)).optional()? {
                 Some(v) => v,

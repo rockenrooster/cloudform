@@ -93,6 +93,11 @@ jobs:
       - name: Build server and CLI
         shell: bash
         run: CLOUDFORM_VERSION=${GITHUB_REF_NAME#v} cargo build --release -p cf-server -p cf-cli
+      - name: Fetch ffmpeg (LGPL build, checksum-verified)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-ffmpeg.sh ffmpeg
       - name: Sign release
         shell: bash
         env:
@@ -104,7 +109,7 @@ jobs:
           V=${GITHUB_REF_NAME#v}
           NOTES=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
           target/release/cf-cli.exe release --version "$V" --exe target/release/cloudform.exe \
-            --apk apk/app-release.apk --out dist --notes "${NOTES:-Cloudform $V}"
+            --apk apk/app-release.apk --extra-dir ffmpeg --out dist --notes "${NOTES:-Cloudform $V}"
       - name: Publish
         shell: bash
         env:

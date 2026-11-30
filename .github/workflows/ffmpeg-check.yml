@@ -1,0 +1,26 @@
+name: ffmpeg download check
+
+# The release workflow ships ffmpeg from BtbN/FFmpeg-Builds; make sure that still works before a
+# release depends on it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/fetch-ffmpeg.sh
+      - .github/workflows/release.yml
+      - .github/workflows/ffmpeg-check.yml
+  workflow_dispatch:
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-ffmpeg.sh out
+      - name: Has what Cloudform needs
+        run: |
+          test -f out/ffmpeg.exe && test -f out/ffprobe.exe && test -f out/LICENSE.txt
+          ls out/avcodec-*.dll out/avformat-*.dll out/avutil-*.dll out/swscale-*.dll

@@ -23,8 +23,10 @@ cp target/debug/cloudform.exe "$WORK/build/0.1.1/"
 cp target/debug/cf-cli.exe "$WORK/build/0.1.2/cloudform.exe"   # signed, but not a server: must roll back
 env -u CLOUDFORM_VERSION cargo build -q -p cf-server           # leave the dev build at its normal version
 
+# 0.1.1 ships its own ffmpeg folder (stand-in files: nothing here runs them).
+mkdir -p "$WORK/build/ffmpeg"; printf stub >"$WORK/build/ffmpeg/ffmpeg.exe"; printf stub >"$WORK/build/ffmpeg/ffprobe.exe"
 target/debug/cf-cli release --version 0.1.1 --exe "$WORK/build/0.1.1/cloudform.exe" --key "$KEY" \
-  --out "$WORK/feed/0.1.1" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
+  --extra-dir "$WORK/build/ffmpeg" --out "$WORK/feed/0.1.1" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
 (cd "$WORK/feed" && exec python -m http.server $FEED_PORT --bind 127.0.0.1) >/dev/null 2>&1 &
 FEED=$!
 "$WORK/install/cloudform.exe" supervise --install-dir "$WORK/install" --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >"$WORK/supervisor.log" 2>&1 &
@@ -50,6 +52,16 @@ wait_version() { for _ in $(seq 1 90); do curl -s --max-time 2 "$S/health" | gre
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
 wait_version 0.1.1 || fail "didn't swap to 0.1.1"
 echo "  ok  0.1.0 -> 0.1.1 installed"
+[[ -f "$WORK/install/versions/0.1.1/ffmpeg/ffprobe.exe" ]] || fail "the release's ffmpeg folder wasn't unpacked"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='ffmpeg'][0]; assert '0.1.1' in c['detail'] and 'ffmpeg' in c['detail'], c" \
+  || fail "0.1.1 should use the ffmpeg it shipped with"
+echo "  ok  the new version uses the ffmpeg it shipped with"
+BEFORE=$(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true)
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/restart") == 202 ]] || fail "restart request"
+for _ in $(seq 1 60); do [[ $(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true) -gt $BEFORE ]] && break; sleep 0.5; done
+wait_version 0.1.1 || fail "not back after a restart"
+grep -q "restarting 0.1.1 as asked" "$WORK/supervisor.log" || fail "supervisor didn't restart it"
+echo "  ok  restart from the web app (settings that apply on restart)"
 
 target/debug/cf-cli release --version 0.1.2 --exe "$WORK/build/0.1.2/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.2" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null

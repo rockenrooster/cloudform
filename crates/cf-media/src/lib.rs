@@ -112,7 +112,8 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// `CLOUDFORM_FFMPEG` / `CLOUDFORM_FFPROBE`, else next to the current exe, else `PATH`.
+    /// `CLOUDFORM_FFMPEG` / `CLOUDFORM_FFPROBE`, else next to the current exe (or in the `ffmpeg`
+    /// folder beside it, where releases ship it), else `PATH`.
     pub fn discover() -> Self {
         Self {
             ffmpeg: find_tool("CLOUDFORM_FFMPEG", "ffmpeg"),
@@ -126,9 +127,13 @@ fn find_tool(var: &str, name: &str) -> Option<PathBuf> {
     let env = std::env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let beside = std::env::current_exe()
+    let dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join(&file)));
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let beside = dir
+        .iter()
+        .flat_map(|d| [d.join(&file), d.join("ffmpeg").join(&file)])
+        .collect::<Vec<_>>();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let on_path = std::env::split_paths(&path).map(|dir| dir.join(&file));
     env.into_iter()

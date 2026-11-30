@@ -647,6 +647,8 @@ export interface ThumbSettings {
 	/** 1..=100. */
 	quality: number;
 	preview_cap_gb: number;
+	/** Folder for thumbnails, previews and the metadata index; empty: in the data folder. Applies on restart. */
+	cache_dir: string | null;
 }
 
 export interface BackupSettings {

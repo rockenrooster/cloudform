@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use cf_proto::UpdateEvent;
 
-use crate::app::{EXIT_UPDATE, Paths};
+use crate::app::{EXIT_RESTART, EXIT_UPDATE, Paths};
 use crate::db::now_ms;
 use crate::updates::{append_history, exe_name};
 
@@ -76,10 +76,13 @@ fn spawn(cfg: &Config, version: &str) -> Result<Child> {
         ("CLOUDFORM_FFMPEG", "ffmpeg"),
         ("CLOUDFORM_FFPROBE", "ffprobe"),
     ] {
-        let p = cfg
-            .install
-            .join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
-        if p.is_file() && std::env::var_os(var).is_none() {
+        let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+        // A version that ships its own copy (in `ffmpeg\`) finds it by itself.
+        let shipped = exe
+            .parent()
+            .is_some_and(|d| d.join("ffmpeg").join(&file).is_file());
+        let p = cfg.install.join(&file);
+        if !shipped && p.is_file() && std::env::var_os(var).is_none() {
             cmd.env(var, p);
         }
     }
@@ -332,6 +335,12 @@ pub fn run(cfg: Config, stop_flag: Arc<AtomicBool>) -> Result<()> {
                 if code == 0 && stop_flag.load(Ordering::SeqCst) {
                     return Ok(());
                 }
+                if code == EXIT_RESTART && !stop_flag.load(Ordering::SeqCst) {
+                    tracing::info!("supervisor: restarting {version} as asked");
+                    child = spawn(&cfg, &version)?;
+                    started = Instant::now();
+                    continue;
+                }
                 tracing::warn!("supervisor: {version} exited with {status}; restarting");
                 crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
                 crashes.push(Instant::now());
@@ -395,6 +404,16 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
             let p = dir.join(extra);
             if p.is_file() {
                 std::fs::copy(&p, vdir.join(extra))?;
+            }
+        }
+        // The release zip's ffmpeg folder (ffmpeg, ffprobe and their DLLs).
+        let ff = dir.join("ffmpeg");
+        if ff.is_dir() && ff != vdir.join("ffmpeg") {
+            std::fs::create_dir_all(vdir.join("ffmpeg"))?;
+            for e in std::fs::read_dir(&ff)?.flatten() {
+                if e.path().is_file() {
+                    std::fs::copy(e.path(), vdir.join("ffmpeg").join(e.file_name()))?;
+                }
             }
         }
     }

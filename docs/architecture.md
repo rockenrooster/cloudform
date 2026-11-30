@@ -27,10 +27,11 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cache\metadata.db              disposable index of every media file (delete → rescan rebuilds)
   cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
   logs\                          rotating daily logs
+  acme\                          Let's Encrypt account and certificate (when Cloudform handles HTTPS)
   snapshots\                     nightly state snapshots (point this at a folder your backups cover)
 <install dir>                    default C:\Program Files\Cloudform
   cloudform.exe                  supervisor (runs as the Windows service)
-  versions\<version>\cloudform.exe + cloudform.apk
+  versions\<version>\cloudform.exe + cloudform.apk + ffmpeg\ (LGPL ffmpeg/ffprobe and DLLs)
   current, previous              version pointers
 <each library folder>\.cloudform\
   library.json                   marker: proves the drive is the right one and mounted
@@ -96,11 +97,20 @@ Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageI
 
 Client IP = socket peer, or the X-Forwarded-For hop just before a trusted proxy. A request carrying
 forwarding headers from an untrusted peer is treated as **not home** (fail closed) and raises a health
-warning. Home = `home_networks` CIDRs. Admin routes are home-only; outside logins need MFA.
+warning. Home = `home_networks` CIDRs. Admin routes are home-only.
 
-HTTPS comes from the reverse proxy in front of Cloudform (it holds the certificate); requests count
-as HTTPS when the trusted proxy says so (`X-Forwarded-Proto`), which makes cookies `Secure`.
-`cloudform install` opens the listen port in Windows Firewall for phones and the proxy.
+Every account must use an authenticator app (TOTP), and every browser or phone sign-in asks for its
+code (a passkey or a recovery code also works as the second step). An account without one yet can
+sign in only from a browser at home, and that session can only set it up. It can be moved to a new
+app (password needed) but not turned off; an admin can reset it for a lost phone, and the next
+sign-in at home sets it up again. Phones already paired keep their device tokens.
+
+Settings → Network chooses who handles HTTPS. With a reverse proxy (default) it holds the
+certificate and requests count as HTTPS when the trusted proxy says so (`X-Forwarded-Proto`), which
+makes cookies `Secure`. With Cloudform, a second listener (port 443 by default) serves a Let's Encrypt
+certificate obtained through TLS-ALPN-01 on that same port, so only 443 needs forwarding; it renews by
+itself, and a failure raises an alert and shows on the health page. `cloudform install` opens the
+listen port and 443 in Windows Firewall.
 
 Phones learn every address of the server (`alt_urls`: the public address and the home-network
 address) and fail over between them, so backup keeps working away from home.

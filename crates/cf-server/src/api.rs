@@ -61,6 +61,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{id}", patch(patch_user).delete(delete_user))
         .route("/admin/settings", get(get_settings).put(put_settings))
+        .route("/admin/restart", post(restart))
         .route("/admin/health", get(health_report))
         .route("/admin/self-check", post(self_check))
         .route("/admin/audit", get(audit))
@@ -1537,6 +1538,28 @@ async fn put_settings(
             ));
         }
     }
+    if let Some(dir) = s
+        .thumbs
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        && app.settings().thumbs.cache_dir.as_deref().map(str::trim) != Some(dir)
+    {
+        let p = std::path::PathBuf::from(dir);
+        if !p.is_absolute() {
+            return Err(AppError::bad(
+                "Give the cache folder as a full path, like D:\\CloudformCache.",
+            ));
+        }
+        let probe = p.join(".cloudform-write-test");
+        let ok = std::fs::create_dir_all(&p).is_ok()
+            && std::fs::write(&probe, b"ok").is_ok()
+            && std::fs::remove_file(&probe).is_ok();
+        if !ok {
+            return Err(AppError::bad(grant_fix(&p, true)));
+        }
+    }
     let old = app.settings();
     let thumbs_changed = old.thumbs.grid_px != s.thumbs.grid_px
         || old.thumbs.format != s.thumbs.format
@@ -1553,6 +1576,18 @@ async fn put_settings(
     )
     .await;
     Ok(Json(s))
+}
+
+/// Restarts the server under the supervisor (for settings that apply on restart).
+async fn restart(State(app): S, Admin(c): Admin) -> ApiResult<StatusCode> {
+    if !app.supervised {
+        return Err(AppError::conflict(
+            "Cloudform isn't running as the service, so it can't restart itself. Stop it and start it again.",
+        ));
+    }
+    app.audit(Some(c.user.id), c.client.ip, "restart", "").await;
+    app.request_exit(crate::app::EXIT_RESTART);
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn health_report(State(app): S, Admin(_c): Admin) -> ApiResult<Json<HealthReport>> {
