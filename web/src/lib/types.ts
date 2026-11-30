@@ -505,6 +505,14 @@ export interface AlbumSummary {
 	dir: string | null;
 	owner: string | null;
 	editable: boolean;
+	/** A folder shown in Albums as it is: removing it only takes it out of Albums. */
+	linked: boolean;
+}
+
+/** Show a folder in Albums as it is; its subfolders become sub-albums. */
+export interface FolderLink {
+	library_id: number;
+	dir: string;
 }
 
 export interface AlbumCreate {
@@ -516,7 +524,10 @@ export interface AlbumCreate {
 
 export interface AlbumDetail {
 	album: AlbumSummary;
+	/** With sub-albums: only what's in the folder itself. */
 	items: ItemSummary[];
+	/** A folder album's subfolders that hold photos, as albums of their own. */
+	subalbums: AlbumSummary[];
 }
 
 export interface AlbumItemsChange {

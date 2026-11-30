@@ -99,9 +99,9 @@ object Tokens {
     }
 
     object Motion {
-        const val fast = 120
-        const val base = 200
-        const val slow = 320
+        const val fast = 60
+        const val base = 100
+        const val slow = 160
         val easeStandard = floatArrayOf(0.20f, 0.00f, 0.00f, 1.00f)
         val easeEmphasized = floatArrayOf(0.30f, 0.00f, 0.00f, 1.00f)
         val easeExit = floatArrayOf(0.30f, 0.00f, 1.00f, 1.00f)

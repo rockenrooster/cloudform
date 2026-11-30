@@ -319,6 +319,30 @@ curl -sf "${C[@]}" "$S/api/v1/me" | J "assert d['home_urls'] and d['home_urls'][
 curl -sf "${K[@]}" "$S/api/v1/me" | J "assert d['home_urls']==[], d['home_urls']" || fail "family accounts don't need the home addresses"
 pass "an admin picks any folder for an account's phones (a new library outside, a folder inside); home links for admins"
 
+# "Show in Albums": any folder as it is, its subfolders as sub-albums; nothing on disk ever moves.
+MP="$WORK/lib/Media/Mission pics"
+mkdir -p "$MP/Trip A" "$MP/Trip B"
+for f in "Trip A/MP_A.jpg" "Trip B/MP_B.jpg" "MP_top.jpg"; do
+  python -c "import sys; open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read()+sys.argv[2].encode())" "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$MP/$f"
+done
+sleep 4
+LINKED() { curl -s -o "$WORK/link.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums/folders" -d "$1"; }
+[[ $(LINKED '{"library_id":1,"dir":""}') == 400 ]] || fail "the library itself can't be an album"
+[[ $(LINKED '{"library_id":1,"dir":"Mission pics"}') == 200 ]] || fail "show in Albums: $(cat "$WORK/link.json")"
+J "assert d['id']=='f1:Mission pics' and d['linked'] and d['count']==3 and d['name']=='Mission pics', d" <"$WORK/link.json" || fail "linked album: $(cat "$WORK/link.json")"
+curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert any(a['id']=='f1:Mission pics' and a['linked'] for a in d), [a['id'] for a in d]" || fail "Albums should list the folder"
+curl -sf "${C[@]}" "$S/api/v1/albums/f1%3AMission%20pics" \
+  | J "assert [s['name'] for s in d['subalbums']]==['Trip A','Trip B'] and len(d['items'])==1, (d['subalbums'], len(d['items']))" || fail "sub-albums and the folder's own photos"
+curl -sf "${C[@]}" "$S/api/v1/albums/f1%3AMission%20pics%2FTrip%20A" | J "assert d['album']['count']==1 and not d['album']['editable'], d['album']" || fail "a sub-album opens as an album"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/f1%3AMission%20pics%2FTrip%20A" -d '{"name":"X"}') == 400 ]] || fail "a sub-album must not be renamed"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/albums/f1%3AMission%20pics%2FTrip%20A") == 400 ]] || fail "a sub-album must not be dissolved"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums/f1%3AMission%20pics/convert" -d '{"to":"curated"}') == 400 ]] || fail "a linked folder must not be converted"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X DELETE "$S/api/v1/albums/f1%3AMission%20pics") == 403 ]] || fail "only who added it (or an admin) takes it out of Albums"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/albums/f1%3AMission%20pics") == 204 ]] || fail "take it out of Albums"
+curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert not any(a['id']=='f1:Mission pics' for a in d)" || fail "it should be out of Albums"
+[[ -f "$MP/Trip A/MP_A.jpg" && -f "$MP/Trip B/MP_B.jpg" && -f "$MP/MP_top.jpg" ]] || fail "taking it out of Albums must not touch the files"
+pass "any folder in Albums as it is, subfolders as sub-albums; never renamed, moved or dissolved from there"
+
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
 # PC); a second name with no certificate shows the failure path.

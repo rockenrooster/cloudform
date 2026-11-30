@@ -86,6 +86,15 @@ Property tests cover the protocol (chunks resent, interrupted uploads resumed, g
 committed file is always byte-for-byte what the phone sent), path safety, name clashes and
 file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 
+## Albums
+
+Curated albums list photos by uid; the files stay where they are. Folder albums are real
+subfolders of a year folder (`2026/Beach trip`), found by the scanner; deleting one moves its photos
+back to the year folder. Any other folder can be shown in Albums as it is ("Show in Albums", long-
+press in the phone's Folders; `linked_folders`): its subfolders open as sub-albums, and it is never
+renamed, filled, converted or dissolved from there (the same holds for every sub-album), so
+removing it only takes it out of Albums. Album ids are `c<id>` and `f<library>:<dir>`.
+
 ## Where phones back up
 
 Each phone has a destination: a writable library plus a folder template (`{year}` by default).

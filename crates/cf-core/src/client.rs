@@ -377,6 +377,24 @@ impl Client {
             .await
     }
 
+    /// Shows a folder in Albums as it is (its subfolders become sub-albums).
+    pub async fn link_folder(&self, req: &FolderLink) -> Result<AlbumSummary> {
+        self.post("/api/v1/albums/folders", req).await
+    }
+
+    /// Removes an album; for a folder shown in Albums, only takes it out of Albums.
+    pub async fn remove_album(&self, id: &str) -> Result<()> {
+        let path = format!("/api/v1/albums/{}", url_escape(id));
+        self.exec(
+            Method::DELETE,
+            &path,
+            &Payload::None,
+            Duration::from_secs(60),
+        )
+        .await
+        .map(|_| ())
+    }
+
     pub async fn create_album(&self, req: &AlbumCreate) -> Result<AlbumSummary> {
         self.post("/api/v1/albums", req).await
     }
@@ -447,9 +465,12 @@ impl Client {
     }
 }
 
-/// Percent-encodes a query or path component.
+/// Percent-encodes a query or path component. A space is `%20`: `+` means a space only in query
+/// strings, so in a path (`/albums/f1:Ski Trip`) it would arrive as a plus sign.
 pub fn url_escape(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+    url::form_urlencoded::byte_serialize(s.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 /// Parses `cloudform://pair?server=<url>&code=<code>` into (server url, code).
@@ -480,6 +501,15 @@ pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escapes_spaces_for_paths() {
+        assert_eq!(
+            url_escape("f1:Mission pics/Trip A"),
+            "f1%3AMission%20pics%2FTrip%20A"
+        );
+        assert_eq!(url_escape("a+b"), "a%2Bb");
+    }
+
     use super::*;
 
     #[tokio::test]

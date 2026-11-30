@@ -35,9 +35,9 @@
   --r-full: 999px;
   --grid-gap: 2px;
   --grid-min-cell: 96px;
-  --m-fast: 120ms;
-  --m-base: 200ms;
-  --m-slow: 320ms;
+  --m-fast: 60ms;
+  --m-base: 100ms;
+  --m-slow: 160ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
   --ease-exit: cubic-bezier(0.3, 0, 1, 1);

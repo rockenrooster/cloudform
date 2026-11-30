@@ -1,5 +1,7 @@
 package io.github.rockenrooster.cloudform.ui.albums
 
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,17 +63,21 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.core.Album
+import io.github.rockenrooster.cloudform.core.AlbumPage
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
+import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
+import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -125,7 +132,7 @@ fun AlbumsScreen(padding: PaddingValues) {
                     horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg),
                 ) {
-                    items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate("album/${a.id}") } }
+                    items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate(albumRoute(a.id)) } }
                 }
             }
         }
@@ -155,46 +162,100 @@ private fun AlbumCard(a: Album, server: String, onClick: () -> Unit) {
     }
 }
 
+/** An album's route: its id holds ':' and '/', so it's encoded (Navigation decodes it). */
+fun albumRoute(id: String) = "album/${Uri.encode(id)}"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumScreen(id: String) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
     val server = g.session.serverUrl ?: return
-    var album by remember { mutableStateOf<Album?>(null) }
-    var state by remember { mutableStateOf<Load<List<MediaItem>>>(Load.Loading) }
+    var state by remember { mutableStateOf<Load<AlbumPage>>(Load.Loading) }
     var reload by remember { mutableIntStateOf(0) }
     var share by remember { mutableStateOf(false) }
+    var unlinking by remember { mutableStateOf(false) }
     LaunchedEffect(reload) {
         state = try {
-            album = g.core.albums().firstOrNull { it.id == id }
-            Load.Ready(g.core.albumItems(id))
+            Load.Ready(g.core.albumPage(id))
         } catch (e: FfiException) {
             g.session.check(e)
             Load.Failed(e.plain())
         }
     }
+    val page = (state as? Load.Ready)?.value
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(album?.name ?: "Album", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(page?.album?.name ?: "Album", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                actions = { IconButton(onClick = { share = true }) { Icon(Icons.Outlined.Share, "Share album") } },
+                actions = {
+                    IconButton(onClick = { share = true }) { Icon(Icons.Outlined.Share, "Share album") }
+                    if (page?.album?.linked == true) {
+                        IconButton(onClick = { unlinking = true }) { Icon(Icons.Outlined.RemoveCircleOutline, "Remove from Albums") }
+                    }
+                },
             )
         },
     ) { pad ->
         when (val s = state) {
             Load.Loading -> Loading(Modifier.padding(pad))
             is Load.Failed -> StateMessage(Icons.Outlined.CloudOff, "Can't open this album", s.message, Modifier.padding(pad), "Try again") { reload++ }
-            is Load.Ready -> if (s.value.isEmpty()) {
+            is Load.Ready -> if (s.value.items.isEmpty() && s.value.subalbums.isEmpty()) {
                 StateMessage(Icons.Outlined.PhotoAlbum, "This album is empty", "Add photos from the timeline: long-press to select, then Add to album.", Modifier.padding(pad))
             } else {
-                PhotoGrid(s.value, server, contentPadding = pad)
+                PhotoGrid(s.value.items, server, contentPadding = pad) {
+                    // Sub-albums: the album's subfolders, each opening as an album of its own.
+                    if (s.value.subalbums.isNotEmpty()) {
+                        fullWidth("subs-h") { SectionHeader("Albums inside") }
+                        s.value.subalbums.forEach { a ->
+                            fullWidth("sub:${a.id}") {
+                                ListItem(
+                                    leadingContent = {
+                                        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.size(56.dp)) {
+                                            val url = coverUrl(server, a)
+                                            if (url != null) {
+                                                AsyncImage(ImageRequest.Builder(ctx).data(url).size(192).build(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            } else {
+                                                Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null) }
+                                            }
+                                        }
+                                    },
+                                    headlineContent = { Text(a.name) },
+                                    supportingContent = { Text(if (a.count == 1uL) "1 item" else "${a.count} items") },
+                                    modifier = Modifier.clickable { nav.navigate(albumRoute(a.id)) },
+                                )
+                            }
+                        }
+                        if (s.value.items.isNotEmpty()) fullWidth("items-h") { SectionHeader("Photos and videos here") }
+                    }
+                }
             }
         }
     }
     if (share) ShareSheet(uids = emptyList(), albumId = id, single = null, onDismiss = { share = false })
+    if (unlinking) {
+        DangerConfirm(
+            title = "Remove “${page?.album?.name ?: "this album"}” from Albums?",
+            text = "Only the album goes. The folder and its photos stay exactly as they are, in Folders.",
+            confirm = "Remove",
+            onConfirm = {
+                unlinking = false
+                scope.launch {
+                    try {
+                        g.core.removeAlbum(id)
+                        nav.popBackStack()
+                    } catch (e: FfiException) {
+                        g.session.check(e)
+                        Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { unlinking = false },
+        )
+    }
 }
 
 /** Create album: name it, pick photos, one "Move into a folder" switch. */
@@ -233,7 +294,7 @@ fun CreateAlbumScreen() {
                                     val a = g.core.createAlbum(name.trim(), picker.selection.keys.toList(), move)
                                     picker.selection.clear()
                                     nav.popBackStack()
-                                    nav.navigate("album/${a.id}")
+                                    nav.navigate(albumRoute(a.id))
                                 } catch (e: FfiException) {
                                     g.session.check(e)
                                     error = e.plain()

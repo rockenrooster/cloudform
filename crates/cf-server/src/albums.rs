@@ -25,6 +25,7 @@ type S = State<Arc<App>>;
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/albums", get(list).post(create))
+        .route("/albums/folders", post(link_folder))
         .route("/albums/{id}", get(detail).patch(patch).delete(remove))
         .route("/albums/{id}/items", post(change_items))
         .route("/albums/{id}/convert", post(convert))
@@ -128,6 +129,7 @@ async fn folder_albums(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<AlbumSu
                 dir: Some(root.clone()),
                 owner: None,
                 editable: writable.contains(&lib),
+                linked: false,
             });
         e.count += n;
         e.start = Some(e.start.map_or(start, |s| s.min(start)));
@@ -137,7 +139,172 @@ async fn folder_albums(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<AlbumSu
             e.cover_thumb_v = Some(v);
         }
     }
-    Ok(by_root.into_values().collect())
+    let mut out: Vec<AlbumSummary> = by_root.into_values().collect();
+    for (lib, dir) in linked(app).await? {
+        if !caller.can_see(lib) {
+            continue;
+        }
+        let key = format!("f{lib}:{dir}");
+        if let Some(a) = out.iter_mut().find(|a| a.id == key) {
+            a.linked = true;
+        } else if let Some(st) = folder_stats(app, lib, &dir).await? {
+            out.push(as_is(lib, &dir, st, true));
+        }
+    }
+    Ok(out)
+}
+
+/// Folders shown in Albums as they are.
+async fn linked(app: &Arc<App>) -> ApiResult<Vec<(i64, String)>> {
+    Ok(app
+        .state
+        .read(|c| {
+            let mut st = c.prepare("SELECT library_id, dir FROM linked_folders")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?)
+}
+
+/// Count, dates and cover of everything at or below `dir`; None when there's nothing.
+type Stats = (u64, i64, i64, String, u32);
+async fn folder_stats(app: &Arc<App>, lib: i64, dir: &str) -> ApiResult<Option<Stats>> {
+    let dir = dir.to_string();
+    Ok(app
+        .cache
+        .read(move |c| {
+            let under =
+                "library_id = ?1 AND (dir = ?2 OR substr(dir, 1, length(?2) + 1) = ?2 || '/')";
+            let (n, start, end): (i64, Option<i64>, Option<i64>) = c.query_row(
+                &format!("SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM items WHERE {under}"),
+                params![lib, dir],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            if n == 0 {
+                return Ok(None);
+            }
+            let (cover, v): (String, i64) = c.query_row(
+                &format!(
+                    "SELECT uid, thumb_v FROM items WHERE {under} ORDER BY taken_at DESC LIMIT 1"
+                ),
+                params![lib, dir],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Ok(Some((
+                n as u64,
+                start.unwrap_or(0),
+                end.unwrap_or(0),
+                cover,
+                v as u32,
+            )))
+        })
+        .await?)
+}
+
+/// A folder shown as it is: a linked one, or a sub-album inside an album. Never changed from here.
+fn as_is(lib: i64, dir: &str, (count, start, end, cover, v): Stats, linked: bool) -> AlbumSummary {
+    AlbumSummary {
+        id: format!("f{lib}:{dir}"),
+        kind: AlbumKind::Folder,
+        name: dir.rsplit('/').next().unwrap_or(dir).to_string(),
+        count,
+        cover: Some(cover),
+        cover_thumb_v: Some(v),
+        start: Some(start),
+        end: Some(end),
+        library_id: Some(lib),
+        dir: Some(dir.to_string()),
+        owner: None,
+        editable: false,
+        linked,
+    }
+}
+
+/// The subfolders of `dir` that hold photos (directly or deeper), as sub-albums, by name.
+async fn subalbums(app: &Arc<App>, lib: i64, dir: &str) -> ApiResult<Vec<AlbumSummary>> {
+    let d = dir.to_string();
+    let below: Vec<String> = app
+        .cache
+        .read(move |c| {
+            let mut st = c.prepare(
+                "SELECT DISTINCT substr(dir, length(?2) + 2) FROM items
+                 WHERE library_id = ?1 AND substr(dir, 1, length(?2) + 1) = ?2 || '/'",
+            )?;
+            let rows = st.query_map(params![lib, d], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let mut names: Vec<String> = below
+        .iter()
+        .filter_map(|rest| rest.split('/').next().filter(|s| !s.is_empty()))
+        .map(str::to_string)
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    let mut out = vec![];
+    for n in names {
+        let sub = format!("{dir}/{n}");
+        if let Some(st) = folder_stats(app, lib, &sub).await? {
+            out.push(as_is(lib, &sub, st, false));
+        }
+    }
+    Ok(out)
+}
+
+/// `POST /albums/folders`: shows a folder in Albums as it is.
+async fn link_folder(
+    State(app): S,
+    caller: Caller,
+    Json(r): Json<FolderLink>,
+) -> ApiResult<Json<AlbumSummary>> {
+    caller.check_lib(r.library_id)?;
+    let dir = library::norm_rel(&r.dir);
+    if dir.is_empty() {
+        return Err(AppError::bad("Pick a folder inside the library."));
+    }
+    let lib_id = r.library_id;
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .ok_or_else(|| AppError::not_found("No such library."))?;
+    if lib.online() && !library::safe_join(&lib.path, &dir)?.is_dir() {
+        return Err(AppError::not_found("That folder doesn't exist."));
+    }
+    if folder_stats(&app, lib_id, &dir).await?.is_none() {
+        return Err(AppError::bad("That folder has no photos or videos yet."));
+    }
+    let (d2, uid) = (dir.clone(), caller.user.id);
+    app.state
+        .write(move |c| {
+            c.execute(
+                "INSERT OR IGNORE INTO linked_folders(library_id, dir, added_by, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![lib_id, d2, uid, now_ms()],
+            )?;
+            Ok(())
+        })
+        .await?;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "album_linked",
+        format!("{}: {dir}", lib.name),
+    )
+    .await;
+    Ok(Json(
+        summary(&app, &caller, &format!("f{lib_id}:{dir}")).await?,
+    ))
+}
+
+/// Folders shown as they are (linked ones and sub-albums) never move: no rename, no adding or
+/// taking out, no turning into another kind, no dissolving.
+fn changeable(a: &AlbumSummary) -> ApiResult<()> {
+    if a.kind == AlbumKind::Folder && (a.linked || !a.editable) {
+        return Err(AppError::bad(
+            "This album shows a folder as it is, so it can't be changed here. Change the folder in Files or on the PC.",
+        ));
+    }
+    Ok(())
 }
 
 async fn curated(
@@ -203,6 +370,7 @@ async fn curated(
             dir: None,
             owner: Some(owner),
             editable: true,
+            linked: false,
         });
     }
     Ok(out)
@@ -224,10 +392,17 @@ async fn summary(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult<AlbumSu
         Id::Folder(lib, dir) => {
             caller.check_lib(lib)?;
             let key = format!("f{lib}:{dir}");
-            folder_albums(app, caller)
+            if let Some(a) = folder_albums(app, caller)
                 .await?
                 .into_iter()
                 .find(|a| a.id == key)
+            {
+                return Ok(a);
+            }
+            // A sub-album: a folder inside an album, shown as it is.
+            folder_stats(app, lib, &dir)
+                .await?
+                .map(|st| as_is(lib, &dir, st, false))
                 .ok_or_else(|| AppError::not_found("That album is empty or gone."))
         }
     }
@@ -275,8 +450,33 @@ async fn detail(
     Path(id): Path<String>,
 ) -> ApiResult<Json<AlbumDetail>> {
     let album = summary(&app, &caller, &id).await?;
-    let items = album_items(&app, &caller, &id).await?;
-    Ok(Json(AlbumDetail { album, items }))
+    let subalbums = match parse_id(&id)? {
+        Id::Folder(lib, dir) => subalbums(&app, lib, &dir).await?,
+        Id::Curated(_) => vec![],
+    };
+    // With sub-albums, the grid shows what's in this folder itself; each sub-album holds the rest.
+    let items = match parse_id(&id)? {
+        Id::Folder(lib, dir) if !subalbums.is_empty() => {
+            let uid = caller.user.id;
+            app.cache
+                .read(move |c| {
+                    cache::query(
+                        c,
+                        uid,
+                        "i.library_id = ?2 AND i.dir = ?3",
+                        &[&lib, &dir],
+                        "ORDER BY i.taken_at DESC",
+                    )
+                })
+                .await?
+        }
+        _ => album_items(&app, &caller, &id).await?,
+    };
+    Ok(Json(AlbumDetail {
+        album,
+        items,
+        subalbums,
+    }))
 }
 
 /// Visible items for uids, with their library.
@@ -498,6 +698,7 @@ async fn patch(
     Json(p): Json<AlbumPatch>,
 ) -> ApiResult<Json<AlbumSummary>> {
     let current = summary(&app, &caller, &id).await?;
+    changeable(&current)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
             let (name, cover) = (p.name.filter(|s| !s.trim().is_empty()), p.cover);
@@ -558,7 +759,7 @@ async fn change_items(
             "Phones can add to albums but not remove from them.",
         ));
     }
-    summary(&app, &caller, &id).await?;
+    changeable(&summary(&app, &caller, &id).await?)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
             let add: Vec<String> = files_for(&app, &caller, &ch.add)
@@ -621,6 +822,7 @@ fn empty_folder_album(lib_id: i64, dir: &str) -> AlbumSummary {
         dir: Some(dir.to_string()),
         owner: None,
         editable: true,
+        linked: false,
     }
 }
 
@@ -660,8 +862,36 @@ fn remove_empty_dirs(root: &std::path::Path) {
     }
 }
 
-async fn remove(State(app): S, Web(caller): Web, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    summary(&app, &caller, &id).await?;
+async fn remove(State(app): S, caller: Caller, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let current = summary(&app, &caller, &id).await?;
+    if let (Id::Folder(lib, dir), true) = (parse_id(&id)?, current.linked) {
+        // Only the link goes: the folder and everything in it stay exactly as they are.
+        let (uid, admin) = (caller.user.id, caller.user.is_admin);
+        let gone = app
+            .state
+            .write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM linked_folders WHERE library_id = ?1 AND dir = ?2
+                       AND (?3 OR added_by = ?4 OR added_by IS NULL)",
+                    params![lib, dir, admin, uid],
+                )?)
+            })
+            .await?;
+        if gone == 0 {
+            return Err(AppError::forbidden(
+                "Only the person who added it, or an admin, can take it out of Albums.",
+            ));
+        }
+        app.audit(Some(caller.user.id), caller.client.ip, "album_unlinked", id)
+            .await;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if caller.is_device() {
+        return Err(AppError::forbidden(
+            "Delete albums in Cloudform in a browser.",
+        ));
+    }
+    changeable(&current)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
             app.state
@@ -684,6 +914,7 @@ async fn convert(
     Json(req): Json<AlbumConvert>,
 ) -> ApiResult<Json<AlbumSummary>> {
     let current = summary(&app, &caller, &id).await?;
+    changeable(&current)?;
     match (parse_id(&id)?, req.to) {
         (Id::Curated(n), AlbumKind::Folder) => {
             let items = album_items(&app, &caller, &id).await?;

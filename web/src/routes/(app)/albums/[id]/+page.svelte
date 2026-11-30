@@ -10,6 +10,7 @@
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ShareSheet from '#lib/components/ShareSheet.svelte';
 	import PhotoPicker from '#lib/components/PhotoPicker.svelte';
+	import Thumb from '#lib/components/Thumb.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 
 	let { data } = $props();
@@ -90,6 +91,23 @@
 		}
 	}
 
+	async function unlink() {
+		const ok = await confirmDialog({
+			title: `Remove “${album.name}” from Albums?`,
+			body: 'Only the album goes. The folder and its photos stay exactly as they are, in Folders.',
+			confirm: 'Remove from Albums',
+			danger: true
+		});
+		if (!ok) return;
+		try {
+			await api.deleteAlbum(album.id);
+			toast(`“${album.name}” is out of Albums`);
+			await goto('/albums', { replace: true });
+		} catch (e) {
+			report(e);
+		}
+	}
+
 	async function takeOut(items: ItemSummary[], clear: () => void) {
 		const ok = await confirmDialog({
 			title: `Remove ${plural(items.length, 'photo')} from this album?`,
@@ -147,9 +165,33 @@
 		<span class="mx-1 h-6 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 		<button type="button" class="icon-btn text-danger" aria-label="Delete album" title="Delete album" onclick={remove}><Icon name="trash" /></button>
 	{/if}
+	{#if album.linked}
+		<span class="mx-1 h-6 w-px shrink-0 bg-outline" aria-hidden="true"></span>
+		<button type="button" class="icon-btn text-danger" aria-label="Remove from Albums" title="Remove from Albums" onclick={unlink}><Icon name="x-circle" /></button>
+	{/if}
 </PageHeader>
 
-{#if !data.detail.items.length}
+{#if data.detail.subalbums?.length}
+	<section class="px-3 pt-3 sm:px-5" aria-label="Albums inside">
+		<h2 class="pb-2 text-label font-semibold text-muted">Albums inside</h2>
+		<ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+			{#each data.detail.subalbums as s (s.id)}
+				<li>
+					<a href={href(s.id)} class="sub card block overflow-hidden">
+						<span class="block aspect-square bg-surface2">
+							{#if s.cover}<Thumb uid={s.cover} v={s.cover_thumb_v} />{:else}<span class="grid size-full place-items-center text-muted"><Icon name="folder" /></span>{/if}
+						</span>
+						<span class="block truncate px-3 pt-2 font-semibold">{s.name}</span>
+						<span class="hint block px-3 pb-2">{plural(s.count, 'item')}</span>
+					</a>
+				</li>
+			{/each}
+		</ul>
+		{#if data.detail.items.length}<h2 class="pt-5 text-label font-semibold text-muted">Photos and videos here</h2>{/if}
+	</section>
+{/if}
+
+{#if !data.detail.items.length && !data.detail.subalbums?.length}
 	<EmptyState icon="album" title="This album is empty" body={folder ? 'Add photos and they move into this folder.' : 'Add photos from anywhere in your library. They stay where they are.'}>
 		{#if album.editable}<button type="button" class="btn btn-primary" onclick={() => (picking = true)}><Icon name="image-plus" size={18} /> Add photos</button>{/if}
 	</EmptyState>
@@ -185,3 +227,16 @@
 
 <ShareSheet bind:open={shareOpen} target={{ type: 'album', album_id: album.id }} title={album.name} />
 <PhotoPicker bind:open={picking} onpick={addPhotos} />
+
+<style>
+	.sub {
+		transition: border-color var(--m-fast), background-color var(--m-fast);
+	}
+	.sub:hover {
+		border-color: var(--c-primary);
+		background: var(--c-surface2);
+	}
+	.sub:active {
+		transform: scale(0.99);
+	}
+</style>

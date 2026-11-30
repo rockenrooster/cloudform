@@ -1,5 +1,8 @@
 package io.github.rockenrooster.cloudform.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
 import androidx.compose.animation.AnimatedVisibility
@@ -94,6 +97,8 @@ import io.github.rockenrooster.cloudform.ui.viewer.ViewerOverlay
 /** Screens navigate with this; it is the app's single NavHostController. */
 val LocalNav = staticCompositionLocalOf<NavHostController> { error("No NavHost") }
 
+private const val ScreenFadeMs = 350
+
 /** The photo viewer drawn above everything (grids open it from a cell). */
 val LocalViewer = staticCompositionLocalOf<ViewerController> { error("No viewer") }
 
@@ -166,7 +171,15 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                     }
                 },
             ) { padding ->
-                NavHost(nav, startDestination = "photos") {
+                // Quick crossfades between screens (the library's default is a slow 700 ms).
+                NavHost(
+                    nav,
+                    startDestination = "photos",
+                    enterTransition = { fadeIn(tween(ScreenFadeMs)) },
+                    exitTransition = { fadeOut(tween(ScreenFadeMs)) },
+                    popEnterTransition = { fadeIn(tween(ScreenFadeMs)) },
+                    popExitTransition = { fadeOut(tween(ScreenFadeMs)) },
+                ) {
                     composable("photos") { PhotosScreen(padding) }
                     composable("albums") { AlbumsScreen(padding) }
                     composable("folders") { FoldersScreen(padding) }

@@ -338,7 +338,7 @@ fun TimelineGrid(
         }
         zoom = start
         settling = scope.launch {
-            animate(start, 1f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> zoom = v }
+            animate(start, 1f, animationSpec = spring(stiffness = Spring.StiffnessMedium)) { v, _ -> zoom = v }
         }
     }
 

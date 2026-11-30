@@ -134,6 +134,14 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                 }
             } else {
                 Text(made.url, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                if (homeOnly(made.url)) {
+                    Text(
+                        "This link works only on your home network, and phones ask for \"nearby devices\" access to open it. " +
+                            "Set your Public address in Cloudform on your PC (Settings → Network) so links work anywhere.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     FilledTonalButton(onClick = {
                         scope.launch { clipboard.setClipEntry(ClipData.newPlainText("Cloudform link", made.url).toClipEntry()) }
@@ -191,4 +199,12 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
     val send = Intent(Intent.ACTION_SEND).setType(item.mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}
+
+/** A link that works only at home: localhost, or a private or link-local network address. */
+private fun homeOnly(url: String): Boolean {
+    val h = runCatching { android.net.Uri.parse(url).host }.getOrNull()?.trim('[', ']')?.lowercase() ?: return false
+    return h == "localhost" || h.endsWith(".local") || h.startsWith("127.") || h.startsWith("10.") ||
+        h.startsWith("192.168.") || Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(h) ||
+        h.startsWith("169.254.") || h == "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")
 }

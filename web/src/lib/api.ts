@@ -183,6 +183,7 @@ export const api = {
 	convertAlbum: (id: string, b: T.AlbumConvert) => post<T.AlbumSummary>(`/albums/${enc(id)}/convert`, b),
 	importImmich: (b: T.ImmichImport) => post<T.ImmichImportResult>('/admin/import/immich', b),
 	deleteAlbum: (id: string) => del(`/albums/${enc(id)}`),
+	linkFolder: (b: T.FolderLink) => post<T.AlbumSummary>('/albums/folders', b),
 
 	// Files
 	files: (library_id: number, path: string) => get<T.FileListing>('/files', { library_id, path }),

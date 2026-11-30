@@ -148,13 +148,14 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
-| GET | `/api/v1/albums` | S | → `AlbumSummary[]` (curated + folder albums) |
+| GET | `/api/v1/albums` | S | → `AlbumSummary[]` (curated + folder albums, including folders shown as they are: `linked`) |
 | POST | `/api/v1/albums` | S | `AlbumCreate` → `AlbumSummary` |
-| GET | `/api/v1/albums/{id}` | S | → `AlbumDetail` |
+| GET | `/api/v1/albums/{id}` | S | → `AlbumDetail` (folder albums: `subalbums` are its subfolders; with any, `items` are only the folder's own) |
+| POST | `/api/v1/albums/folders` | S | `FolderLink` → `AlbumSummary` (show a folder in Albums as it is; nothing on disk changes) |
 | PATCH | `/api/v1/albums/{id}` | W | `AlbumPatch` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/items` | S (devices: add only) | `AlbumItemsChange` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/convert` | W | `AlbumConvert` → `AlbumSummary` |
-| DELETE | `/api/v1/albums/{id}` | W | → 204 (folder albums: photos move back to the year folder) |
+| DELETE | `/api/v1/albums/{id}` | W (linked folders: S) | → 204 (folder albums: photos move back to the year folder; a linked folder only leaves Albums, by whoever added it or an admin). Linked folders and sub-albums can't be renamed, filled, converted or dissolved (400) |
 
 ## Files view (web session)
 

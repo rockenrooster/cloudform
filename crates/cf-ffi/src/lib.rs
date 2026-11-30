@@ -393,6 +393,16 @@ pub struct Album {
     pub start: Option<i64>,
     pub end: Option<i64>,
     pub editable: bool,
+    /// A folder shown in Albums as it is: removing it only takes it out of Albums.
+    pub linked: bool,
+}
+
+/// An album opened: its photos and, for a folder album, its sub-albums (subfolders).
+#[derive(uniffi::Record)]
+pub struct AlbumPage {
+    pub album: Album,
+    pub items: Vec<MediaItem>,
+    pub subalbums: Vec<Album>,
 }
 
 impl From<p::AlbumSummary> for Album {
@@ -411,6 +421,7 @@ impl From<p::AlbumSummary> for Album {
             start: a.start,
             end: a.end,
             editable: a.editable,
+            linked: a.linked,
         }
     }
 }
@@ -872,6 +883,31 @@ impl CloudformCore {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    /// An album with its photos and sub-albums.
+    pub async fn album_page(&self, album_id: String) -> R<AlbumPage> {
+        let d = self.core.client()?.album(&album_id).await?;
+        Ok(AlbumPage {
+            album: d.album.into(),
+            items: d.items.into_iter().map(Into::into).collect(),
+            subalbums: d.subalbums.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Shows a folder in Albums as it is; nothing on the PC changes.
+    pub async fn link_folder(&self, library_id: i64, dir: String) -> R<Album> {
+        Ok(self
+            .core
+            .client()?
+            .link_folder(&p::FolderLink { library_id, dir })
+            .await?
+            .into())
+    }
+
+    /// For a folder shown in Albums: takes it out of Albums (the folder stays as it is).
+    pub async fn remove_album(&self, album_id: String) -> R<()> {
+        Ok(self.core.client()?.remove_album(&album_id).await?)
     }
 
     pub async fn album_items(&self, album_id: String) -> R<Vec<MediaItem>> {

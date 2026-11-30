@@ -43,7 +43,7 @@
 					library_ids: [...u.library_ids],
 					backup_dir: u.backup_dir
 				}
-			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: data.libraries.map((l) => l.id), backup_dir: null };
+			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: [], backup_dir: null };
 		open = true;
 	}
 
@@ -163,6 +163,7 @@
 		</label>
 		<fieldset>
 			<legend class="label">Folders they can see</legend>
+			<p class="hint mb-1">Only what's ticked. A folder picked under "Their phones back up to" is added by itself.</p>
 			<div class="space-y-1">
 				{#each data.libraries as l (l.id)}
 					<label class="flex items-center gap-3 rounded-md px-1 py-1.5 hover:bg-surface2">

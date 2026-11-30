@@ -4,7 +4,10 @@
 </script>
 
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { api } from '#lib/api.ts';
+	import { report, toast } from '#lib/state.svelte.ts';
 	import { encPath, fmtDay, plural } from '#lib/format.ts';
 	import type { DirSummary } from '#lib/types.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
@@ -33,6 +36,16 @@
 	const sections = $derived(items.length ? [{ key: L.dir || 'root', title: '', count: items.length, items }] : []);
 	const title = $derived(root ? 'Folders' : (L.crumbs.at(-1)?.name ?? 'Folder'));
 	const back = $derived(root ? undefined : L.crumbs.length > 1 ? crumbHref(L.crumbs.at(-2)!.dir) : '/folders');
+
+	/** Shows this folder in Albums as it is; its subfolders become sub-albums. Nothing on the PC changes. */
+	async function showInAlbums() {
+		try {
+			const a = await api.linkFolder({ library_id: L.library_id!, dir: L.dir });
+			toast(`“${a.name}” is in Albums now`, { action: { label: 'Open', run: () => goto(`/albums/${encodeURIComponent(a.id)}`) } });
+		} catch (e) {
+			report(e);
+		}
+	}
 </script>
 
 <PageHeader
@@ -46,6 +59,9 @@
 	</div>
 	{#if !root}
 		<a class="icon-btn" href="/files/{L.library_id}/{encPath(L.dir)}" aria-label="Open in Files" title="Open in Files"><Icon name="hard-drive" /></a>
+		<button type="button" class="icon-btn" aria-label="Show in Albums" title="Show in Albums" onclick={showInAlbums}>
+			<Icon name="album" />
+		</button>
 		<button type="button" class="icon-btn" aria-label="Share this folder" title="Share this folder" onclick={() => (shareOpen = true)}>
 			<Icon name="share" />
 		</button>

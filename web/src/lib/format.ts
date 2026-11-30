@@ -124,3 +124,24 @@ export function placeholder(hash: string | null | undefined) {
 	}
 	return url;
 }
+
+/** A link that works only at home: localhost, or a private or link-local network address (phones
+ * also ask for "nearby devices" access to open one). */
+export function homeOnly(url: string) {
+	let h: string;
+	try {
+		h = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	} catch {
+		return false;
+	}
+	return (
+		h === 'localhost' ||
+		h.endsWith('.local') ||
+		/^(127|10)\./.test(h) ||
+		/^192\.168\./.test(h) ||
+		/^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+		/^169\.254\./.test(h) ||
+		h === '::1' ||
+		/^(fc|fd|fe80)/.test(h)
+	);
+}

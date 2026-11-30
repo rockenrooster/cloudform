@@ -3,7 +3,7 @@
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.ts';
 	import { copyText } from '#lib/actions.ts';
-	import { fmtDay, plural } from '#lib/format.ts';
+	import { fmtDay, homeOnly, plural } from '#lib/format.ts';
 	import { confirmDialog, report } from '#lib/state.svelte.ts';
 	import type { ShareInfo, SharePatch, ShareTarget } from '#lib/types.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
@@ -136,6 +136,12 @@
 					<Icon name={copied ? 'check' : 'copy'} size={16} />{copied ? 'Copied' : 'Copy'}
 				</button>
 			</div>
+			{#if homeOnly(link.url)}
+				<p class="field-error" role="alert">
+					This link works only on your home network, and phones ask for "nearby devices" access to open it. Set your Public address in
+					Settings → Network (like https://photos.example.com) so links work anywhere.
+				</p>
+			{/if}
 			{#if canShare}
 				<button type="button" class="btn btn-ghost -ml-2" onclick={() => navigator.share({ url: link!.url, title: link!.title }).catch(() => {})}>
 					<Icon name="share" size={16} /> Send with another app

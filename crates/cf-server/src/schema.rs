@@ -240,6 +240,17 @@ UPDATE ledger SET added = 1 WHERE EXISTS (
 ALTER TABLE users ADD COLUMN backup_library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL;
 ALTER TABLE users ADD COLUMN backup_template TEXT;
 "#,
+    r#"
+-- Folders shown in Albums as they are ("Show in Albums"), wherever they are; their subfolders show
+-- as sub-albums. Nothing on disk changes, and removing one only takes it out of Albums.
+CREATE TABLE linked_folders (
+  library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+  dir TEXT NOT NULL,
+  added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (library_id, dir)
+);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

@@ -9,7 +9,8 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
   nothing ever overwritten by a phone. Each account's phones can back up into a folder of its own
   (say, the in-laws'), anywhere on the PC.
 - **Gallery:** your folders exactly as Explorer shows them, a date timeline across all of them,
-  curated albums and folder albums (real subfolders), favorites, search, full-quality video.
+  curated albums and folder albums (real subfolders), any folder shown in Albums as it is with its
+  subfolders as sub-albums, favorites, search, full-quality video.
   Immich's albums come over in one step; the photos stay where they are.
 - **Sharing:** links for photos, albums, folders and files with expiry, password and "Download all";
   locations are stripped unless you allow them; chat apps show a preview.

@@ -730,6 +730,18 @@ pub struct AlbumSummary {
     pub dir: Option<String>,
     pub owner: Option<String>,
     pub editable: bool,
+    /// A folder shown in Albums as it is ("Show in Albums"): files never move, and removing it
+    /// only takes it out of Albums.
+    #[serde(default)]
+    pub linked: bool,
+}
+
+/// `POST /api/v1/albums/folders`: show a folder in Albums as it is; its subfolders become
+/// sub-albums. Nothing on disk changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderLink {
+    pub library_id: i64,
+    pub dir: String,
 }
 
 /// `POST /api/v1/albums`.
@@ -746,7 +758,11 @@ pub struct AlbumCreate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbumDetail {
     pub album: AlbumSummary,
+    /// Folder albums with sub-albums: only what's in the folder itself (each sub-album has its own).
     pub items: Vec<ItemSummary>,
+    /// The subfolders of a folder album that hold photos, as albums of their own.
+    #[serde(default)]
+    pub subalbums: Vec<AlbumSummary>,
 }
 
 /// `POST /api/v1/albums/{id}/items`.
