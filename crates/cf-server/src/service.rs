@@ -353,6 +353,15 @@ mod imp {
         open_firewall(listen);
         tray_at_sign_in(Some(&tray_command(install, listen.port())));
         let started = service.start::<&str>(&[]);
+        if started.is_ok() {
+            // Wait (up to 30 s) until it answers, so the page Cloudform-Setup.exe opens next loads the first time.
+            for _ in 0..60 {
+                if supervisor::healthy(listen, version) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
         match started {
             Ok(()) => println!(
                 "Cloudform is installed and running. Open http://localhost:{}/ to finish setup.",
