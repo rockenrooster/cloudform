@@ -202,13 +202,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
       - name: Test the installer (silent install, the service answers, silent uninstall)
         if: steps.sign.outputs.publish == 'true'
+        timeout-minutes: 15
         shell: pwsh
         run: |
-          $setup = Start-Process dist\Cloudform-Setup.exe -Wait -PassThru `
+          # Not Start-Process -Wait: in PowerShell 7 it also waits for everything setup starts, and the tray icon it
+          # starts runs until sign-out.
+          function Wait-Exit($p, $what) { if (-not $p.WaitForExit(600000)) { throw "$what took over 10 minutes" } }
+          $setup = Start-Process dist\Cloudform-Setup.exe -PassThru `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log"
-          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($setup.ExitCode)" }
+          $null = $setup.Handle  # (keeps the exit code readable after it ends)
+          Wait-Exit $setup 'setup'
           $app = "$env:ProgramFiles\Cloudform"
           Get-Content "$app\install.log" -ErrorAction SilentlyContinue
+          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($setup.ExitCode)" }
           foreach ($f in 'cloudform.exe', 'cloudform-tray.exe', 'cloudform.ico', 'unins000.exe',
                          "versions\$env:VERSION\cloudform.apk", "versions\$env:VERSION\ffmpeg\ffmpeg.exe") {
             if (-not (Test-Path "$app\$f")) { throw "setup left no $f" }
@@ -221,8 +227,10 @@ jobs:
           }
           if ($health.version -ne $env:VERSION) { throw "the installed service doesn't answer as $env:VERSION ($health)" }
           Write-Host "installed, and the service answers as Cloudform $($health.version)"
-          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          foreach ($i in 1..60) { if (-not (Test-Path "$app\unins000.exe")) { break }; Start-Sleep -Seconds 1 }
+          Wait-Exit (Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall'
+          # (The uninstaller hands over to a copy of itself in TEMP, which deletes unins000.exe last.)
+          foreach ($i in 1..180) { if (-not (Test-Path "$app\unins000.exe")) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path "$app\unins000.exe") { throw 'uninstall did not finish in 3 minutes' }
           if (Get-Service Cloudform -ErrorAction SilentlyContinue) { throw 'the service is still there after uninstall' }
           if (Test-Path "$app\versions") { throw 'files left behind after uninstall' }
           Write-Host 'uninstalled: the service and its files are gone'
