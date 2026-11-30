@@ -1,6 +1,6 @@
 name: ffmpeg download check
 
-# The release workflow ships ffmpeg from BtbN/FFmpeg-Builds; make sure that still works before a
+# The release workflow ships ffmpeg from FFmpeg-Builds (formerly BtbN); make sure that still works before a
 # release depends on it.
 on:
   push:
@@ -10,7 +10,7 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/ffmpeg-check.yml
   schedule:
-    - cron: '17 6 * * 1'  # weekly: BtbN changes its builds' file names now and then
+    - cron: '17 6 * * 1'  # weekly: FFmpeg-Builds changes its builds' file names now and then
   workflow_dispatch:
 
 jobs:
