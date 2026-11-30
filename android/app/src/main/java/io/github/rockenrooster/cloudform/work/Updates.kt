@@ -163,6 +163,15 @@ class InstallReceiver : BroadcastReceiver() {
 }
 
 /** After an update: reschedule work and drop the downloaded APK. */
+/** The phone restarted: reschedule, and carry on with a backlog a restart interrupted. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED || !ctx.graph.session.isPaired) return
+        Scheduler.ensure(ctx)
+        Scheduler.afterBoot(ctx)
+    }
+}
+
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return

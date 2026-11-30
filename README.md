@@ -107,6 +107,8 @@ bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, shar
 bash scripts/update-drill.sh           # supervisor: signed update, broken update rolls back
 bash scripts/identity-check.sh <dir>   # albums/hearts/links survive Explorer renames, restarts and a
                                        # deleted cache; run with <dir> on a normal drive and on a pool
+bash scripts/phone-reboot-test.sh <lib> # emulator/phone rebooted mid-upload: backup carries on by
+                                       # itself, every video arrives intact, once
 cargo +nightly fuzz run media_parsers  # fuzz the metadata/GPS parsers (CI runs it on Linux)
 ```
 

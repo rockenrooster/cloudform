@@ -253,6 +253,7 @@ object Scheduler {
     private const val PERIODIC = "backup-periodic"
     private const val MEDIA = "backup-media"
     private const val NOW = "backup-now"
+    private const val BOOT = "backup-after-boot"
     private const val UPDATES = "updates-daily"
     private const val UPDATE_NOW = "update-download"
     private const val JOB_BACKUP_NOW = 42
@@ -275,6 +276,18 @@ object Scheduler {
             UPDATES, ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<UpdateWorker>(1, TimeUnit.DAYS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()).build(),
+        )
+    }
+
+    /**
+     * After a reboot: a "Back up now" job doesn't survive one, so an interrupted backlog would wait
+     * for the next periodic run. Pick it up as soon as the backup conditions allow; uploads resume
+     * from where the PC's copy ends.
+     */
+    fun afterBoot(ctx: Context) {
+        WorkManager.getInstance(ctx).enqueueUniqueWork(
+            BOOT, ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<BackupWorker>().setConstraints(constraints(ctx.graph.settings).build()).build(),
         )
     }
 
@@ -336,7 +349,7 @@ object Scheduler {
 
     fun cancelAll(ctx: Context) {
         val wm = WorkManager.getInstance(ctx)
-        listOf(PERIODIC, MEDIA, NOW, UPDATES, UPDATE_NOW).forEach(wm::cancelUniqueWork)
+        listOf(PERIODIC, MEDIA, NOW, BOOT, UPDATES, UPDATE_NOW).forEach(wm::cancelUniqueWork)
         if (Build.VERSION.SDK_INT >= 34) ctx.getSystemService(JobScheduler::class.java).cancel(JOB_BACKUP_NOW)
     }
 }

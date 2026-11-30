@@ -19,7 +19,7 @@ for m in re.finditer(r"<node [^>]*>", xml):
     b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
     if b: nodes.append((labels, tuple(map(int, b.groups()))))
 # Exact label first (a button named "Allow"), then any label containing the text.
-hit = next((bb for ls, bb in nodes if want in ls), None) or next((bb for ls, bb in nodes if any(want in l for l in ls)), None)
+hit = next((bb for ls, bb in nodes if want in [l.strip() for l in ls]), None) or next((bb for ls, bb in nodes if any(want in l for l in ls)), None)
 if hit: print((hit[0] + hit[2]) // 2, (hit[1] + hit[3]) // 2)
 ' "$1" <<<"$xml")
   if [[ -z "$b" ]]; then echo "tap_text: \"$1\" not on screen" >&2; return 1; fi

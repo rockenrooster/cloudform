@@ -45,6 +45,8 @@ dependencies {
 val benchmarkOutputs = layout.buildDirectory.dir("outputs/connected_android_test_additional_output")
 tasks.register("verifyFrameGate") {
     description = "Fails when a FrameTimingMetric benchmark has P95 frameOverrunMs > 0."
+    // Read the results only after the benchmark run copied them off the device.
+    mustRunAfter("connectedBenchmarkReleaseAndroidTest")
     val outputs = benchmarkOutputs
     doLast {
         val files = outputs.get().asFile.walkTopDown().filter { it.name.endsWith("benchmarkData.json") }.toList()
