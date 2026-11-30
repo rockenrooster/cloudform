@@ -55,7 +55,7 @@ impl Client {
             "x-cloudform",
             reqwest::header::HeaderValue::from_static("1"),
         );
-        let http = reqwest::Client::builder()
+        let http = crate::tls::configure(reqwest::Client::builder())
             .default_headers(headers)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(120))

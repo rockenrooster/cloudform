@@ -74,8 +74,11 @@ request bodies and long timeouts in it. Requests with forwarding headers from an
 as coming from outside your home. **Cloudform**: it gets and renews a Let's Encrypt certificate for
 your domain itself (forward port 443 to the PC; the installer opens it in Windows Firewall).
 
-Phones accept certificates from public authorities (Let's Encrypt and the like, which is what reverse
-proxies normally use); a self-signed or private-CA certificate won't work for backup.
+Phones trust what Android trusts: certificates from public authorities (Let's Encrypt and the like,
+which is what reverse proxies normally use), and your own CA once it's installed on the phone
+(Settings → Security → More security settings → Encryption & credentials → Install a certificate →
+CA certificate). A certificate the phone doesn't trust shows as such when pairing, not as "can't
+reach".
 
 Every account signs in with its password and a code from an authenticator app such as Google
 Authenticator; a new account sets it up at its first sign-in (from a browser at home).

@@ -29,6 +29,7 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        TlsInit.install(this)
         graph = Graph(this)
         Notifications.createChannels(this)
         graph.session.restore()

@@ -24,3 +24,7 @@ cf-proto.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+rustls-platform-verifier = "0.7"

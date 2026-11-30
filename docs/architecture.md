@@ -115,6 +115,12 @@ listen port and 443 in Windows Firewall.
 Phones learn every address of the server (`alt_urls`: the public address and the home-network
 address) and fail over between them, so backup keeps working away from home.
 
+The phone's Rust core checks certificates with Android's own verifier (rustls-platform-verifier,
+set up by `TlsInit` at app start), so the phone's certificate store applies, including user-installed
+CAs (the app's network security config allows them). The public roots built into the app are
+accepted too, as a fallback if the platform check isn't available. A certificate error is reported as
+`CoreError::Untrusted` with the reason, stops the backup run like a network error, and isn't retried.
+
 ## Alerts
 
 Health items that need attention become alerts, which phones show as notifications. Sign-ins from a

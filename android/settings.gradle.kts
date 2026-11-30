@@ -23,6 +23,10 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
+        // The Kotlin half of rustls-platform-verifier (Rust certificate checks via Android's verifier).
+        maven("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/") {
+            content { includeGroup("org.rustls") }
+        }
     }
 }
 

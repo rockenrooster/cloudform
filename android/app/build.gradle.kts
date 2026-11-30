@@ -167,7 +167,15 @@ androidComponents {
 
 tasks.named("preBuild") { dependsOn(rustAndroid) }
 
+// Must match the rustls-platform-verifier-android crate the Rust core was built with.
+val rustlsVerifierVersion: String = rootDir.resolve("../Cargo.lock").readLines().let { lines ->
+    val i = lines.indexOfFirst { it.trim() == "name = \"rustls-platform-verifier-android\"" }
+    require(i >= 0) { "rustls-platform-verifier-android not found in Cargo.lock" }
+    lines[i + 1].substringAfter('"').substringBefore('"')
+}
+
 dependencies {
+    implementation("org.rustls:rustls-platform-verifier:$rustlsVerifierVersion")
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)

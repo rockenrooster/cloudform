@@ -6,6 +6,7 @@ pub mod client;
 pub mod error;
 pub mod hash;
 pub mod store;
+pub mod tls;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

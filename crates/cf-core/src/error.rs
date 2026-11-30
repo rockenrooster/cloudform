@@ -14,6 +14,12 @@ pub enum CoreError {
     },
     #[error("Can't reach the server: {0}")]
     Network(String),
+    /// The server's HTTPS certificate isn't trusted here; retrying won't help.
+    #[error(
+        "This phone doesn't trust the HTTPS certificate of {0}. Use one from a public authority \
+         such as Let's Encrypt, or install your CA certificate on the phone."
+    )]
+    Untrusted(String),
     #[error("{0}")]
     Io(String),
     #[error("{0}")]
@@ -65,8 +71,35 @@ impl From<rusqlite::Error> for CoreError {
 
 impl From<reqwest::Error> for CoreError {
     fn from(e: reqwest::Error) -> Self {
-        CoreError::Network(e.to_string())
+        match untrusted_certificate(&e) {
+            Some(why) => CoreError::Untrusted(match e.url() {
+                Some(u) => format!("{} ({why})", u.origin().ascii_serialization()),
+                None => why,
+            }),
+            None => CoreError::Network(e.to_string()),
+        }
     }
+}
+
+/// The certificate problem behind a failed request, if that's what it was.
+fn untrusted_certificate(e: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let mut cur = Some(e);
+    while let Some(err) = cur {
+        if let Some(
+            t @ (rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented),
+        ) = err.downcast_ref::<rustls::Error>()
+        {
+            return Some(t.to_string());
+        }
+        // `io::Error::source` skips the error it wraps, so step into that instead.
+        cur = match err.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            None => err.source(),
+        };
+    }
+    None
 }
 
 impl From<serde_json::Error> for CoreError {
@@ -76,3 +109,37 @@ impl From<serde_json::Error> for CoreError {
 }
 
 pub type Result<T, E = CoreError> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::untrusted_certificate;
+
+    #[derive(Debug)]
+    struct Outer(std::io::Error);
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("request failed")
+        }
+    }
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn finds_certificate_errors_inside_io_errors() {
+        // As reqwest reports it: io::Error(Other) around io::Error(InvalidData) around rustls.
+        let tls = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        let e = Outer(std::io::Error::other(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            tls,
+        )));
+        assert!(untrusted_certificate(&e).unwrap().contains("UnknownIssuer"));
+        let refused = Outer(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "refused",
+        ));
+        assert!(untrusted_certificate(&refused).is_none());
+    }
+}

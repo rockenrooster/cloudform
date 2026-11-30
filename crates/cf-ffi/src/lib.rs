@@ -926,3 +926,21 @@ pub fn hash_fd(fd: i32) -> R<String> {
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
+
+/// Called once by the app at start (`TlsInit.init(context)`): lets certificate checks ask Android,
+/// so CAs trusted on the phone work too. Without it, the built-in public roots still apply.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_rockenrooster_cloudform_TlsInit_init<'caller>(
+    mut unowned_env: jni::EnvUnowned<'caller>,
+    _class: jni::objects::JClass<'caller>,
+    context: jni::objects::JObject<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            rustls_platform_verifier::android::init_with_env(env, context)?;
+            cf_core::tls::platform_ready();
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}

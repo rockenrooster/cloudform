@@ -213,7 +213,7 @@ impl Engine<'_> {
                     {
                         return Err(e);
                     }
-                    Err(CoreError::Network(m)) => return Err(CoreError::Network(m)),
+                    Err(e @ (CoreError::Network(_) | CoreError::Untrusted(_))) => return Err(e),
                     Err(CoreError::Gone(_)) => self.store.drop_queued(&q.item.local_id)?,
                     Err(e) => {
                         if e.is(codes::HASH_MISMATCH) {

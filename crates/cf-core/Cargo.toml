@@ -20,6 +20,12 @@ blake3.workspace = true
 url.workspace = true
 tracing.workspace = true
 futures.workspace = true
+# Same rustls as reqwest: certificate errors are told apart from "can't reach" by type.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-platform-verifier = "0.7"
+webpki-roots = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
