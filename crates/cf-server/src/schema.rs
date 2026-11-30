@@ -217,6 +217,23 @@ CREATE TABLE path_ids (
 );
 CREATE INDEX path_ids_uid ON path_ids(uid);
 "#,
+    r#"
+-- Who uploaded a file from a browser (phone backups are known from the ledger): each account may
+-- delete what it added; admins may delete anything.
+CREATE TABLE file_owners (
+  library_id INTEGER NOT NULL,
+  rel_path TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (library_id, rel_path)
+);
+
+-- 1 when this device's upload put the file there; 0 when the server already had it (the phone
+-- only matched it). Only a file a phone added counts as that account's own.
+ALTER TABLE ledger ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+UPDATE ledger SET added = 1 WHERE EXISTS (
+  SELECT 1 FROM uploads u WHERE u.kind = 'backup' AND u.device_id = ledger.device_id
+    AND u.hash = ledger.hash AND u.result_status = 'committed');
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

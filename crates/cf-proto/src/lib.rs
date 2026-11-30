@@ -837,17 +837,24 @@ pub struct MoveRequest {
     pub dest: String,
 }
 
-/// `POST /api/v1/files/delete`: moves to the trash folder on the same drive.
+/// `POST /api/v1/files/delete`: moves to the trash folder on the same drive. Admins may delete
+/// anything; everyone else only what they added (phone backups, browser uploads).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteRequest {
     pub library_id: i64,
     pub paths: Vec<String>,
+    /// Only report which paths this account may not delete; nothing moves.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// Answer to [`DeleteRequest`]: the Trash entries made, so the move can be undone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteResult {
     pub trash_ids: Vec<i64>,
+    /// Dry run: the paths this account may not delete (someone else added them).
+    #[serde(default)]
+    pub refused: Vec<String>,
 }
 
 /// `POST /api/v1/backup/trash` (paired phone): moves photos this phone backed up in the last

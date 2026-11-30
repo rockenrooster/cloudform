@@ -91,6 +91,11 @@ file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 Deletes are rare and deliberate (normally done on the PC itself, or a mistaken picture on a phone),
 so every path is guarded:
 
+- Who: admins may delete anything in a writable library. Everyone else may delete only what they
+  added: files one of their phones uploaded (the ledger's `added` flag; a phone that only matched a
+  file the PC already had doesn't own it) and their browser uploads (`file_owners`). A folder is
+  theirs when every file in it is. Cloudform's own moves and renames carry these records along. The
+  Trash page shows family accounts only what they deleted, and only they or an admin restore it.
 - Nothing in a library is deleted outright: files go to `.cloudform\trash` on their own drive and
   are removed for good only after the retention period (Settings → Backups, 30 days by default) or
   when an admin deletes one early from the Trash page.
@@ -99,11 +104,12 @@ so every path is guarded:
   Enter, a double click or a quick tap can't confirm it. Deleting an account, which can't be undone,
   also asks for the username to be typed.
 - Moving to the Trash and taking photos out of an album offer Undo right after
-  (`/files/delete` answers with the Trash entries to restore).
+  (`/files/delete` answers with the Trash entries to restore). Before asking, the web app does a
+  dry run, so the confirmation lists only what this account may delete and says what stays.
 - Delete buttons sit apart from the other actions, behind a divider.
 - Phones: the viewer's Delete (top bar, away from Share and Favorite) shows only on photos this
-  phone backed up, and the server (`/backup/trash`) allows it only for ones it received from that
-  phone in the last 30 days, so a lost phone can't empty the library. The PC's copy goes to its
+  phone backed up, and the server (`/backup/trash`) allows it only for files that phone uploaded
+  itself in the last 30 days, so a lost phone can't empty the library. The PC's copy goes to its
   Trash; then Android asks before the phone's own copy goes to the phone's trash. Free up space
   removes only phone copies the PC has just re-verified.
 

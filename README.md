@@ -14,7 +14,8 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
   locations are stripped unless you allow them; chat apps show a preview.
 - **Careful deletes:** deleted files wait in a Trash folder on their own drive (30 days), every
   delete asks first and shows what it affects, its button works only after a second, and Undo is
-  offered right after. A phone can delete only a mistaken picture it backed up in the last 30 days.
+  offered right after. Each account deletes only what it added (admins anything), and a phone
+  only a mistaken picture it backed up in the last 30 days.
 - **Low admin:** one Windows service with SQLite built in, a health page and phone alerts, nightly
   state snapshots, and seamless signed updates for the server, web app and phone app with
   automatic rollback.

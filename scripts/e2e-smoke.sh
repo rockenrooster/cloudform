@@ -223,6 +223,55 @@ echo "$OUT" | grep -q "trashed $MUID (local copy: .*$MIS)" || fail "phone delete
 curl -sf "${C[@]}" "$S/api/v1/trash" | J "assert any(t['original_path']=='2024/$MIS' for t in d), d" || fail "phone delete must go to the Trash"
 pass "a phone deletes only its own recent backups, into the Trash"
 
+# Each account deletes only what it added (its phones' backups, its browser uploads); admins delete
+# anything. A phone that only matched a photo the PC already had doesn't own it.
+K=(-b "$WORK/kid.txt" -c "$WORK/kid.txt" -H "x-cloudform: 1")
+KSECRET=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}' | J "print(d['secret'])" | tr -d '\r')
+read -r _ KCODE < <(python "$ROOT/scripts/totp.py" "$KSECRET" -1 | tr -d '\r')
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$KCODE\"}" >/dev/null || fail "kid's authenticator setup"
+KLINK=$(curl -sf "${K[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])" | tr -d '\r')
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" pair "$KLINK" --name "Kid Phone" >/dev/null || fail "pair kid's phone"
+OREL=2023/IMG_20240101_100000.jpg   # the owner's photo; kid's phone has the same file
+mkdir -p "$WORK/kidphone/DCIM"; cp "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$WORK/kidphone/DCIM/"
+python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(200000))" "$WORK/kidphone/DCIM/VID_20261104_100000.mp4"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 1, already there 1," || fail "kid's backup: $OUT"
+KREL=2026/VID_20261104_100000.mp4
+[[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's backup should be at $KREL"
+sleep 2
+KDEL() { curl -s -o "$WORK/kdel.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "$1"; }
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KREL\",\"$OREL\",\"2026\"],\"dry_run\":true}") == 200 ]] \
+  && J "assert sorted(d['refused'])==sorted(['$OREL','2026']) and d['trash_ids']==[], d" <"$WORK/kdel.json" \
+  || fail "kid may delete only what kid added: $(cat "$WORK/kdel.json")"
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$OREL\"]}") == 403 ]] || fail "kid deleted the owner's photo"
+[[ -f "$WORK/lib/Media/$OREL" ]] || fail "a refused delete moved the owner's photo"
+OUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2023" | J "print([i['uid'] for i in d['items'] if i['path']=='$OREL'][0])" | tr -d '\r')
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash "$OUID" >/dev/null 2>&1 && fail "a phone that only matched a photo deleted it"
+[[ -f "$WORK/lib/Media/$OREL" ]] || fail "the owner's photo is gone"
+# The admin moves kid's video in Cloudform: it stays kid's.
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/mkdir" -d '{"library_id":1,"path":"2026","name":"Kids"}' >/dev/null || fail "mkdir"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"$KREL\"],\"dest\":\"2026/Kids\"}" >/dev/null || fail "move"
+KREL=2026/Kids/VID_20261104_100000.mp4
+[[ -f "$WORK/lib/Media/$KREL" ]] || fail "move: $KREL"
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"2026/Kids\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==[], d" <"$WORK/kdel.json" \
+  || fail "kid's own folder (moved by the admin) should be kid's to delete: $(cat "$WORK/kdel.json")"
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"2026/Kids\"]}") == 200 ]] || fail "kid's delete: $(cat "$WORK/kdel.json")"
+KTID=$(J "assert len(d['trash_ids'])==1, d; print(d['trash_ids'][0])" <"$WORK/kdel.json" | tr -d '\r')
+curl -sf "${K[@]}" "$S/api/v1/trash" | J "assert [t['original_path'] for t in d]==['2026/Kids'], d" || fail "kid's Trash should show only what kid deleted"
+OTID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print([t['id'] for t in d if t['original_path']=='2024/$MIS'][0])" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X POST "$S/api/v1/trash/$OTID/restore") == 404 ]] || fail "kid restored the owner's Trash entry"
+curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KTID/restore" >/dev/null || fail "kid's undo"
+[[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's undo didn't put the video back"
+# A browser upload is its uploader's.
+UP=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d '{"library_id":1,"dir":"2026","name":"kid-note.txt","size":5}' | J "print(d['upload_id'])" | tr -d '\r')
+printf hello | curl -sf "${K[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @- "$S/api/v1/files/uploads/$UP?offset=0" >/dev/null || fail "kid's upload"
+KNOTE=$(curl -sf "${K[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "print(d['path'])" | tr -d '\r')
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==[], d" <"$WORK/kdel.json" \
+  || fail "kid's browser upload should be kid's to delete: $(cat "$WORK/kdel.json")"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":1,\"paths\":[\"$KREL\",\"$KNOTE\",\"$OREL\",\"2026\"],\"dry_run\":true}" \
+  | J "assert d['refused']==[], d" || fail "an admin may delete anything"
+pass "each account deletes only what it added, admins anything; family Trash shows only their own"
+
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
 # PC); a second name with no certificate shows the failure path.

@@ -39,7 +39,7 @@ copy of anything.
    at the top. Its PC copy lands in the Trash (restore it from the Trash page), and Android asks
    before moving the phone's copy to its own trash. The bin shows only on photos that phone backed
    up and works for 30 days after the backup; anything else is deleted from a browser, into the
-   same Trash.
+   same Trash. Family accounts can delete only what they added; you, as admin, anything.
 8. Don't use Free up space on the phone during the trial.
 
 ## Install

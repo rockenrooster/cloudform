@@ -730,9 +730,10 @@ pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResu
             let tx = c.transaction()?;
             let now = now_ms();
             tx.execute(
-                "INSERT INTO ledger(device_id, hash, size, library_id, rel_path, local_id, received_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(device_id, hash) DO UPDATE SET rel_path = excluded.rel_path",
-                params![device_id, hash2, size, lib_id, rel2, local_id, now],
+                "INSERT INTO ledger(device_id, hash, size, library_id, rel_path, local_id, received_at, added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(device_id, hash) DO UPDATE SET rel_path = excluded.rel_path, added = MAX(added, excluded.added)",
+                params![device_id, hash2, size, lib_id, rel2, local_id, now, st == "committed"],
             )?;
             tx.execute(
                 "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = ?4, updated_at = ?2 WHERE id = ?1",
@@ -777,13 +778,18 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
     let hash = full_hash(&u.id, &tmp, u.size).await?;
     let dir = u.dir.clone().unwrap_or_default();
     let (_, rel) = place(app, &lib, &tmp, &dir, &u.name, None, None, u.size).await?;
-    let (id2, rel2) = (u.id.clone(), rel.clone());
+    let (id2, rel2, lib_id, owner) = (u.id.clone(), rel.clone(), lib.id, caller.user.id);
     app.state
         .write(move |c| {
             let now = now_ms();
             c.execute(
                 "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = 'committed', updated_at = ?2 WHERE id = ?1",
                 params![id2, now, rel2],
+            )?;
+            // Whoever uploaded a file may delete it again (admins can delete anything).
+            c.execute(
+                "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
+                params![lib_id, rel2, owner],
             )?;
             Ok(())
         })

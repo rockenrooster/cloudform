@@ -4,7 +4,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, fileUrl } from '#lib/api.ts';
-	import { download, trashed } from '#lib/actions.ts';
+	import { deletable, download, NOT_YOURS, staying, trashed } from '#lib/actions.ts';
 	import { encPath, fmtBytes, fmtDateTime, joinPath, plural } from '#lib/format.ts';
 	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
 	import { enqueue } from '#lib/uploads.svelte.ts';
@@ -86,14 +86,27 @@
 		if (name && name !== e.name) act(() => api.rename({ library_id: L!.library_id, path: pathOf(e), new_name: name }), 'Renamed');
 	}
 
-	async function trash(list: FileEntry[]) {
+	async function trash(picked: FileEntry[]) {
+		let list: FileEntry[];
+		try {
+			const ok = new Set(await deletable(L!.library_id, picked.map(pathOf)));
+			list = picked.filter((e) => ok.has(pathOf(e)));
+		} catch (e) {
+			report(e);
+			return;
+		}
+		if (!list.length) {
+			toast(NOT_YOURS, { kind: 'error' });
+			return;
+		}
 		const one = list.length === 1;
 		const ok = await confirmDialog({
 			title: `Move ${one ? `“${list[0].name}”` : plural(list.length, 'item')} to the Trash?`,
 			body:
 				`${one ? 'It goes' : 'They go'} to the Trash folder on the same drive. You can undo this right after, or restore ` +
 				`${one ? 'it' : 'them'} from the Trash page until ${one ? 'it expires' : 'they expire'}.` +
-				(list.some((e) => e.is_dir) ? ' Folders go with everything inside them.' : ''),
+				(list.some((e) => e.is_dir) ? ' Folders go with everything inside them.' : '') +
+				staying(0, picked.length - list.length),
 			items: list.map((e) => ({ name: e.is_dir ? `${e.name}/` : e.name, uid: e.uid ?? undefined, v: e.thumb_v ?? 0 })),
 			confirm: `Move ${plural(list.length, 'item')} to Trash`,
 			danger: true

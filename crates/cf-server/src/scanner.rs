@@ -576,6 +576,7 @@ async fn carry_over(
 /// Rewrites the paths of rows at `from` (a file) or below it (a folder) to `to`, keeping uids,
 /// and records the new places so they survive a cache rebuild.
 async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()> {
+    repath(app, lib_id, from, to).await?;
     let (app2, from, to) = (app.clone(), from.to_string(), to.to_string());
     let moved = app
         .cache
@@ -608,6 +609,26 @@ async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<
         })
         .await?;
     remap(app, lib_id, moved).await
+}
+
+/// Keeps the records kept by path (backups in the ledger, browser uploads' owners) on files that
+/// moved, so the phone that sent one, or whoever uploaded it, can still verify or delete it.
+async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()> {
+    let (from, to) = (from.to_string(), to.to_string());
+    app.state
+        .write(move |c| {
+            for table in ["ledger", "file_owners"] {
+                c.execute(
+                    &format!(
+                        "UPDATE OR REPLACE {table} SET rel_path = ?3 || substr(rel_path, length(?2) + 1)
+                         WHERE library_id = ?1 AND (rel_path = ?2 OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')"
+                    ),
+                    params![lib_id, from, to],
+                )?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 /// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
@@ -660,7 +681,10 @@ pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
 /// Origin device of files that came through backup, by path.
 fn ledger_origins(app: &App, lib_id: i64) -> Result<HashMap<String, i64>> {
     app.state.read_blocking(|c| {
-        let mut st = c.prepare("SELECT rel_path, device_id FROM ledger WHERE library_id = ?1")?;
+        // Rows that added the file come last, so they win over phones that only matched it.
+        let mut st = c.prepare(
+            "SELECT rel_path, device_id FROM ledger WHERE library_id = ?1 ORDER BY added",
+        )?;
         let rows = st.query_map([lib_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;

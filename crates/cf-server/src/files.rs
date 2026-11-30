@@ -304,6 +304,18 @@ async fn delete_files(
     if rels.iter().any(|r| r.is_empty()) {
         return Err(AppError::bad("The library root can't be deleted."));
     }
+    let refused = not_theirs(&app, &caller, &lib, &rels).await?;
+    if r.dry_run {
+        return Ok(Json(DeleteResult {
+            trash_ids: vec![],
+            refused,
+        }));
+    }
+    if !refused.is_empty() {
+        return Err(AppError::forbidden(
+            "You can delete only photos and files you added. An admin can delete the others.",
+        ));
+    }
     let mut trash_ids = vec![];
     for rel in rels {
         if let Some(id) = trash_one(&app, &lib, &rel, caller.user.id).await? {
@@ -317,7 +329,73 @@ async fn delete_files(
             .await;
         }
     }
-    Ok(Json(DeleteResult { trash_ids }))
+    Ok(Json(DeleteResult {
+        trash_ids,
+        refused: vec![],
+    }))
+}
+
+/// Which of `rels` this caller may not delete. Admins may delete anything; everyone else only
+/// what they added: backed up from one of their phones (not just matched to a file the PC already
+/// had) or uploaded from their browser. A folder is theirs when every file in it is.
+async fn not_theirs(
+    app: &Arc<App>,
+    caller: &crate::auth::Caller,
+    lib: &Library,
+    rels: &[String],
+) -> ApiResult<Vec<String>> {
+    if caller.user.is_admin {
+        return Ok(vec![]);
+    }
+    let mut refused = vec![];
+    for rel in rels {
+        let p = safe_join(&lib.path, rel)?;
+        if !p.exists() {
+            continue;
+        }
+        let files: Vec<String> = if p.is_dir() {
+            walkdir::WalkDir::new(&p)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .filter_map(|e| library::rel_of(&lib.path, e.path()))
+                .collect()
+        } else {
+            vec![rel.clone()]
+        };
+        let owned = added_by(app, lib.id, caller.user.id, rel).await?;
+        if !files.iter().all(|f| owned.contains(f)) {
+            refused.push(rel.clone());
+        }
+    }
+    Ok(refused)
+}
+
+/// Paths at or below `rel` that `user` added: uploads committed by one of their phones, or
+/// browser uploads of theirs.
+async fn added_by(
+    app: &Arc<App>,
+    lib_id: i64,
+    user: i64,
+    rel: &str,
+) -> ApiResult<std::collections::HashSet<String>> {
+    let rel = rel.to_string();
+    Ok(app
+        .state
+        .read(move |c| {
+            let mut st = c.prepare(
+                "SELECT l.rel_path FROM ledger l JOIN devices d ON d.id = l.device_id
+                   WHERE l.library_id = ?1 AND d.user_id = ?3 AND l.added = 1
+                     AND (l.rel_path = ?2 OR substr(l.rel_path, 1, length(?2) + 1) = ?2 || '/')
+                 UNION
+                 SELECT rel_path FROM file_owners
+                   WHERE library_id = ?1 AND user_id = ?3
+                     AND (rel_path = ?2 OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')",
+            )?;
+            let rows = st.query_map(params![lib_id, rel, user], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await?)
 }
 
 /// How far back a phone may delete what it backed up itself (a mistaken picture). A lost phone
@@ -358,7 +436,7 @@ async fn phone_trash(
             .state
             .read(move |c| {
                 Ok(c.query_row(
-                    "SELECT local_id FROM ledger WHERE device_id = ?1 AND library_id = ?2 AND rel_path = ?3 AND received_at >= ?4",
+                    "SELECT local_id FROM ledger WHERE device_id = ?1 AND library_id = ?2 AND rel_path = ?3 AND received_at >= ?4 AND added = 1",
                     params![device, lib_id, rel2, since],
                     |r| r.get(0),
                 )
@@ -429,14 +507,20 @@ async fn upload_commit(
     Ok(Json(ingest::commit_file(&app, &caller, &id).await?))
 }
 
+/// The Trash: admins see everything in it; everyone else what they deleted themselves.
 async fn trash(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<TrashEntry>>> {
     let libs = caller.lib_sql();
+    let mine = if caller.user.is_admin {
+        String::new()
+    } else {
+        format!(" AND deleted_by = {}", caller.user.id)
+    };
     let keep = app.settings().trash_retention_days as i64 * 24 * 3600 * 1000;
     Ok(Json(
         app.state
             .read(move |c| {
                 let mut st = c.prepare(&format!(
-                    "SELECT id, library_id, original_path, is_dir, size, deleted_at FROM trash WHERE library_id IN ({libs}) ORDER BY deleted_at DESC"
+                    "SELECT id, library_id, original_path, is_dir, size, deleted_at FROM trash WHERE library_id IN ({libs}){mine} ORDER BY deleted_at DESC"
                 ))?;
                 let rows = st.query_map([], |r| {
                     let deleted_at: i64 = r.get(5)?;
@@ -456,22 +540,32 @@ async fn trash(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<TrashEntry
     ))
 }
 
-async fn trash_row(app: &Arc<App>, id: i64) -> ApiResult<(i64, String, String)> {
-    app.state
+/// A Trash entry as (library, original path, trash path). Not admins: only what they deleted.
+async fn trash_row(
+    app: &Arc<App>,
+    caller: &crate::auth::Caller,
+    id: i64,
+) -> ApiResult<(i64, String, String)> {
+    let (lib_id, original, trash_path, deleted_by): (i64, String, String, Option<i64>) = app
+        .state
         .read(move |c| {
             Ok(c.query_row(
-                "SELECT library_id, original_path, trash_path FROM trash WHERE id = ?1",
+                "SELECT library_id, original_path, trash_path, deleted_by FROM trash WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?)
         })
         .await?
-        .ok_or_else(|| AppError::not_found("That item isn't in the trash."))
+        .ok_or_else(|| AppError::not_found("That item isn't in the trash."))?;
+    if !caller.user.is_admin && deleted_by != Some(caller.user.id) {
+        return Err(AppError::not_found("That item isn't in the trash."));
+    }
+    Ok((lib_id, original, trash_path))
 }
 
 async fn restore(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    let (lib_id, original, trash_path) = trash_row(&app, id).await?;
+    let (lib_id, original, trash_path) = trash_row(&app, &caller, id).await?;
     let lib = writable(&app, &caller, lib_id).await?;
     let from = lib
         .path
@@ -512,7 +606,7 @@ async fn purge_one(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiR
             "Only the server owner can empty the trash early.",
         ));
     }
-    let (lib_id, _, trash_path) = trash_row(&app, id).await?;
+    let (lib_id, _, trash_path) = trash_row(&app, &caller, id).await?;
     let lib = writable(&app, &caller, lib_id).await?;
     purge_path(&lib, &trash_path)?;
     app.state

@@ -588,11 +588,15 @@ export interface MoveRequest {
 export interface DeleteRequest {
 	library_id: number;
 	paths: string[];
+	/** Only report which paths this account may not delete; nothing moves. */
+	dry_run?: boolean;
 }
 
 /** The Trash entries a delete made, so it can be undone. */
 export interface DeleteResult {
 	trash_ids: number[];
+	/** Dry run: the paths someone else added (only they or an admin can delete them). */
+	refused: string[];
 }
 
 export interface FileUploadStart {

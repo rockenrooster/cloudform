@@ -61,30 +61,61 @@ export async function download(urls: string[]) {
 
 export const isWritable = (libraryId: number) => !!page.data.me?.libraries.find((l) => l.id === libraryId)?.writable;
 
-/** Moves items to their drive's Trash folder (writable libraries only). */
+/** Of `paths` in one library, the ones this account may delete (its own; admins: any). */
+export async function deletable(library_id: number, paths: string[]) {
+	const { refused } = await api.deleteFiles({ library_id, paths, dry_run: true });
+	const no = new Set(refused);
+	return paths.filter((p) => !no.has(p));
+}
+
+/** Why some picked items stay, for the confirmation (read-only folders, someone else's). */
+export function staying(readOnly: number, others: number) {
+	return (
+		(readOnly ? ` ${plural(readOnly, 'item')} in read-only folders will stay where they are.` : '') +
+		(others ? ` ${plural(others, 'item')} someone else added will stay too: only they or an admin can delete ${others === 1 ? 'it' : 'them'}.` : '')
+	);
+}
+
+export const NOT_YOURS = 'You can delete only photos and files you added. An admin can delete the others.';
+
+/** Moves items to their drive's Trash folder: writable libraries only, and only this account's own
+ * photos unless it's an admin. */
 export async function trashItems(items: ItemSummary[]) {
 	const writable = items.filter((it) => isWritable(it.library_id));
-	const skipped = items.length - writable.length;
 	if (!writable.length) {
 		toast("These are in read-only folders, so they can't be deleted from Cloudform.", { kind: 'error' });
 		return false;
 	}
+	const mine: ItemSummary[] = [];
+	try {
+		for (const [library_id, its] of Map.groupBy(writable, (it) => it.library_id)) {
+			const ok = new Set(await deletable(library_id, its.map((it) => it.path)));
+			mine.push(...its.filter((it) => ok.has(it.path)));
+		}
+	} catch (e) {
+		report(e);
+		return false;
+	}
+	if (!mine.length) {
+		toast(NOT_YOURS, { kind: 'error' });
+		return false;
+	}
 	const ok = await confirmDialog({
-		title: `Move ${plural(writable.length, 'item')} to the Trash?`,
+		title: `Move ${plural(mine.length, 'item')} to the Trash?`,
 		body:
 			'They go to the Trash folder on their own drive. You can undo this right after, or restore them from the Trash page until they expire.' +
-			(skipped ? ` ${plural(skipped, 'item')} in read-only folders will stay where they are.` : ''),
-		items: writable.map((it) => ({ name: it.path.split('/').pop() ?? it.path, uid: it.uid, v: it.thumb_v })),
-		confirm: `Move ${plural(writable.length, 'item')} to Trash`,
+			staying(items.length - writable.length, writable.length - mine.length),
+		items: mine.map((it) => ({ name: it.path.split('/').pop() ?? it.path, uid: it.uid, v: it.thumb_v })),
+		confirm: `Move ${plural(mine.length, 'item')} to Trash`,
 		danger: true
 	});
 	if (!ok) return false;
 	const ids: number[] = [];
 	try {
-		for (const [library_id, its] of Map.groupBy(writable, (it) => it.library_id)) {
+		for (const [library_id, its] of Map.groupBy(mine, (it) => it.library_id)) {
 			ids.push(...(await api.deleteFiles({ library_id, paths: its.map((it) => it.path) })).trash_ids);
 		}
-		trashed(ids, `Moved ${plural(writable.length, 'item')} to the Trash`);
+		trashed(ids, `Moved ${plural(mine.length, 'item')} to the Trash`);
 		await invalidateAll();
 		return true;
 	} catch (e) {
