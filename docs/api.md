@@ -71,7 +71,8 @@ request isn't a browser at home (where it gets a session that can only set one u
 
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
-| GET | `/api/v1/libraries` | S | → `LibraryInfo[]` (only granted ones; `path` only for admins) |
+| GET | `/api/v1/libraries` | S | → `LibraryInfo[]` (only the ones the caller sees; `path` and `group_ids` only for admins) |
+| GET | `/api/v1/admin/libraries` | A | → `LibraryInfo[]` (every library, groups the admin isn't in too) |
 | POST | `/api/v1/admin/libraries` | A | `NewLibrary` → `LibraryInfo` |
 | PATCH | `/api/v1/admin/libraries/{id}` | A | `LibraryPatch` → `LibraryInfo` |
 | DELETE | `/api/v1/admin/libraries/{id}` | A | → 204 (files untouched) |
@@ -80,6 +81,10 @@ request isn't a browser at home (where it gets a session that can only set one u
 | POST | `/api/v1/admin/users` | A | `NewUser` → `AdminUser` |
 | PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` (`backup_dir`: any folder for their phones, paired ones too, `""` = default; outside the libraries it becomes a new library granted to them) |
 | DELETE | `/api/v1/admin/users/{id}` | A | → 204 |
+| GET | `/api/v1/admin/groups` | A | → `Group[]` |
+| POST | `/api/v1/admin/groups` | A | `GroupPatch` (name required) → `Group` (`backup_dir`: inside one of the group's libraries, or outside every library: it becomes one of the group's) |
+| PATCH | `/api/v1/admin/groups/{id}` | A | `GroupPatch` → `Group` (phones whose destination changes move with it) |
+| DELETE | `/api/v1/admin/groups/{id}` | A | → 204 (its libraries go back to admins and ticked accounts) |
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |

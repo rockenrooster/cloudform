@@ -97,32 +97,45 @@ fn load_upload(c: &rusqlite::Connection, id: &str) -> anyhow::Result<Option<Uplo
     .optional()?)
 }
 
-struct DeviceDest {
+pub(crate) struct DeviceDest {
     name: String,
-    library: Library,
+    pub(crate) library: Library,
     template: String,
 }
 
-async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<DeviceDest> {
+pub(crate) async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<DeviceDest> {
     let default_lib = app.settings().backup.default_library_id;
     app.state
         .read(move |c| {
-            let (name, lib_id, template, user_lib): (String, Option<i64>, String, Option<i64>) =
-                c.query_row(
-                    "SELECT d.name, d.dest_library_id, d.dest_template, u.backup_library_id
-                       FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1",
-                    [device_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?;
+            let (name, lib_id, template, user_id): (String, Option<i64>, String, i64) = c.query_row(
+                "SELECT name, dest_library_id, dest_template, user_id FROM devices WHERE id = ?1",
+                [device_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            let own = match lib_id {
+                Some(l) => Some(l),
+                None => crate::groups::own_dest(c, user_id)?.map(|d| d.0),
+            };
             let libs = library::all(c)?;
-            // A phone (or its account) with a folder of its own never spills into another library:
-            // if that one turned read-only, backups pause instead.
-            let library = match lib_id.or(user_lib) {
+            // A phone (or its account, or its group) with a folder of its own never spills into
+            // another library: if that one turned read-only, backups pause instead.
+            let library = match own {
                 Some(id) => libs.iter().find(|l| l.id == id).cloned(),
                 None => default_lib
                     .and_then(|id| libs.iter().find(|l| l.id == id && l.writable).cloned())
                     .or_else(|| libs.iter().find(|l| l.writable).cloned()),
             };
+            // Nor into another group's folder: they'd see these photos, and this account wouldn't.
+            if let Some(l) = &library
+                && !crate::groups::may_back_up_into(c, user_id, l.id)?
+            {
+                return Err(AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    codes::READ_ONLY,
+                    format!("Backups are paused: this phone's folder, \"{}\", belongs to a group this account isn't in. An admin can choose your group's folder in Settings → Groups on the PC.", l.name),
+                )
+                .into());
+            }
             if let Some(l) = library.as_ref().filter(|l| !l.writable) {
                 return Err(AppError::new(
                     StatusCode::SERVICE_UNAVAILABLE,

@@ -314,19 +314,19 @@ async fn curated(
 ) -> ApiResult<Vec<AlbumSummary>> {
     let (uid, admin) = (caller.user.id, caller.user.is_admin);
     let libs = caller.lib_sql();
-    let rows: Vec<(i64, String, Option<String>, String)> = app
+    let rows: Vec<(i64, String, Option<String>, String, i64)> = app
         .state
         .read(move |c| {
             let mut st = c.prepare(
-                "SELECT a.id, a.name, a.cover_uid, u.display_name FROM albums a JOIN users u ON u.id = a.owner_id
+                "SELECT a.id, a.name, a.cover_uid, u.display_name, a.owner_id FROM albums a JOIN users u ON u.id = a.owner_id
                  WHERE (a.owner_id = ?1 OR ?2) AND (?3 IS NULL OR a.id = ?3) ORDER BY a.updated_at DESC",
             )?;
-            let rows = st.query_map(params![uid, admin, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let rows = st.query_map(params![uid, admin, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
     let mut out = vec![];
-    for (id, name, cover_uid, owner) in rows {
+    for (id, name, cover_uid, owner, owner_id) in rows {
         let libs = libs.clone();
         let stats: (u64, Option<i64>, Option<i64>, Option<String>, Option<u32>) = app
             .cache
@@ -339,16 +339,25 @@ async fn curated(
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
+                // The cover too only from what the caller sees.
                 let cover: Option<(String, i64)> = match cover_uid {
-                    Some(cu) => c.query_row("SELECT uid, thumb_v FROM items WHERE uid = ?1", [cu], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
+                    Some(cu) => c
+                        .query_row(
+                            &format!("SELECT uid, thumb_v FROM items WHERE uid = ?1 AND library_id IN ({libs})"),
+                            [cu],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?,
                     None => None,
                 };
                 let cover = match cover {
                     Some(x) => Some(x),
                     None => c
                         .query_row(
-                            "SELECT i.uid, i.thumb_v FROM st.album_items ai JOIN items i ON i.uid = ai.uid WHERE ai.album_id = ?1
-                             ORDER BY i.taken_at DESC LIMIT 1",
+                            &format!(
+                                "SELECT i.uid, i.thumb_v FROM st.album_items ai JOIN items i ON i.uid = ai.uid
+                                 WHERE ai.album_id = ?1 AND i.library_id IN ({libs}) ORDER BY i.taken_at DESC LIMIT 1"
+                            ),
                             [id],
                             |r| Ok((r.get(0)?, r.get(1)?)),
                         )
@@ -357,6 +366,10 @@ async fn curated(
                 Ok((n as u64, s, e, cover.as_ref().map(|c| c.0.clone()), cover.map(|c| c.1 as u32)))
             })
             .await?;
+        // Admins see others' albums, but not ones made of photos they can't see (another group's).
+        if owner_id != uid && stats.0 == 0 {
+            continue;
+        }
         out.push(AlbumSummary {
             id: format!("c{id}"),
             kind: AlbumKind::Curated,

@@ -105,6 +105,11 @@
 					<p class="flex flex-wrap items-center gap-1.5 font-semibold">
 						{l.name}
 						{#if l.online}<span class="badge badge-ok">Connected</span>{:else}<span class="badge badge-error">Not connected</span>{/if}
+						{#each l.group_ids ?? [] as g (g)}
+							<a class="badge badge-primary" href="/settings/groups" title="Only this group's members see it">
+								<Icon name="shield" size={12} />{data.groups.find((x) => x.id === g)?.name ?? 'A group'} only
+							</a>
+						{/each}
 					</p>
 					<p class="truncate font-code text-caption text-muted" title={l.path ?? ''}>{l.path}</p>
 					<p class="hint mt-1">{plural(l.item_count, 'photo')} and videos{l.online ? '' : ' · plug the drive back in; backups to it are paused until then'}</p>

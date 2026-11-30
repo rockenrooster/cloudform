@@ -138,6 +138,8 @@ export const api = {
 
 	// Libraries and admin
 	libraries: () => get<T.LibraryInfo[]>('/libraries'),
+	/** Every library, for Settings (admins only; includes groups they aren't in). */
+	allLibraries: () => get<T.LibraryInfo[]>('/admin/libraries'),
 	addLibrary: (b: T.NewLibrary) => post<T.LibraryInfo>('/admin/libraries', b),
 	patchLibrary: (id: number, b: T.LibraryPatch) => patch<T.LibraryInfo>(`/admin/libraries/${id}`, b),
 	removeLibrary: (id: number) => del(`/admin/libraries/${id}`),
@@ -146,6 +148,10 @@ export const api = {
 	addUser: (b: T.NewUser) => post<T.AdminUser>('/admin/users', b),
 	patchUser: (id: number, b: T.UserPatch) => patch<T.AdminUser>(`/admin/users/${id}`, b),
 	deleteUser: (id: number) => del(`/admin/users/${id}`),
+	groups: () => get<T.Group[]>('/admin/groups'),
+	addGroup: (b: T.GroupPatch) => post<T.Group>('/admin/groups', b),
+	patchGroup: (id: number, b: T.GroupPatch) => patch<T.Group>(`/admin/groups/${id}`, b),
+	deleteGroup: (id: number) => del(`/admin/groups/${id}`),
 	settings: () => get<T.Settings>('/admin/settings'),
 	saveSettings: (b: T.Settings) => put<T.Settings>('/admin/settings', b),
 	health: () => get<T.HealthReport>('/admin/health'),

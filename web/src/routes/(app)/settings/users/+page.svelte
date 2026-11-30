@@ -13,6 +13,23 @@
 	let { data } = $props();
 	const meId = $derived(page.data.me!.user.id);
 	const libName = (id: number) => data.libraries.find((l) => l.id === id)?.name ?? `Library ${id}`;
+	const leaf = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1);
+	/** Folders in no group: the ones ticked per account. A group's folders are seen by its members only. */
+	const openLibs = $derived(data.libraries.filter((l) => !l.group_ids?.length));
+	const groupsOf = (id: number) => data.groups.filter((g) => g.member_ids.includes(id));
+	/** What an account sees outside its groups. */
+	function sees(u: AdminUser) {
+		if (u.user.is_admin) return openLibs.length ? 'Every folder outside groups' : '';
+		const own = u.library_ids.filter((id) => openLibs.some((l) => l.id === id));
+		return own.length ? own.map(libName).join(', ') : groupsOf(u.user.id).length ? '' : 'No folders';
+	}
+	/** The group whose folder an account's phones use: its only group, if that has one. */
+	const groupDest = (id: number) => {
+		const gs = groupsOf(id);
+		return gs.length === 1 && gs[0].backup_dir ? gs[0] : null;
+	};
+	/** Where an account's phones back up: its own folder, else its group's. */
+	const backsUpTo = (u: AdminUser) => u.backup_dir ?? groupDest(u.user.id)?.backup_dir ?? null;
 
 	let open = $state(false);
 	let editing = $state<AdminUser | null>(null);
@@ -129,13 +146,14 @@
 						{#if u.user.id === meId}<span class="badge">You</span>{/if}
 						{#if u.user.is_admin}<span class="badge badge-primary">Admin</span>{/if}
 						{#if u.disabled}<span class="badge badge-error">Disabled</span>{/if}
+						{#each groupsOf(u.user.id) as g (g.id)}<span class="badge"><Icon name="shield" size={12} /> {g.name}</span>{/each}
 						{#if u.user.has_totp}<span class="badge badge-ok"><Icon name="shield-check" size={12} /> Two-step</span>
 						{:else}<span class="badge badge-warn">Sets up two-step at first sign-in</span>{/if}
 					</span>
 					<span class="hint block truncate">
-						{u.user.username} · {u.user.is_admin ? 'All folders' : u.library_ids.length ? u.library_ids.map(libName).join(', ') : 'No folders'}{u.backup_dir
-							? ` · phones back up to ${u.backup_dir.split(/[\\/]/).filter(Boolean).at(-1)}`
-							: ''} · since {fmtDay(u.created_at)}
+						{[u.user.username, sees(u), backsUpTo(u) ? `phones back up to ${leaf(backsUpTo(u)!)}` : '', `since ${fmtDay(u.created_at)}`]
+							.filter(Boolean)
+							.join(' · ')}
 					</span>
 				</span>
 				<Icon name="chevron-right" class="text-faint" />
@@ -163,16 +181,29 @@
 		</label>
 		<fieldset>
 			<legend class="label">Folders they can see</legend>
-			<p class="hint mb-1">Only what's ticked. A folder picked under "Their phones back up to" is added by itself.</p>
+			<p class="hint mb-1">
+				Only what's ticked. A folder picked under "Their phones back up to" is added by itself.{openLibs.length < data.libraries.length
+					? " Folders in a group aren't listed: only the group's members see them."
+					: ''}
+			</p>
 			<div class="space-y-1">
-				{#each data.libraries as l (l.id)}
+				{#each openLibs as l (l.id)}
 					<label class="flex items-center gap-3 rounded-md px-1 py-1.5 hover:bg-surface2">
 						<input type="checkbox" class="check" value={l.id} bind:group={form.library_ids} />
 						<span class="flex-1">{l.name}</span>
 						<span class="badge">{l.writable ? 'Writable' : 'Read-only'}</span>
 					</label>
+				{:else}
+					<p class="hint">Every folder is in a group.</p>
 				{/each}
 			</div>
+			{#if editing && groupsOf(editing.user.id).length}
+				<p class="hint mt-1">
+					Plus their groups' folders: {groupsOf(editing.user.id)
+						.map((g) => g.name)
+						.join(', ')} (<a class="underline" href="/settings/groups">Groups</a>).
+				</p>
+			{/if}
 		</fieldset>
 		<div>
 			<span class="label">Their phones back up to</span>
@@ -183,7 +214,8 @@
 						<span class="block truncate font-semibold">{parts.at(-1)}</span>
 						<span class="block truncate font-code text-label text-muted">{parts.slice(0, -1).join('\\')}</span>
 					{:else}
-						<span class="block py-0.5 text-label text-muted">The default (Settings → Backups)</span>
+						{@const g = editing && groupDest(editing.user.id)}
+						<span class="block py-0.5 text-label text-muted">{g ? `Their group's folder (${g.name}: ${leaf(g.backup_dir!)})` : 'The default (Settings → Backups)'}</span>
 					{/if}
 				</p>
 				<button type="button" class="btn btn-sm" onclick={() => (picking = true)}><Icon name="folder" size={16} /> Choose</button>
@@ -199,7 +231,7 @@
 		<label class="flex items-start gap-3">
 			<span class="min-w-0 flex-1">
 				<span class="block font-semibold">Admin</span>
-				<span class="hint">Can change settings, add people and see every folder. At home only.</span>
+				<span class="hint">Can change settings and add people, and sees every folder except other groups'. At home only.</span>
 			</span>
 			<input type="checkbox" role="switch" class="switch" bind:checked={form.is_admin} disabled={self} />
 		</label>

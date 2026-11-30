@@ -8,6 +8,8 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
   (`2026\`, `2027\`, … created on their own), chunked resumable uploads, every file hash-verified,
   nothing ever overwritten by a phone. Each account's phones can back up into a folder of its own
   (say, the in-laws'), anywhere on the PC.
+- **Groups:** "Us", "In-laws", "Parents": each group's folders are seen only by its members, admins
+  included, and its phones back up into its own folder.
 - **Gallery:** your folders exactly as Explorer shows them, a date timeline across all of them,
   curated albums and folder albums (real subfolders), any folder shown in Albums as it is with its
   subfolders as sub-albums, favorites, search, full-quality video.

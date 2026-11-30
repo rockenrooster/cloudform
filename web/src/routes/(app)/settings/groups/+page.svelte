@@ -1,0 +1,201 @@
+<script lang="ts">
+	import { invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
+	import { api } from '#lib/api.ts';
+	import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
+	import type { Group } from '#lib/types.ts';
+	import PageHeader from '#lib/components/PageHeader.svelte';
+	import EmptyState from '#lib/components/EmptyState.svelte';
+	import Dialog from '#lib/components/Dialog.svelte';
+	import FolderPicker from '#lib/components/FolderPicker.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+
+	let { data } = $props();
+	const meId = $derived(page.data.me!.user.id);
+	const userName = (id: number) => data.users.find((u) => u.user.id === id)?.user.display_name ?? `User ${id}`;
+	const libName = (id: number) => data.libraries.find((l) => l.id === id)?.name ?? `Library ${id}`;
+	const parts = (p: string) => p.split(/[\\/]/).filter(Boolean);
+
+	let open = $state(false);
+	let editing = $state<Group | null>(null);
+	let form = $state({ name: '', member_ids: [] as number[], library_ids: [] as number[], backup_dir: null as string | null });
+	let picking = $state(false);
+	let busy = $state(false);
+	let err = $state('');
+	/** Other groups a library is in, for the folder list. */
+	const elsewhere = (libId: number) => data.groups.filter((g) => g.id !== editing?.id && g.library_ids.includes(libId)).map((g) => g.name);
+
+	function edit(g: Group | null) {
+		editing = g;
+		err = '';
+		form = g
+			? { name: g.name, member_ids: [...g.member_ids], library_ids: [...g.library_ids], backup_dir: g.backup_dir }
+			: { name: '', member_ids: [meId], library_ids: [], backup_dir: null };
+		open = true;
+	}
+
+	async function save(e: SubmitEvent) {
+		e.preventDefault();
+		busy = true;
+		err = '';
+		const body = {
+			name: form.name.trim(),
+			member_ids: form.member_ids,
+			library_ids: form.library_ids,
+			// Only when it changed: '' means none.
+			backup_dir: form.backup_dir === (editing?.backup_dir ?? null) ? null : (form.backup_dir ?? '')
+		};
+		try {
+			if (editing) await api.patchGroup(editing.id, body);
+			else await api.addGroup(body);
+			toast(editing ? 'Saved' : `Added ${body.name}`);
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			err = (e as Error).message;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function remove() {
+		const g = editing!;
+		const ok = await confirmDialog({
+			title: `Delete the group "${g.name}"?`,
+			body: "Nothing on the PC is deleted. Its folders become visible to every admin, and to accounts they're ticked for. Members' phones switch to their own backup folder, or the default.",
+			confirm: 'Delete group',
+			danger: true
+		});
+		if (!ok) return;
+		try {
+			await api.deleteGroup(g.id);
+			toast('Group deleted');
+			open = false;
+			await invalidateAll();
+		} catch (e) {
+			report(e);
+		}
+	}
+</script>
+
+<PageHeader title="Groups" subtitle="Each group's folders are seen only by its members, admins included" back="/settings">
+	<button type="button" class="btn btn-primary" onclick={() => edit(null)}><Icon name="plus" size={18} /> Add group</button>
+</PageHeader>
+
+<div class="mx-auto max-w-3xl space-y-3 px-3 py-4 sm:px-5">
+	{#if !data.groups.length}
+		<EmptyState
+			icon="shield"
+			title="No groups yet"
+			body="Without groups, admins see every folder and everyone else sees the folders ticked for them. Add a group, like In-laws, to keep its photos to its members: its phones back up into its own folder, and nobody else sees it, admins included."
+		/>
+	{/if}
+	<ul class="space-y-3">
+		{#each data.groups as g (g.id)}
+			<li>
+				<button type="button" class="group-row card flex w-full items-center gap-4 p-4 text-left" onclick={() => edit(g)}>
+					<span class="grid size-11 shrink-0 place-items-center rounded-full bg-primary-container text-on-primary-container"><Icon name="shield" /></span>
+					<span class="min-w-0 flex-1">
+						<span class="flex flex-wrap items-center gap-1.5 font-semibold">
+							{g.name}
+							{#if g.member_ids.includes(meId)}<span class="badge">You're in it</span>{/if}
+						</span>
+						<span class="hint block truncate">{g.member_ids.length ? g.member_ids.map(userName).join(', ') : 'No members'}</span>
+						<span class="hint block truncate">
+							{g.library_ids.length ? g.library_ids.map(libName).join(', ') : 'No folders'}{g.backup_dir ? ` · phones back up to ${parts(g.backup_dir).at(-1)}` : ''}
+						</span>
+					</span>
+					<Icon name="chevron-right" class="text-faint" />
+				</button>
+			</li>
+		{/each}
+	</ul>
+</div>
+
+<Dialog bind:open title={editing ? `Edit ${editing.name}` : 'Add a group'} size="sm">
+	<form class="space-y-4" onsubmit={save}>
+		<label class="block">
+			<span class="label">Name</span>
+			<input class="input" bind:value={form.name} required placeholder="Like In-laws" autocomplete="off" />
+		</label>
+		<fieldset>
+			<legend class="label">Members</legend>
+			<p class="hint mb-1">They see the folders below and each other's backups. Nobody else does, admins included.</p>
+			<div class="space-y-1">
+				{#each data.users as u (u.user.id)}
+					<label class="flex items-center gap-3 rounded-md px-1 py-1.5 hover:bg-surface2">
+						<input type="checkbox" class="check" value={u.user.id} bind:group={form.member_ids} />
+						<span class="flex-1">{u.user.display_name}</span>
+						{#if u.user.id === meId}<span class="badge">You</span>{/if}
+						{#if u.user.is_admin}<span class="badge badge-primary">Admin</span>{/if}
+					</label>
+				{/each}
+			</div>
+			{#if !form.member_ids.includes(meId)}
+				<p class="mt-1 flex items-start gap-1.5 text-label text-warning">
+					<Icon name="alert" size={14} class="mt-0.5 shrink-0" />You're not a member, so you won't see these folders in Cloudform. You can still manage them here.
+				</p>
+			{/if}
+		</fieldset>
+		<fieldset>
+			<legend class="label">Folders</legend>
+			<p class="hint mb-1">Ticking one hides it from everyone outside this group.</p>
+			<div class="space-y-1">
+				{#each data.libraries as l (l.id)}
+					{@const also = elsewhere(l.id)}
+					<label class="flex items-center gap-3 rounded-md px-1 py-1.5 hover:bg-surface2">
+						<input type="checkbox" class="check" value={l.id} bind:group={form.library_ids} />
+						<span class="min-w-0 flex-1 truncate">{l.name}</span>
+						{#if also.length}<span class="badge" title="Members of those groups see it too">Also {also.join(', ')}</span>{/if}
+					</label>
+				{:else}
+					<p class="hint">No library folders yet. Pick a backup folder below to make one.</p>
+				{/each}
+			</div>
+		</fieldset>
+		<div>
+			<span class="label">Members' phones back up to</span>
+			<div class="flex items-center gap-2">
+				<p class="min-w-0 flex-1 rounded-md bg-surface2 px-3 py-1.5" title={form.backup_dir ?? ''}>
+					{#if form.backup_dir}
+						{@const p = parts(form.backup_dir)}
+						<span class="block truncate font-semibold">{p.at(-1)}</span>
+						<span class="block truncate font-code text-label text-muted">{p.slice(0, -1).join('\\')}</span>
+					{:else}
+						<span class="block py-0.5 text-label text-muted">Their own folder, or the default (Settings → Backups)</span>
+					{/if}
+				</p>
+				<button type="button" class="btn btn-sm" onclick={() => (picking = true)}><Icon name="folder" size={16} /> Choose</button>
+			</div>
+			{#if form.backup_dir}
+				<button type="button" class="btn btn-ghost btn-sm mt-1 -ml-2" onclick={() => (form.backup_dir = null)}>None</button>
+			{/if}
+			<span class="hint mt-1 block">
+				Photos go into year folders inside it, unless a member has a backup folder of their own (Settings → Users) or is in more than one group. It must be in one of
+				the folders above; a folder outside your libraries becomes one of this group's.
+			</span>
+		</div>
+		{#if err}<p class="field-error" role="alert">{err}</p>{/if}
+		<div class="flex flex-wrap items-center justify-end gap-2">
+			{#if editing}
+				<button type="button" class="btn btn-ghost btn-sm mr-auto text-danger" onclick={remove}>Delete group</button>
+			{/if}
+			<button type="button" class="btn btn-ghost" onclick={() => (open = false)}>Cancel</button>
+			<button class="btn btn-primary" disabled={busy}>{editing ? 'Save' : 'Add group'}</button>
+		</div>
+	</form>
+</Dialog>
+<FolderPicker bind:open={picking} onpick={(p) => (form.backup_dir = p)} />
+
+<style>
+	.group-row {
+		transition: border-color var(--m-fast), background-color var(--m-fast);
+	}
+	.group-row:hover {
+		border-color: var(--c-primary);
+		background: var(--c-surface2);
+	}
+	.group-row:active {
+		transform: scale(0.99);
+	}
+</style>

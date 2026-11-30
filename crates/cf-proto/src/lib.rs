@@ -342,6 +342,9 @@ pub struct LibraryInfo {
     /// NTFS/ReFS drives (file ids), `true` on drive pools and others (path, with renames matched).
     #[serde(default)]
     pub tracked_by_path: Option<bool>,
+    /// The groups it's in (only its members see it). Sent to admins only.
+    #[serde(default)]
+    pub group_ids: Vec<i64>,
 }
 
 /// `PATCH /api/v1/admin/libraries/{id}`.
@@ -390,6 +393,31 @@ pub struct UserPatch {
     /// Any folder on the PC for this user's phones to back up into, their paired phones included:
     /// inside a writable library, or anywhere else (it becomes a library of its own that they're
     /// given). `""`: back to the server's default.
+    #[serde(default)]
+    pub backup_dir: Option<String>,
+}
+
+/// A group, like "Us" or "In-laws": only its members see its folders, admins included.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Group {
+    pub id: i64,
+    pub name: String,
+    pub member_ids: Vec<i64>,
+    pub library_ids: Vec<i64>,
+    /// The folder on the PC its members' phones back up into (in year folders), unless their
+    /// account has its own. None: their own, or the server's default.
+    pub backup_dir: Option<String>,
+    pub created_at: i64,
+}
+
+/// `POST /api/v1/admin/groups` (name required) and `PATCH /api/v1/admin/groups/{id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupPatch {
+    pub name: Option<String>,
+    pub member_ids: Option<Vec<i64>>,
+    pub library_ids: Option<Vec<i64>>,
+    /// Any folder on the PC: inside one of the group's folders, or anywhere outside your
+    /// libraries (it becomes a library of the group's own). `""`: none.
     #[serde(default)]
     pub backup_dir: Option<String>,
 }

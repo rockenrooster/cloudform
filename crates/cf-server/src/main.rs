@@ -9,6 +9,7 @@ mod db;
 mod error;
 mod files;
 mod fsutil;
+mod groups;
 mod health;
 mod immich;
 mod ingest;

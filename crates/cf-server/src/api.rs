@@ -52,7 +52,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/account/passkeys/finish", post(passkey_reg_finish))
         .route("/account/passkeys/{id}", delete(delete_passkey))
         .route("/libraries", get(libraries))
-        .route("/admin/libraries", post(add_library))
+        .route("/admin/libraries", get(all_libraries).post(add_library))
         .route(
             "/admin/libraries/{id}",
             patch(patch_library).delete(delete_library),
@@ -73,6 +73,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/device/me", get(device_me))
         .route("/app/latest", get(app_latest))
         .merge(crate::library_api::routes())
+        .merge(crate::groups::routes())
         .merge(crate::files::routes())
         .merge(crate::shares::api_routes())
         .merge(crate::updates::routes())
@@ -146,11 +147,38 @@ pub fn library_info(app: &App, lib: &Library, count: u64, admin: bool) -> Librar
         free_bytes: space.map(|s| s.0),
         total_bytes: space.map(|s| s.1),
         tracked_by_path: app.scanner.tracked_by_path(lib.id),
+        group_ids: vec![],
     }
 }
 
 async fn library_infos(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<LibraryInfo>> {
+    list_libraries(app, caller.user.is_admin, |id| caller.can_see(id)).await
+}
+
+/// Every library, for Settings: admins manage the ones in groups they aren't in too.
+async fn all_libraries(State(app): S, Admin(_c): Admin) -> ApiResult<Json<Vec<LibraryInfo>>> {
+    Ok(Json(list_libraries(&app, true, |_| true).await?))
+}
+
+async fn list_libraries(
+    app: &Arc<App>,
+    admin: bool,
+    keep: impl Fn(i64) -> bool,
+) -> ApiResult<Vec<LibraryInfo>> {
     let libs: Vec<Library> = app.state.read(library::all).await?;
+    let groups: Vec<(i64, i64)> = if admin {
+        app.state
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT library_id, group_id FROM group_libraries ORDER BY group_id",
+                )?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await?
+    } else {
+        vec![]
+    };
     let counts: std::collections::HashMap<i64, u64> = app
         .cache
         .read(|c| {
@@ -163,14 +191,10 @@ async fn library_infos(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<Library
         .await?;
     Ok(libs
         .iter()
-        .filter(|l| caller.can_see(l.id))
-        .map(|l| {
-            library_info(
-                app,
-                l,
-                counts.get(&l.id).copied().unwrap_or(0),
-                caller.user.is_admin,
-            )
+        .filter(|l| keep(l.id))
+        .map(|l| LibraryInfo {
+            group_ids: groups.iter().filter(|g| g.0 == l.id).map(|g| g.1).collect(),
+            ..library_info(app, l, counts.get(&l.id).copied().unwrap_or(0), admin)
         })
         .collect())
 }
@@ -1344,7 +1368,7 @@ fn admin_user(c: &rusqlite::Connection, u: &auth::UserRow) -> anyhow::Result<Adm
 
 /// The folder a backup template starts in: the library plus the folders before any `{token}`
 /// (`Family/In-laws/{year}` in `D:\Media` → `D:\Media\Family\In-laws`).
-fn dest_folder(lib: &std::path::Path, template: &str) -> std::path::PathBuf {
+pub(crate) fn dest_folder(lib: &std::path::Path, template: &str) -> std::path::PathBuf {
     template
         .split('/')
         .take_while(|s| !s.contains('{'))
@@ -1355,7 +1379,7 @@ fn dest_folder(lib: &std::path::Path, template: &str) -> std::path::PathBuf {
 /// Where an admin wants an account's phones to back up: any folder on the PC. Inside a writable
 /// library it's that library plus a fixed folder in front of the usual template; outside every
 /// library it becomes a writable library of its own.
-async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Library, String)> {
+pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Library, String)> {
     let template = app.settings().backup.default_template;
     let p = std::path::PathBuf::from(dir.trim());
     if !p.is_absolute() {
@@ -1411,8 +1435,25 @@ async fn resolve_backup_dir(
     })
 }
 
-/// Points an account, and every phone it has paired, at `dest` (None: the server's default), and
-/// lets it see that library.
+/// A phone may back up only into a library in no group, or one in a group its account is in
+/// (`user_id` 0: a new account, in no group yet).
+async fn check_dest(app: &Arc<App>, user_id: i64, lib: &Library) -> ApiResult<()> {
+    let id = lib.id;
+    if app
+        .state
+        .read(move |c| crate::groups::may_back_up_into(c, user_id, id))
+        .await?
+    {
+        return Ok(());
+    }
+    Err(AppError::bad(format!(
+        "\"{}\" belongs to a group this account isn't in. Add them to that group in Settings → Groups, or pick another folder.",
+        lib.name
+    )))
+}
+
+/// Points an account, and every phone it has paired, at `dest` (None: its group's folder or the
+/// server's default), and lets it see that library.
 async fn apply_backup_dest(
     app: &Arc<App>,
     caller: &Caller,
@@ -1420,10 +1461,9 @@ async fn apply_backup_dest(
     dest: Option<(Library, String)>,
 ) -> ApiResult<()> {
     let s = app.settings();
-    let (dev_lib, dev_template) = match &dest {
-        Some((l, t)) => (Some(l.id), t.clone()),
-        None => (s.backup.default_library_id, s.backup.default_template),
-    };
+    if let Some((l, _)) = &dest {
+        check_dest(app, user_id, l).await?;
+    }
     let (lib_id, template) = (
         dest.as_ref().map(|d| d.0.id),
         dest.as_ref().map(|d| d.1.clone()),
@@ -1441,10 +1481,7 @@ async fn apply_backup_dest(
                     params![user_id, l],
                 )?;
             }
-            tx.execute(
-                "UPDATE devices SET dest_library_id = ?2, dest_template = ?3 WHERE user_id = ?1 AND revoked_at IS NULL",
-                params![user_id, dev_lib, dev_template],
-            )?;
+            crate::groups::repoint_devices(&tx, &[user_id], &s)?;
             tx.commit()?;
             Ok(())
         })
@@ -1506,6 +1543,9 @@ async fn add_user(
         return Err(AppError::conflict("That username is taken."));
     }
     let dest = resolve_backup_dir(&app, n.backup_dir.as_deref()).await?;
+    if let Some(Some((l, _))) = &dest {
+        check_dest(&app, 0, l).await?;
+    }
     let uname = username.clone();
     let mut au = app
         .state
@@ -1866,25 +1906,11 @@ async fn create_device(
     let token = random_token(32);
     let th = hash_token(&token);
     let s = app.settings();
-    // The account's own backup folder, if an admin chose one; else the server's default.
-    let own: Option<(Option<i64>, Option<String>)> = app
+    // The account's own backup folder, else its group's, else the server's default.
+    let (lib, template) = app
         .state
-        .read(move |c| {
-            Ok(c.query_row(
-                "SELECT backup_library_id, backup_template FROM users WHERE id = ?1",
-                [user_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-        })
+        .read(move |c| crate::groups::backup_dest(c, user_id, &s))
         .await?;
-    let (template, lib) = match own {
-        Some((Some(l), t)) => (t.unwrap_or(s.backup.default_template.clone()), Some(l)),
-        _ => (
-            s.backup.default_template.clone(),
-            s.backup.default_library_id,
-        ),
-    };
     let name: String = if d.name.trim().is_empty() {
         "Phone".into()
     } else {
@@ -2038,6 +2064,10 @@ async fn patch_device(
         if !lib.writable {
             return Err(AppError::bad("Backups need a writable library."));
         }
+        if !caller.user.is_admin && !caller.can_see(l) {
+            return Err(AppError::bad("No such library."));
+        }
+        check_dest(&app, owner, &lib).await?;
     }
     app.state
         .write(move |c| {
@@ -2124,26 +2154,13 @@ async fn device_me(
         .map(|(_, r)| r)
         .filter(|r| r.version_code > device.app_version_code);
     let floor = app.settings().backup.free_space_floor_gb;
-    let default_lib = app.settings().backup.default_library_id;
-    let dest_id = device.dest_library_id.or(default_lib);
-    let lib = app
-        .state
-        .read(move |c| {
-            let libs = library::all(c)?;
-            Ok(dest_id
-                .and_then(|i| libs.iter().find(|l| l.id == i).cloned())
-                .or_else(|| libs.into_iter().find(|l| l.writable)))
-        })
-        .await?;
-    let (backup_ready, backup_blocked_reason) = match lib {
-        None => (
-            false,
-            Some("No writable library is set up on the PC yet.".to_string()),
-        ),
-        Some(l) => match l.check_writable(0, floor) {
+    // Exactly where the next upload would land, or why it can't.
+    let (backup_ready, backup_blocked_reason) = match crate::ingest::device_dest(&app, id).await {
+        Ok(d) => match d.library.check_writable(0, floor) {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e.message)),
         },
+        Err(e) => (false, Some(e.message)),
     };
     Ok(Json(DeviceStatus {
         device,

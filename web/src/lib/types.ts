@@ -233,6 +233,8 @@ export interface LibraryInfo {
 	total_bytes: number | null;
 	/** Decided by the first scan: true on drive pools and others (tracked by path), false on normal drives. */
 	tracked_by_path?: boolean | null;
+	/** The groups it's in (only their members see it). Sent to admins only. */
+	group_ids?: number[];
 }
 
 export interface LibraryPatch {
@@ -267,6 +269,26 @@ export interface UserPatch {
 	/** Clears TOTP, passkeys and recovery codes (for a lost phone). */
 	reset_mfa?: boolean;
 	/** Any folder on the PC for their phones (paired ones too); '' = the server's default. */
+	backup_dir?: string | null;
+}
+
+/** A group, like "Us" or "In-laws": only its members see its folders, admins included. */
+export interface Group {
+	id: number;
+	name: string;
+	member_ids: number[];
+	library_ids: number[];
+	/** Where members' phones back up (in year folders), unless their account has its own folder. */
+	backup_dir: string | null;
+	created_at: number;
+}
+
+/** POST /admin/groups (name required) and PATCH /admin/groups/{id}. */
+export interface GroupPatch {
+	name?: string | null;
+	member_ids?: number[] | null;
+	library_ids?: number[] | null;
+	/** Any folder on the PC; one outside your libraries becomes a library of the group's own. '' = none. */
 	backup_dir?: string | null;
 }
 

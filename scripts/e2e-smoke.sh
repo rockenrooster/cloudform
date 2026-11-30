@@ -343,6 +343,56 @@ curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert not any(a['id']=='f1:Mission p
 [[ -f "$MP/Trip A/MP_A.jpg" && -f "$MP/Trip B/MP_B.jpg" && -f "$MP/MP_top.jpg" ]] || fail "taking it out of Albums must not touch the files"
 pass "any folder in Albums as it is, subfolders as sub-albums; never renamed, moved or dissolved from there"
 
+# Groups: a group's folders are seen only by its members, admins included; members' phones back up
+# into the group's folder. Admins still manage every library in Settings.
+GROUP() { curl -s -o "$WORK/group.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X "$1" "$S/api/v1/admin/groups$2" -d "$3"; }
+JPATH() { python -c "import json,os,sys; print(json.dumps(os.path.abspath(sys.argv[1])))" "$1"; }
+DEST() { curl -sf "${C[@]}" "$S/api/v1/devices" | J "print(json.dumps(sorted([x['name'], x['dest_library_id'], x['dest_template']] for x in d if not x['revoked'])))"; }
+OWNER=$(curl -sf "${C[@]}" "$S/api/v1/me" | J "print(d['user']['id'])" | tr -d '\r')
+[[ $(GROUP POST "" "{\"name\":\"In-laws\",\"member_ids\":[$KID],\"library_ids\":[$ILIB],\"backup_dir\":$(JPATH "$WORK/lib/Media/Family")}") == 400 ]] \
+  || fail "a backup folder outside the group's folders must be refused: $(cat "$WORK/group.json")"
+[[ $(GROUP POST "" "{\"name\":\"In-laws\",\"member_ids\":[$KID],\"library_ids\":[$ILIB],\"backup_dir\":$(JPATH "$WORK/inlaws")}") == 200 ]] \
+  || fail "add a group: $(cat "$WORK/group.json")"
+GID=$(J "print(d['id'])" <"$WORK/group.json" | tr -d '\r')
+J "assert d['member_ids']==[$KID] and d['library_ids']==[$ILIB] and d['backup_dir'].endswith('inlaws'), d" <"$WORK/group.json" || fail "group: $(cat "$WORK/group.json")"
+[[ $(GROUP POST "" '{"name":"in-laws"}') == 409 ]] || fail "group names must be unique"
+curl -sf "${C[@]}" "$S/api/v1/libraries" | J "assert $ILIB not in [l['id'] for l in d], d" || fail "an admin outside the group must not see its folder"
+curl -sf "${C[@]}" "$S/api/v1/admin/libraries" | J "assert [l['group_ids'] for l in d if l['id']==$ILIB]==[[$GID]], d" || fail "Settings lists every library, with its groups"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/folders?library_id=$ILIB") == 404 ]] || fail "an admin outside the group browsed its folder"
+curl -sf "${K[@]}" "$S/api/v1/libraries" | J "assert sorted(l['id'] for l in d)==sorted([1,$ILIB]), d" || fail "a member sees the group's folder"
+GUID=$(curl -sf "${K[@]}" "$S/api/v1/folders?library_id=$ILIB&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('VID_20261105_100000.mp4')][0])" | tr -d '\r') \
+  || fail "a member browses the group's folder"
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/media/$GUID/thumb")
+[[ $CODE == 404 || $CODE == 403 ]] || fail "an admin outside the group fetched its photo ($CODE)"
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Family trip\",\"items\":[\"$GUID\"]}" >/dev/null || fail "a member's album"
+curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert 'Family trip' not in [a['name'] for a in d], [a['name'] for a in d]" || fail "an admin outside the group saw a member's album"
+DEST | J "assert [x for x in d if x[0].startswith('Kid')]==[['Kid Phone',$ILIB,'{year}'],['Kid Tablet',$ILIB,'{year}']], d" || fail "members' phones should switch to the group's folder: $(DEST)"
+KBACKUP kidphone4 VID_20261107_100000.mp4
+[[ -f "$WORK/inlaws/2026/VID_20261107_100000.mp4" ]] || fail "a member's phone should back up into the group's folder"
+TP=$(curl -sf "${C[@]}" "$S/api/v1/devices" | J "print([x['id'] for x in d if x['name']=='Test Phone'][0])" | tr -d '\r')
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/devices/$TP" -d "{\"dest_library_id\":$ILIB}") == 400 ]] \
+  || fail "a phone outside the group must not back up into its folder: $(cat "$WORK/out.json")"
+[[ $(GROUP PATCH "/$GID" '{"library_ids":[]}') == 400 ]] || fail "the group's backup folder must stay one of its folders: $(cat "$WORK/group.json")"
+# Our own group keeps the main library from kid (an old tick doesn't count inside a group). The owner
+# joins the in-laws too, to see their photos: in two groups, the owner's phone stays where it was.
+[[ $(GROUP POST "" "{\"name\":\"Us\",\"member_ids\":[$OWNER],\"library_ids\":[1]}") == 200 ]] || fail "add our group: $(cat "$WORK/group.json")"
+UGID=$(J "print(d['id'])" <"$WORK/group.json" | tr -d '\r')
+curl -sf "${K[@]}" "$S/api/v1/libraries" | J "assert [l['id'] for l in d]==[$ILIB], d" || fail "kid must not see our group's folder"
+[[ $(GROUP PATCH "/$GID" "{\"member_ids\":[$KID,$OWNER]}") == 200 ]] || fail "join the in-laws: $(cat "$WORK/group.json")"
+curl -sf "${C[@]}" "$S/api/v1/libraries" | J "assert sorted(l['id'] for l in d)==sorted([1,$ILIB]), d" || fail "a member of both sees both"
+DEST | J "assert ['Test Phone',1,'{year}'] in d, d" || fail "joining a second group must not move the owner's phone: $(DEST)"
+# Without its group's folder, kid's phones fall back to the default, which is our group's now: backups pause.
+[[ $(GROUP DELETE "/$GID" "") == 204 ]] || fail "delete the in-laws group"
+mkdir -p "$WORK/kidphone5/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(150000))" "$WORK/kidphone5/DCIM/VID_20261108_100000.mp4"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | grep -q "belongs to a group" || fail "kid's phone must not back up into another group's folder"
+[[ ! -f "$WORK/lib/Media/2026/VID_20261108_100000.mp4" ]] || fail "kid's photo landed in our group's folder"
+[[ $(GROUP DELETE "/$UGID" "") == 204 ]] || fail "delete our group"
+curl -sf "${C[@]}" "$S/api/v1/libraries" | J "assert $ILIB in [l['id'] for l in d], d" || fail "without groups, admins see every folder again"
+curl -sf "${K[@]}" "$S/api/v1/libraries" | J "assert sorted(l['id'] for l in d)==sorted([1,$ILIB]), d" || fail "kid's ticked folders count again"
+DEST | J "assert ['Test Phone',1,'{year}'] in d and ['Kid Phone',1,'{year}'] in d, d" || fail "phones back to the default: $(DEST)"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's paused backup should go through now"
+pass "groups: only members see a group's folders (admins too); its phones back up there, never into another group's"
+
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
 # PC); a second name with no certificate shows the failure path.

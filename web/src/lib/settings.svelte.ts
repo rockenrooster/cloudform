@@ -12,6 +12,7 @@ export const settingsNav: { href: string; label: string; icon: IconName; desc: s
 	{ href: '/settings/devices', label: 'Devices', icon: 'phone', desc: 'Pair phones and choose where their backups land' },
 	{ href: '/settings/libraries', label: 'Libraries', icon: 'hard-drive', desc: 'The folders Cloudform reads and writes', admin: true },
 	{ href: '/settings/users', label: 'Users', icon: 'users', desc: 'Family accounts and which folders they see', admin: true },
+	{ href: '/settings/groups', label: 'Groups', icon: 'shield', desc: "Keep each family's photos to itself", admin: true },
 	{ href: '/settings/immich', label: 'Immich albums', icon: 'album', desc: 'Bring your albums over from Immich', admin: true },
 	{ href: '/settings/thumbnails', label: 'Thumbnails', icon: 'image', desc: 'Format, quality and size of grid pictures', admin: true },
 	{ href: '/settings/network', label: 'Network', icon: 'globe', desc: 'Public address, reverse proxy, home networks', admin: true },

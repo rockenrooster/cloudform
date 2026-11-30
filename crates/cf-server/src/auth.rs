@@ -168,17 +168,18 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
 }
 
 /// Library ids the user may see: admins see all, family members see their grants.
+/// The libraries an account sees. One in a group: only that group's members, admins included. One
+/// in no group: admins, and the accounts it's ticked for.
 pub fn granted_libraries(c: &Connection, u: &UserRow) -> Result<Vec<i64>> {
-    let (sql, uid) = if u.is_admin {
-        ("SELECT id FROM libraries WHERE ?1 = ?1 ORDER BY id", 0)
-    } else {
-        (
-            "SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id",
-            u.id,
-        )
-    };
-    let mut st = c.prepare(sql)?;
-    let rows = st.query_map([uid], |r| r.get(0))?;
+    let mut st = c.prepare_cached(
+        "SELECT l.id FROM libraries l WHERE CASE
+           WHEN EXISTS (SELECT 1 FROM group_libraries g WHERE g.library_id = l.id) THEN EXISTS (
+             SELECT 1 FROM group_libraries g JOIN group_members m ON m.group_id = g.group_id
+              WHERE g.library_id = l.id AND m.user_id = ?1)
+           ELSE ?2 OR EXISTS (SELECT 1 FROM library_grants lg WHERE lg.library_id = l.id AND lg.user_id = ?1)
+         END ORDER BY l.id",
+    )?;
+    let rows = st.query_map(params![u.id, u.is_admin], |r| r.get(0))?;
     Ok(rows.collect::<Result<Vec<i64>, _>>()?)
 }
 

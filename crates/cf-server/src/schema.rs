@@ -251,6 +251,29 @@ CREATE TABLE linked_folders (
   PRIMARY KEY (library_id, dir)
 );
 "#,
+    r#"
+-- Groups ("Us", "In-laws"): a library in a group is seen only by that group's members, admins
+-- included; a library in no group by admins and the accounts it's ticked for. Members' phones back
+-- up into the group's folder unless their account has a folder of its own.
+CREATE TABLE user_groups (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  backup_library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+  backup_template TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE group_members (
+  group_id INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE group_libraries (
+  group_id INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+  library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, library_id)
+);
+CREATE INDEX group_libraries_library ON group_libraries(library_id);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.
