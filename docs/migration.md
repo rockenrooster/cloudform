@@ -35,7 +35,12 @@ copy of anything.
 6. Check: the albums match Immich's; the app's Backup screen counts up to everything; spot-check
    photos and videos in the trial folder; share a photo and open the link on another phone; restart
    the PC (the service and the tray icon come back by themselves); Health shows no problems.
-7. Don't use Free up space on the phone during the trial.
+7. Try a mistaken picture: take one, let it back up, open it in the Cloudform app and tap the bin
+   at the top. Its PC copy lands in the Trash (restore it from the Trash page), and Android asks
+   before moving the phone's copy to its own trash. The bin shows only on photos that phone backed
+   up and works for 30 days after the backup; anything else is deleted from a browser, into the
+   same Trash.
+8. Don't use Free up space on the phone during the trial.
 
 ## Install
 
