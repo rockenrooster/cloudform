@@ -103,10 +103,10 @@ the health page shows which ffmpeg is in use, and also warns when Windows report
 
 Every push to `main` (docs and Markdown aside) builds and publishes a signed release
 (`.github/workflows/release.yml`): `v<major>.<minor>.<build>`, with major.minor from `Cargo.toml` and
-build = the commit count, so never rewrite `main`'s history. It builds `Cloudform-Setup.exe` from the
-signed server zip (`installer/Cloudform.iss`, Inno Setup 6) and tests it on the runner first: a
-silent install, the service answering as the new version, and a silent uninstall that leaves no
-service or files. The notes list the commits since the previous release.
+build = one more than the latest release's (from its tag), so don't delete release tags. It builds
+`Cloudform-Setup.exe` from the signed server zip (`installer/Cloudform.iss`, Inno Setup 6) and tests
+it on the runner first: a silent install, the service answering as the new version, and a silent
+uninstall that leaves no service or files. The notes list the commits since the previous release.
 
 Signing keys come from `scripts\release-key.ps1`, run once on the development PC. It creates the
 Android release keystore in `keys\` (gitignored) with a random password that is never shown: it is

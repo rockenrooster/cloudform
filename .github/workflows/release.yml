@@ -1,6 +1,7 @@
 # Signed releases for the seamless updater (README "Releases and updates"). Every push to main (and a run by hand,
 # which scripts\release-key.ps1 starts) builds the web app, the Android app and the Windows server, and publishes them
-# as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = the commit count. People install with
+# as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = one more than the latest release's (its
+# tag v<major>.<minor>.<n>), so it only grows whatever happens to main's history. People install with
 # Cloudform-Setup.exe (installer/Cloudform.iss, tested here by a silent install and uninstall); installed servers update
 # from the signed server zip at a quiet hour, and phones from their server afterwards. Pushes that only touch docs or
 # Markdown are skipped.
@@ -12,7 +13,7 @@
 # Without them nothing is published: servers refuse an unsigned manifest, and an APK signed with another key could not
 # update installed phones. Such a build only stays with the run for a week.
 #
-# Never rewrite the history of main: the build number is the commit count and must only grow.
+# Don't delete release tags: the next build number comes from them, and a reused one never reaches servers or phones.
 name: Release
 
 on:
@@ -38,15 +39,16 @@ jobs:
       build: ${{ steps.v.outputs.build }}
       version: ${{ steps.v.outputs.version }}
     steps:
-      - name: Check out (the whole history; the commit count is the build number)
+      - name: Check out (with the release tags; the next build number follows the latest)
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: v
         run: |
-          n=$(git rev-list --count HEAD)
           base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' Cargo.toml | head -n 1)
           test -n "$base"
+          last=$(git tag --list "v$base.*" | sed "s/^v$base\.//" | { grep -E '^[0-9]+$' || true; } | sort -n | tail -n 1)
+          n=$(( ${last:-0} + 1 ))
           echo "build=$n" >> "$GITHUB_OUTPUT"
           echo "version=$base.$n" >> "$GITHUB_OUTPUT"
 
@@ -260,8 +262,9 @@ jobs:
           tag="v$VERSION"
           title="Cloudform $VERSION (build $BUILD)"
           if gh release view "$tag" > /dev/null 2>&1; then
+            # A draft a failed run left (a draft has no tag yet, so the build number came round again): finish it here.
             gh release upload "$tag" dist/* --clobber
-            gh release edit "$tag" --title "$title" --notes-file release-notes.md --latest
+            gh release edit "$tag" --draft=false --target "$GITHUB_SHA" --title "$title" --notes-file release-notes.md --latest
           else
             # A draft until every asset is up: servers skip drafts, so none sees a half-uploaded release.
             gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" --title "$title" --notes-file release-notes.md

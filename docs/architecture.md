@@ -102,8 +102,8 @@ Releases on GitHub carry `manifest.json` + `manifest.json.sig` (Ed25519 over the
 assets listed in the manifest with BLAKE3 hashes. The public key is compiled into `cloudform.exe`
 (`crates/cf-server/release-key.pub`). The server zip holds `cloudform.exe`, `cloudform-tray.exe`, the
 matching `cloudform.apk` and `ffmpeg\`. Every push to `main` publishes one: version
-`major.minor.<commit count>`, APK `versionCode` = major·1000000 + minor·10000 + patch (Gradle and
-`cf-cli release` share the formula). A release stays a draft until all its assets are uploaded, and
+`major.minor.<build>` (one more than the latest release tag's), APK `versionCode` =
+major·1000000 + minor·10000 + patch (Gradle and `cf-cli release` share the formula). A release stays a draft until all its assets are uploaded, and
 servers skip drafts.
 
 Install: `Cloudform-Setup.exe` is built from that zip. It closes a running tray icon, unpacks the zip's

@@ -13,7 +13,7 @@ val minSdkVersion = 30
 val repoDir = rootProject.layout.projectDirectory.dir("..")
 val skipRust = providers.gradleProperty("skipRust").isPresent
 
-// versionName = workspace version in the root Cargo.toml (or -PcfVersion=x.y.z; releases use major.minor.<commit count>);
+// versionName = workspace version in the root Cargo.toml (or -PcfVersion=x.y.z; releases use major.minor.<build>);
 // versionCode = major*1000000 + minor*10000 + patch, the same as `cf-cli release` writes into the manifest.
 val cfVersion: String = providers.gradleProperty("cfVersion").orNull
     ?: Regex("""(?ms)^\[workspace\.package].*?^version\s*=\s*"([^"]+)"""")
