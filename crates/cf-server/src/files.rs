@@ -34,6 +34,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/files/uploads/{id}/commit", post(upload_commit))
         .route("/trash", get(trash))
         .route("/trash/{id}/restore", post(restore))
+        .route("/trash/{id}/preview", get(trash_preview))
+        .route("/trash/{id}/original", get(trash_original))
         .route("/trash/{id}", delete(purge_one))
 }
 
@@ -593,6 +595,87 @@ async fn trash_row(
     Ok((lib_id, original, trash_path))
 }
 
+/// A Trash entry's file on disk, for its picture: only ever a file under `.cloudform/trash`.
+async fn trash_file(
+    app: &Arc<App>,
+    caller: &Caller,
+    id: i64,
+) -> ApiResult<(std::path::PathBuf, String)> {
+    let (lib_id, original, trash_path) = trash_row(app, caller, id).await?;
+    let lib = lib_for(app, caller, lib_id).await?;
+    if !trash_path.starts_with(&format!("{INTERNAL}/trash/")) || trash_path.contains("..") {
+        return Err(AppError::not_found("That item isn't in the trash."));
+    }
+    let p = lib
+        .path
+        .join(trash_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if !p.is_file() {
+        return Err(AppError::not_found("That item has no picture."));
+    }
+    let name = original.rsplit('/').next().unwrap_or("file").to_string();
+    Ok((p, name))
+}
+
+#[derive(Deserialize)]
+struct TrashPreviewQ {
+    size: Option<u32>,
+}
+
+/// A picture of a deleted photo or video: small for lists, viewer-sized when opened. Made on
+/// first request and kept until the entry is restored or purged.
+async fn trash_preview(
+    State(app): S,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Query(q): Query<TrashPreviewQ>,
+) -> ApiResult<Response> {
+    let (src, _) = trash_file(&app, &caller, id).await?;
+    let want = q.size.unwrap_or(360);
+    let size = if want <= 400 {
+        360
+    } else {
+        media::preview_size(want)
+    };
+    let fmt = app.settings().thumbs.format;
+    let out = trash_previews(&app).join(format!("{id}-{size}.{}", media::ext(fmt)));
+    if !out.exists()
+        && let Err(e) = app.media.render(&src, media::spec(&app, size), &out).await
+    {
+        if crate::crypto::is_locked_any(&e) {
+            return Ok(media::locked_image());
+        }
+        return Err(AppError::not_found("That file has no picture."));
+    }
+    Ok(media::serve_cached(&out, fmt).await)
+}
+
+/// A deleted file as it is (videos stream, with seeking).
+async fn trash_original(
+    State(app): S,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let (src, name) = trash_file(&app, &caller, id).await?;
+    Ok(media::serve_original(&src, &headers, false, &name).await)
+}
+
+fn trash_previews(app: &App) -> std::path::PathBuf {
+    app.paths.cache.join("trash")
+}
+
+/// Drops the pictures made for a Trash entry that's gone (restored or purged).
+fn forget_previews(app: &App, id: i64) {
+    let prefix = format!("{id}-");
+    if let Ok(entries) = std::fs::read_dir(trash_previews(app)) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
 async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let (lib_id, original, trash_path) = trash_row(&app, &caller, id).await?;
     let lib = writable(&app, &caller, lib_id).await?;
@@ -617,6 +700,7 @@ async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResul
     app.state
         .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
         .await?;
+    forget_previews(&app, id);
     let rel = library::rel_of(&lib.path, &target).unwrap_or(original);
     scanner::refresh(&app, &lib, &rel).await?;
     app.audit(
@@ -641,6 +725,7 @@ async fn purge_one(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiR
     app.state
         .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
         .await?;
+    forget_previews(&app, id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -686,6 +771,7 @@ pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
             app.state
                 .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
                 .await?;
+            forget_previews(app, id);
             n += 1;
         }
     }

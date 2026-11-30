@@ -275,6 +275,12 @@ KTID=$(J "assert len(d['trash_ids'])==1, d; print(d['trash_ids'][0])" <"$WORK/kd
 curl -sf "${K[@]}" "$S/api/v1/trash" | J "assert [t['original_path'] for t in d]==['2026/Kids'], d" || fail "kid's Trash should show only what kid deleted"
 OTID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print([t['id'] for t in d if t['original_path']=='2024/$MIS'][0])" | tr -d '\r')
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X POST "$S/api/v1/trash/$OTID/restore") == 404 ]] || fail "kid restored the owner's Trash entry"
+# Each Trash entry shows its picture (on the phone too) and opens in full, only for whoever may restore it.
+PTOKEN=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['token'])" "$WORK/cli/profile.json" | tr -d '\r')
+CT=$(curl -s -H "Authorization: Bearer $PTOKEN" -o /dev/null -w "%{http_code} %{content_type}" "$S/api/v1/trash/$OTID/preview?size=360")
+[[ $CT == "200 image/"* ]] || fail "the phone shows a deleted photo's picture ($CT)"
+curl -sf "${C[@]}" "$S/api/v1/trash/$OTID/original" -o "$WORK/to.bin" && cmp -s "$WORK/to.bin" "$WORK/phone/DCIM/Camera/$MIS" || fail "a deleted photo opens in full"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/trash/$OTID/preview") == 404 ]] || fail "kid saw the owner's deleted photo"
 # The phone app's Trash: a phone lists only its account's own deletes and can put them back.
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q " 2026/Kids$" || fail "kid's phone should list kid's Trash"
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q "2024/$MIS" && fail "kid's phone sees the owner's Trash"

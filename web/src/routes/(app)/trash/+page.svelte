@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { SvelteSet } from 'svelte/reactivity';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
@@ -8,17 +9,31 @@
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import Icon from '#lib/components/Icon.svelte';
+	import Dialog from '#lib/components/Dialog.svelte';
 
 	let { data } = $props();
 	const admin = $derived(!!page.data.me?.user.is_admin);
 	const entries = $derived([...data.entries].sort((a, b) => b.deleted_at - a.deleted_at));
 	const libName = (id: number) => page.data.me?.libraries.find((l) => l.id === id)?.name ?? 'Library';
 	let busy = $state<number | null>(null);
+	/** The entry being looked at. */
+	let viewing = $state<TrashEntry | null>(null);
+	let viewOpen = $state(false);
+	/** Entries without a picture (not a photo or video). */
+	const noPicture = new SvelteSet<number>();
+	const isVideo = (p: string) => /\.(mp4|mov|m4v|3gp|3g2|mkv|webm|avi)$/i.test(p);
+	const picture = (t: TrashEntry, size: number) => `/api/v1/trash/${t.id}/preview?size=${size}`;
+
+	function view(t: TrashEntry) {
+		viewing = t;
+		viewOpen = true;
+	}
 
 	async function restore(t: TrashEntry) {
 		busy = t.id;
 		try {
 			await api.restore(t.id);
+			viewOpen = false;
 			toast(`Restored “${basename(t.original_path)}” to ${dirname(t.original_path) || libName(t.library_id)}`);
 			await invalidateAll();
 		} catch (e) {
@@ -59,11 +74,22 @@
 		{#each entries as t (t.id)}
 			{@const days = daysLeft(t.purge_at)}
 			<li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-3 py-3 hover:bg-surface2">
-				<span class="grid size-10 shrink-0 place-items-center rounded-md bg-surface2 text-muted">
-					<Icon name={t.is_dir ? 'folder' : 'file'} />
-				</span>
+				{#if t.is_dir || noPicture.has(t.id)}
+					<span class="grid size-14 shrink-0 place-items-center rounded-md bg-surface2 text-muted">
+						<Icon name={t.is_dir ? 'folder' : 'file'} />
+					</span>
+				{:else}
+					<button type="button" class="thumb relative grid size-14 shrink-0 place-items-center overflow-hidden rounded-md bg-surface2" onclick={() => view(t)} aria-label="Look at {basename(t.original_path)}">
+						<img src={picture(t, 360)} alt="" loading="lazy" class="size-full object-cover" onerror={() => noPicture.add(t.id)} />
+						{#if isVideo(t.original_path)}<span class="absolute text-white drop-shadow"><Icon name="play" size={20} /></span>{/if}
+					</button>
+				{/if}
 				<div class="min-w-0 flex-1">
-					<p class="truncate font-semibold">{basename(t.original_path)}</p>
+					{#if t.is_dir || noPicture.has(t.id)}
+						<p class="truncate font-semibold">{basename(t.original_path)}</p>
+					{:else}
+						<button type="button" class="block max-w-full truncate text-left font-semibold hover:underline" onclick={() => view(t)}>{basename(t.original_path)}</button>
+					{/if}
 					<p class="hint truncate">
 						From {libName(t.library_id)}{dirname(t.original_path) ? ` / ${dirname(t.original_path)}` : ''} · {fmtBytes(t.size)} · deleted {ago(t.deleted_at)}
 					</p>
@@ -84,3 +110,34 @@
 		{/each}
 	</ul>
 {/if}
+
+<Dialog bind:open={viewOpen} title={viewing ? basename(viewing.original_path) : ''} size="lg" onclose={() => (viewing = null)}>
+	{#if viewing}
+		{@const t = viewing}
+		<div class="overflow-hidden rounded-md bg-black">
+			{#if isVideo(t.original_path)}
+				<!-- svelte-ignore a11y_media_has_caption -->
+				<video src="/api/v1/trash/{t.id}/original" controls autoplay class="max-h-[70vh] w-full"></video>
+			{:else}
+				<img src={picture(t, 1600)} alt={basename(t.original_path)} class="max-h-[70vh] w-full object-contain" />
+			{/if}
+		</div>
+		<div class="mt-3 flex flex-wrap items-center gap-2">
+			<p class="hint min-w-0 flex-1">
+				From {libName(t.library_id)}{dirname(t.original_path) ? ` / ${dirname(t.original_path)}` : ''} · deleted {ago(t.deleted_at)}
+			</p>
+			<button type="button" class="btn btn-primary btn-sm" disabled={busy === t.id} onclick={() => restore(t)}>
+				<Icon name="restore" size={16} /> Restore
+			</button>
+		</div>
+	{/if}
+</Dialog>
+
+<style>
+	.thumb {
+		transition: box-shadow var(--m-fast);
+	}
+	.thumb:hover {
+		box-shadow: 0 0 0 2px var(--c-primary);
+	}
+</style>

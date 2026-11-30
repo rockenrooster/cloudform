@@ -181,6 +181,8 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone` (name clashes get a suffix) |
 | GET | `/api/v1/trash` | → `TrashEntry[]` (admins in a browser: everything; others and phones: what that account deleted) |
 | POST | `/api/v1/trash/{id}/restore` | → 204 (admins in a browser, or the account that deleted it, from a browser or its phones) |
+| GET | `/api/v1/trash/{id}/preview?size=` | → image (a picture of a deleted photo or video: 360 px for lists, viewer sizes up to 4096; whoever may restore it) |
+| GET | `/api/v1/trash/{id}/original` | → the deleted file as it is (Range for video seeking; whoever may restore it) |
 | DELETE | `/api/v1/trash/{id}` | → 204 (admin: purge now) |
 
 ## Share links
