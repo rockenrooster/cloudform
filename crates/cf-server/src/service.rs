@@ -151,6 +151,62 @@ mod imp {
         }
     }
 
+    const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+
+    fn conhost() -> PathBuf {
+        std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("System32").join("conhost.exe"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\conhost.exe"))
+    }
+
+    /// Starts the tray icon now, for the signed-in user, without a console window.
+    pub fn start_tray(install: &Path, listen: SocketAddr) {
+        let _ = std::process::Command::new(conhost())
+            .arg("--headless")
+            .arg(install.join("cloudform.exe"))
+            .args(["tray", "--listen", &format!("127.0.0.1:{}", listen.port())])
+            .spawn();
+    }
+
+    /// The command that starts the tray icon without a console window.
+    pub fn tray_command(install: &Path, listen: SocketAddr) -> String {
+        let conhost = conhost();
+        format!(
+            "\"{}\" --headless \"{}\" tray --listen 127.0.0.1:{}",
+            conhost.display(),
+            install.join("cloudform.exe").display(),
+            listen.port()
+        )
+    }
+
+    /// Starts the tray icon at every sign-in, for every user of this PC (or stops doing so).
+    fn tray_at_sign_in(command: Option<&str>) {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+        };
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (key, name) = (wide(RUN_KEY), wide("Cloudform"));
+        // SAFETY: null-terminated UTF-16 strings that live through each call.
+        unsafe {
+            match command {
+                Some(c) => {
+                    let data = wide(c);
+                    RegSetKeyValueW(
+                        HKEY_LOCAL_MACHINE,
+                        key.as_ptr(),
+                        name.as_ptr(),
+                        REG_SZ,
+                        data.as_ptr().cast(),
+                        (data.len() * 2) as u32,
+                    );
+                }
+                None => {
+                    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr());
+                }
+            }
+        }
+    }
+
     /// True when Explorer started us (a double-click): nobody else shares our console window.
     pub fn launched_from_explorer() -> bool {
         use windows_sys::Win32::System::Console::GetConsoleProcessList;
@@ -281,6 +337,7 @@ mod imp {
         icacls(data, "(OI)(CI)M")?;
         icacls(install, "(OI)(CI)M")?;
         open_firewall(listen);
+        tray_at_sign_in(Some(&tray_command(install, listen)));
         let started = service.start::<&str>(&[]);
         match started {
             Ok(()) => println!(
@@ -311,6 +368,7 @@ mod imp {
         }
         svc.delete()?;
         netsh(&["delete", "rule", "name=Cloudform"]);
+        tray_at_sign_in(None);
         println!(
             "Cloudform service removed. Your folders and its data folder were left untouched."
         );

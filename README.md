@@ -58,7 +58,8 @@ sign-in, phone pairing).
 
 To install it as a service that starts at boot, double-click `cloudform.exe` (from a release zip or
 `target\release`): it asks Windows for permission, installs or updates the service, opens the
-firewall for phones, and opens the setup page. The same from an administrator terminal:
+firewall for phones, and opens the setup page. A tray icon (green while Cloudform answers) starts at
+every sign-in; click it to open Cloudform. The same from an administrator terminal:
 
 ```powershell
 target\release\cloudform.exe install
