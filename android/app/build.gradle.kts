@@ -13,13 +13,17 @@ val minSdkVersion = 30
 val repoDir = rootProject.layout.projectDirectory.dir("..")
 val skipRust = providers.gradleProperty("skipRust").isPresent
 
-// versionName = workspace version in the root Cargo.toml (or -PcfVersion=x.y.z); versionCode = major*10000+minor*100+patch.
+// versionName = workspace version in the root Cargo.toml (or -PcfVersion=x.y.z; releases use major.minor.<commit count>);
+// versionCode = major*1000000 + minor*10000 + patch, the same as `cf-cli release` writes into the manifest.
 val cfVersion: String = providers.gradleProperty("cfVersion").orNull
     ?: Regex("""(?ms)^\[workspace\.package].*?^version\s*=\s*"([^"]+)"""")
         .find(providers.fileContents(repoDir.file("Cargo.toml")).asText.get())?.groupValues?.get(1)
     ?: throw GradleException("No [workspace.package] version in Cargo.toml")
 val cfVersionCode: Int = cfVersion.substringBefore('-').split('.').map(String::toInt)
-    .let { require(it.size == 3) { "cfVersion must be x.y.z, got $cfVersion" }; it[0] * 10000 + it[1] * 100 + it[2] }
+    .let {
+        require(it.size == 3 && it[1] < 100 && it[2] < 10000) { "cfVersion must be x.y.z (y < 100, z < 10000), got $cfVersion" }
+        it[0] * 1_000_000 + it[1] * 10_000 + it[2]
+    }
 
 // Release signing: keystore.properties (gitignored) or CLOUDFORM_* environment variables; otherwise the debug key.
 val keystoreProps = rootProject.file("keystore.properties").takeIf { it.isFile }

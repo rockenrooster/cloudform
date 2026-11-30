@@ -92,17 +92,24 @@ their own server after it updates. The server zip carries an LGPL ffmpeg build i
 (`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else; the health page shows
 which ffmpeg is in use, and also warns when Windows reports a failing drive.
 
-To publish: push a tag `vX.Y.Z`; `.github/workflows/release.yml` builds and signs everything. It needs
-these repository secrets:
+Every push to `main` (docs and Markdown aside) builds and publishes a signed release
+(`.github/workflows/release.yml`): `v<major>.<minor>.<build>`, with major.minor from `Cargo.toml` and
+build = the commit count, so never rewrite `main`'s history. The notes list the commits since the
+previous release.
 
-| Secret | Value |
-| --- | --- |
-| `CLOUDFORM_RELEASE_KEY` | Hex secret from `cf-cli keygen --out <file>` (keep a backup offline) |
-| `CLOUDFORM_KEYSTORE_BASE64` | `base64` of the Android release keystore |
-| `CLOUDFORM_KEYSTORE_PASSWORD`, `CLOUDFORM_KEY_ALIAS`, `CLOUDFORM_KEY_PASSWORD` | Keystore credentials |
+Signing keys come from `scripts\release-key.ps1`, run once on the development PC. It creates the
+Android release keystore in `keys\` (gitignored) with a random password that is never shown: it is
+kept encrypted with Windows DPAPI, readable only by your Windows account. It then sets the five
+repository secrets through `gh` (values on standard input, never on a command line): the four
+`CLOUDFORM_KEY*` ones and `CLOUDFORM_RELEASE_KEY`, read from `%USERPROFILE%\.cloudform\release-signing.key`
+(from `cf-cli keygen`; its public half is `crates/cf-server/release-key.pub`). Last, it starts a
+release build. `-SecretsOnly` sets the secrets again, and `-ShowPassword` prints the keystore password
+for your backup. Without the secrets nothing is published, and `cf-cli release` refuses any key other
+than the release key.
 
-Losing the Android signing key means every phone must uninstall and reinstall; losing the release key
-means shipping a new public key by hand. Keys never go in the repository.
+Back up `keys\` and the signing key off the PC. Losing the Android key means every phone must
+uninstall and reinstall; losing the release key means shipping a new public key by hand. Keys never
+go in the repository.
 
 ## Tests
 

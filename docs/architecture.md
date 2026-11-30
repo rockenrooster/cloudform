@@ -88,7 +88,9 @@ file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 Releases on GitHub carry `manifest.json` + `manifest.json.sig` (Ed25519 over the manifest bytes) and
 assets listed in the manifest with BLAKE3 hashes. The public key is compiled into `cloudform.exe`
 (`crates/cf-server/release-key.pub`). The server zip holds `cloudform.exe` and the matching
-`cloudform.apk`.
+`cloudform.apk`. Every push to `main` publishes one: version `major.minor.<commit count>`, APK
+`versionCode` = major·1000000 + minor·10000 + patch (Gradle and `cf-cli release` share the formula). A
+release stays a draft until all its assets are uploaded, and servers skip drafts.
 
 Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
 exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a

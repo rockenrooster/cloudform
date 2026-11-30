@@ -1,21 +1,53 @@
-# Signed release for the seamless updater. Push a tag like v0.2.0.
+# Signed releases for the seamless updater (README "Releases and updates"). Every push to main (and a run by hand,
+# which scripts\release-key.ps1 starts) builds the web app, the Android app and the Windows server, and publishes them
+# as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = the commit count. Servers install it at a
+# quiet hour; phones update from their server afterwards. Pushes that only touch docs or Markdown are skipped.
 #
-# Secrets (Settings -> Secrets and variables -> Actions):
-#   CLOUDFORM_RELEASE_KEY        hex Ed25519 seed from `cf-cli keygen` (signs manifest.json)
-#   CLOUDFORM_KEYSTORE_BASE64    base64 of the Android release keystore (.jks)
+# Secrets (scripts\release-key.ps1 sets them):
+#   CLOUDFORM_RELEASE_KEY        hex Ed25519 seed that signs manifest.json (public half: crates/cf-server/release-key.pub)
+#   CLOUDFORM_KEYSTORE_BASE64    base64 of the Android release keystore
 #   CLOUDFORM_KEYSTORE_PASSWORD, CLOUDFORM_KEY_ALIAS, CLOUDFORM_KEY_PASSWORD
-# Without the keystore secrets the APK is signed with a throwaway debug key, which can't update
-# phones that run a release-signed build, so set them before the first family install.
+# Without them nothing is published: servers refuse an unsigned manifest, and an APK signed with another key could not
+# update installed phones. Such a build only stays with the run for a week.
+#
+# Never rewrite the history of main: the build number is the commit count and must only grow.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+# One release at a time; a newer push replaces a waiting or running one (its commit is in the newer build).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: write  # (the release and its tag)
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.v.outputs.build }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: Check out (the whole history; the commit count is the build number)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          n=$(git rev-list --count HEAD)
+          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$base"
+          echo "build=$n" >> "$GITHUB_OUTPUT"
+          echo "version=$base.$n" >> "$GITHUB_OUTPUT"
+
   web:
     runs-on: ubuntu-latest
     steps:
@@ -33,7 +65,11 @@ jobs:
           path: web/build
 
   android:
+    needs: version
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.keystore.outputs.signed }}
+      cert: ${{ steps.cert.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -52,14 +88,17 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
       - name: Keystore
+        id: keystore
         env:
           KEYSTORE: ${{ secrets.CLOUDFORM_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE" ]; then
-            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "CLOUDFORM_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "CLOUDFORM_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::No release keystore secret; the APK is signed with a debug key."
+            echo "::warning::No release keystore secret (scripts/release-key.ps1): the APK is debug-signed and nothing will be published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Build release APK
         working-directory: android
@@ -67,17 +106,32 @@ jobs:
           CLOUDFORM_KEYSTORE_PASSWORD: ${{ secrets.CLOUDFORM_KEYSTORE_PASSWORD }}
           CLOUDFORM_KEY_ALIAS: ${{ secrets.CLOUDFORM_KEY_ALIAS }}
           CLOUDFORM_KEY_PASSWORD: ${{ secrets.CLOUDFORM_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${GITHUB_REF_NAME#v}
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
+          ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${{ needs.version.outputs.version }}
+      - name: Signing certificate
+        id: cert
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/[0-9]* | sort -V | tail -n 1)
+          digest=$("$bt/apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: apk
           path: android/app/build/outputs/apk/release/app-release.apk
 
   server:
-    needs: [web, android]
+    needs: [version, web, android]
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD: ${{ needs.version.outputs.build }}
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out (the whole history and tags, for the notes)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -92,29 +146,72 @@ jobs:
           path: apk
       - name: Build server and CLI
         shell: bash
-        run: CLOUDFORM_VERSION=${GITHUB_REF_NAME#v} cargo build --release -p cf-server -p cf-cli
+        run: CLOUDFORM_VERSION=$VERSION cargo build --release -p cf-server -p cf-cli
       - name: Fetch ffmpeg (LGPL build, checksum-verified)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/fetch-ffmpeg.sh ffmpeg
-      - name: Sign release
+      - name: Notes (the commits since the previous release)
+        shell: bash
+        env:
+          CERT: ${{ needs.android.outputs.cert }}
+        run: |
+          prev=$(git tag --list 'v*' --sort=-version:refname | grep -vx "v$VERSION" | head -n 1 || true)
+          {
+            echo "Cloudform $VERSION, build $BUILD: commit \`$(git rev-parse --short=7 HEAD)\`, built $(date -u '+%Y-%m-%d %H:%M') UTC."
+            echo
+            echo "**Install:** unzip \`cloudform-$VERSION-windows-x64.zip\` on the PC and double-click \`cloudform.exe\`. Installed servers update themselves at a quiet hour, and phones update from their server afterwards."
+            echo
+            echo "**Android signing certificate SHA-256:** \`$CERT\`"
+            echo
+            if [ -n "$prev" ] && git merge-base --is-ancestor "$prev" HEAD; then
+              echo "**Changes since $prev:**"
+              git log --no-merges --format='- %s (%h)' -n 40 "$prev..HEAD"
+            else
+              echo "**Latest changes:**"
+              git log --no-merges --format='- %s (%h)' -n 15
+            fi
+          } > release-notes.md
+      - name: Sign
+        id: sign
         shell: bash
         env:
           CLOUDFORM_RELEASE_KEY: ${{ secrets.CLOUDFORM_RELEASE_KEY }}
+          APK_SIGNED: ${{ needs.android.outputs.signed }}
         run: |
-          if [ -z "$CLOUDFORM_RELEASE_KEY" ]; then
-            echo "::error::CLOUDFORM_RELEASE_KEY isn't set; servers refuse unsigned updates."; exit 1
+          if [ -z "$CLOUDFORM_RELEASE_KEY" ] || [ "$APK_SIGNED" != true ]; then
+            echo "::warning::Signing secrets missing (scripts/release-key.ps1): built, not published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          V=${GITHUB_REF_NAME#v}
-          NOTES=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
-          target/release/cf-cli.exe release --version "$V" --exe target/release/cloudform.exe \
-            --apk apk/app-release.apk --extra-dir ffmpeg --out dist --notes "${NOTES:-Cloudform $V}"
+          # (MSYS would rewrite parts of the notes that look like paths)
+          MSYS_NO_PATHCONV=1 target/release/cf-cli.exe release --version "$VERSION" --exe target/release/cloudform.exe \
+            --apk apk/app-release.apk --extra-dir ffmpeg --out dist --notes "$(cat release-notes.md)"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Keep the unpublished build with the run
+        if: steps.sign.outputs.publish != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: cloudform-unsigned
+          retention-days: 7
+          path: |
+            target/release/cloudform.exe
+            apk/app-release.apk
       - name: Publish
+        if: steps.sign.outputs.publish == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "Cloudform ${GITHUB_REF_NAME#v}" \
-            --notes-file <(git tag -l --format='%(contents)' "$GITHUB_REF_NAME") \
-            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+          tag="v$VERSION"
+          title="Cloudform $VERSION (build $BUILD)"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --title "$title" --notes-file release-notes.md --latest
+          else
+            # A draft until every asset is up: servers skip drafts, so none sees a half-uploaded release.
+            gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" --title "$title" --notes-file release-notes.md
+            gh release edit "$tag" --draft=false --latest
+          fi
+          echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

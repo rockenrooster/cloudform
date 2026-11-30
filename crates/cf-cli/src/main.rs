@@ -369,6 +369,26 @@ fn signing_key(key: Option<&Path>) -> Result<ed25519_dalek::SigningKey> {
     Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
+/// Servers install only manifests signed by the secret half of this key.
+const RELEASE_PUB: &str = include_str!("../../cf-server/release-key.pub");
+
+/// The Android versionCode of version `x.y.z` (the same formula as android/app/build.gradle.kts).
+fn version_code(v: &str) -> Result<i64> {
+    let p: Vec<i64> = v
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("version {v} isn't x.y.z"))?;
+    anyhow::ensure!(
+        p.len() == 3 && p[1] < 100 && p[2] < 10_000,
+        "version {v} must be x.y.z with y < 100 and z < 10000"
+    );
+    Ok(p[0] * 1_000_000 + p[1] * 10_000 + p[2])
+}
+
 fn asset(path: &Path, kind: &str) -> Result<ReleaseAsset> {
     let bytes = std::fs::read(path)?;
     Ok(ReleaseAsset {
@@ -397,16 +417,15 @@ fn release(
 ) -> Result<()> {
     let v = version.trim_start_matches('v');
     let sk = signing_key(key)?;
+    anyhow::ensure!(
+        hex::encode(sk.verifying_key().as_bytes()) == RELEASE_PUB.trim(),
+        "this isn't the release key in crates/cf-server/release-key.pub: servers would refuse the update"
+    );
     std::fs::create_dir_all(out)?;
-    let code = apk_code.unwrap_or_else(|| {
-        let p: Vec<i64> = v
-            .split('.')
-            .map(|x| x.split('-').next().unwrap_or("0").parse().unwrap_or(0))
-            .collect();
-        p.first().copied().unwrap_or(0) * 10000
-            + p.get(1).copied().unwrap_or(0) * 100
-            + p.get(2).copied().unwrap_or(0)
-    });
+    let code = match apk_code {
+        Some(c) => c,
+        None => version_code(v)?,
+    };
     // Server bundle: the exe plus the matching APK, so phones update after the server does.
     let zip_path = out.join(format!("cloudform-{v}-windows-x64.zip"));
     {
@@ -501,4 +520,20 @@ fn release(
         println!("Feed updated: {}", feed_path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_code;
+
+    #[test]
+    fn version_codes_grow_with_the_build_number() {
+        assert_eq!(version_code("0.1.0").unwrap(), 10_000);
+        assert_eq!(version_code("0.1.57").unwrap(), 10_057);
+        assert_eq!(version_code("1.2.3-beta").unwrap(), 1_020_003);
+        // The old formula gave 0.1.100 the code of 0.2.0; builds past 99 must stay below 0.2.
+        assert!(version_code("0.1.9999").unwrap() < version_code("0.2.0").unwrap());
+        assert!(version_code("0.1.10000").is_err());
+        assert!(version_code("0.1").is_err());
+    }
 }

@@ -17,7 +17,8 @@ node_modules/
 *.apk
 *.aab
 
-# Secrets: never commit keys, keystores or local settings
+# Secrets: never commit keys, keystores or local settings (scripts/release-key.ps1 keeps them in keys/)
+/keys/
 *.jks
 *.keystore
 *.key
