@@ -30,6 +30,12 @@ fn nets(list: &[String]) -> Vec<IpNet> {
         .collect()
 }
 
+/// Whether `ip` is in any of these addresses or ranges (like `trusted_proxies`).
+pub fn listed(list: &[String], ip: IpAddr) -> bool {
+    let ip = canonical(ip);
+    nets(list).iter().any(|n| n.contains(&ip))
+}
+
 fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
@@ -185,6 +191,24 @@ pub fn alt_urls(app: &App) -> Vec<String> {
     v
 }
 
+/// Addresses that reach this server directly, without the reverse proxy: on the home network, then
+/// on this PC itself. Admin pages open only from home, so the web app links here.
+pub fn home_urls(app: &App) -> Vec<String> {
+    let (ip, port) = (app.listen.ip(), app.listen.port());
+    let mut v = vec![];
+    if ip.is_unspecified() {
+        if let Some(lan) = lan_ip() {
+            v.push(format!("http://{}", std::net::SocketAddr::new(lan, port)));
+        }
+        v.push(format!("http://localhost:{port}"));
+    } else if ip.is_loopback() {
+        v.push(format!("http://localhost:{port}"));
+    } else {
+        v.push(format!("http://{}", std::net::SocketAddr::new(ip, port)));
+    }
+    v
+}
+
 /// This PC's address on the local network (the interface the default route uses). Nothing is sent:
 /// connecting a UDP socket only asks the OS which source address it would use.
 fn lan_ip() -> Option<IpAddr> {
@@ -201,6 +225,15 @@ mod tests {
 
     fn defaults() -> Vec<String> {
         cf_proto::Settings::default().home_networks
+    }
+
+    #[test]
+    fn listed_takes_addresses_ranges_and_mapped_v4() {
+        let l = vec!["192.168.1.10".to_string(), "10.0.0.0/8".to_string()];
+        assert!(listed(&l, "192.168.1.10".parse().unwrap()));
+        assert!(listed(&l, "10.2.3.4".parse().unwrap()));
+        assert!(listed(&l, "::ffff:192.168.1.10".parse().unwrap()));
+        assert!(!listed(&l, "192.168.1.11".parse().unwrap()));
     }
 
     #[test]

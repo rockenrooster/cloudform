@@ -308,6 +308,8 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         && now_ms() - at < DAY
+        // Trusted since (Settings → Network): the warning goes right away, not a day later.
+        && !crate::net::listed(&s.trusted_proxies, ip)
     {
         checks.push(check("proxy", "Reverse proxy", Level::Warn, format!("Requests arrive through a proxy at {ip} that isn't trusted, so they're treated as outside your home."), Some(&format!("If {ip} is your reverse proxy, add it under Settings → Network → Trusted proxies."))));
     }

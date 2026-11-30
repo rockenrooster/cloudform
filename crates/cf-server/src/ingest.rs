@@ -107,16 +107,30 @@ async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<DeviceDest> {
     let default_lib = app.settings().backup.default_library_id;
     app.state
         .read(move |c| {
-            let (name, lib_id, template): (String, Option<i64>, String) = c.query_row(
-                "SELECT name, dest_library_id, dest_template FROM devices WHERE id = ?1",
-                [device_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            let (name, lib_id, template, user_lib): (String, Option<i64>, String, Option<i64>) =
+                c.query_row(
+                    "SELECT d.name, d.dest_library_id, d.dest_template, u.backup_library_id
+                       FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1",
+                    [device_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
             let libs = library::all(c)?;
-            let library = lib_id
-                .or(default_lib)
-                .and_then(|id| libs.iter().find(|l| l.id == id && l.writable).cloned())
-                .or_else(|| libs.iter().find(|l| l.writable).cloned());
+            // A phone (or its account) with a folder of its own never spills into another library:
+            // if that one turned read-only, backups pause instead.
+            let library = match lib_id.or(user_lib) {
+                Some(id) => libs.iter().find(|l| l.id == id).cloned(),
+                None => default_lib
+                    .and_then(|id| libs.iter().find(|l| l.id == id && l.writable).cloned())
+                    .or_else(|| libs.iter().find(|l| l.writable).cloned()),
+            };
+            if let Some(l) = library.as_ref().filter(|l| !l.writable) {
+                return Err(AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    codes::READ_ONLY,
+                    format!("This phone backs up into \"{}\", which is read-only now. Make it writable in the web app, or choose another folder for this phone.", l.name),
+                )
+                .into());
+            }
             let Some(library) = library else {
                 return Err(AppError::new(
                     StatusCode::SERVICE_UNAVAILABLE,

@@ -179,6 +179,11 @@ async fn me_of(app: &Arc<App>, caller: &Caller) -> ApiResult<Me> {
     let u = caller.user.clone();
     let user = app.state.read(move |c| auth::user_info(c, &u)).await?;
     Ok(Me {
+        home_urls: if user.is_admin {
+            net::home_urls(app)
+        } else {
+            vec![]
+        },
         user,
         home: caller.client.home,
         libraries: library_infos(app, caller).await?,
@@ -1317,12 +1322,145 @@ fn admin_user(c: &rusqlite::Connection, u: &auth::UserRow) -> anyhow::Result<Adm
     let library_ids = st
         .query_map([u.id], |r| r.get(0))?
         .collect::<Result<Vec<i64>, _>>()?;
+    let (lib, template): (Option<i64>, Option<String>) = c.query_row(
+        "SELECT backup_library_id, backup_template FROM users WHERE id = ?1",
+        [u.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let backup_dir = match lib {
+        Some(id) => library::load(c, id)?
+            .map(|l| dest_folder(&l.path, template.as_deref().unwrap_or("")))
+            .map(|p| p.display().to_string()),
+        None => None,
+    };
     Ok(AdminUser {
         user: auth::user_info(c, u)?,
         library_ids,
         disabled: u.disabled,
         created_at,
+        backup_dir,
     })
+}
+
+/// The folder a backup template starts in: the library plus the folders before any `{token}`
+/// (`Family/In-laws/{year}` in `D:\Media` → `D:\Media\Family\In-laws`).
+fn dest_folder(lib: &std::path::Path, template: &str) -> std::path::PathBuf {
+    template
+        .split('/')
+        .take_while(|s| !s.contains('{'))
+        .filter(|s| !s.is_empty())
+        .fold(lib.to_path_buf(), |p, s| p.join(s))
+}
+
+/// Where an admin wants an account's phones to back up: any folder on the PC. Inside a writable
+/// library it's that library plus a fixed folder in front of the usual template; outside every
+/// library it becomes a writable library of its own.
+async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Library, String)> {
+    let template = app.settings().backup.default_template;
+    let p = std::path::PathBuf::from(dir.trim());
+    if !p.is_absolute() {
+        return Err(AppError::bad(
+            "Pick a full folder path, like D:\\Photos\\Family.",
+        ));
+    }
+    if !p.is_dir() {
+        return Err(AppError::bad("That folder doesn't exist or can't be read."));
+    }
+    let p = std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p);
+    let libs = app.state.read(library::all).await?;
+    if let Some(lib) = libs.iter().find(|l| p.starts_with(&l.path)) {
+        if !lib.writable {
+            return Err(AppError::bad(format!(
+                "That folder is in \"{}\", which is read-only. Make it writable under Libraries, or pick another folder.",
+                lib.name
+            )));
+        }
+        let sub = library::rel_of(&lib.path, &p).unwrap_or_default();
+        if sub
+            .split('/')
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(library::INTERNAL))
+        {
+            return Err(AppError::bad("That folder is Cloudform's own."));
+        }
+        let t = if sub.is_empty() {
+            template
+        } else {
+            format!("{sub}/{template}")
+        };
+        return Ok((lib.clone(), t));
+    }
+    let nl = NewLibrary {
+        name: String::new(),
+        path: p.display().to_string(),
+        writable: true,
+    };
+    let path = validate_new_library(app, &nl).await?;
+    Ok((insert_library(app, &nl, path).await?, template))
+}
+
+/// `UserPatch::backup_dir` / `NewUser::backup_dir`: None leaves it, `""` is the server's default.
+async fn resolve_backup_dir(
+    app: &Arc<App>,
+    dir: Option<&str>,
+) -> ApiResult<Option<Option<(Library, String)>>> {
+    Ok(match dir {
+        None => None,
+        Some(d) if d.trim().is_empty() => Some(None),
+        Some(d) => Some(Some(backup_dest_for(app, d).await?)),
+    })
+}
+
+/// Points an account, and every phone it has paired, at `dest` (None: the server's default), and
+/// lets it see that library.
+async fn apply_backup_dest(
+    app: &Arc<App>,
+    caller: &Caller,
+    user_id: i64,
+    dest: Option<(Library, String)>,
+) -> ApiResult<()> {
+    let s = app.settings();
+    let (dev_lib, dev_template) = match &dest {
+        Some((l, t)) => (Some(l.id), t.clone()),
+        None => (s.backup.default_library_id, s.backup.default_template),
+    };
+    let (lib_id, template) = (
+        dest.as_ref().map(|d| d.0.id),
+        dest.as_ref().map(|d| d.1.clone()),
+    );
+    app.state
+        .write(move |c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE users SET backup_library_id = ?2, backup_template = ?3 WHERE id = ?1",
+                params![user_id, lib_id, template],
+            )?;
+            if let Some(l) = lib_id {
+                tx.execute(
+                    "INSERT OR IGNORE INTO library_grants(user_id, library_id) VALUES (?1, ?2)",
+                    params![user_id, l],
+                )?;
+            }
+            tx.execute(
+                "UPDATE devices SET dest_library_id = ?2, dest_template = ?3 WHERE user_id = ?1 AND revoked_at IS NULL",
+                params![user_id, dev_lib, dev_template],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "user_backup_folder",
+        format!(
+            "user {user_id}: {}",
+            dest.map(|(l, t)| dest_folder(&l.path, &t).display().to_string())
+                .unwrap_or_else(|| "default".into())
+        ),
+    )
+    .await;
+    Ok(())
 }
 
 async fn users(State(app): S, Admin(_c): Admin) -> ApiResult<Json<Vec<AdminUser>>> {
@@ -1358,8 +1496,18 @@ async fn add_user(
     } else {
         n.display_name.trim().to_string()
     };
+    let u2 = username.clone();
+    if app
+        .state
+        .read(move |c| auth::load_user_by_name(c, &u2))
+        .await?
+        .is_some()
+    {
+        return Err(AppError::conflict("That username is taken."));
+    }
+    let dest = resolve_backup_dir(&app, n.backup_dir.as_deref()).await?;
     let uname = username.clone();
-    let au = app
+    let mut au = app
         .state
         .write(move |c| {
             if auth::load_user_by_name(c, &uname)?.is_some() {
@@ -1384,7 +1532,22 @@ async fn add_user(
         username,
     )
     .await;
+    if let Some(Some(d)) = dest {
+        let id = au.user.id;
+        apply_backup_dest(&app, &caller, id, Some(d)).await?;
+        au = reload_admin_user(&app, id).await?;
+    }
     Ok(Json(au))
+}
+
+async fn reload_admin_user(app: &Arc<App>, id: i64) -> ApiResult<AdminUser> {
+    Ok(app
+        .state
+        .read(move |c| {
+            let u = auth::load_user(c, id)?.ok_or_else(|| AppError::not_found("No such user."))?;
+            admin_user(c, &u)
+        })
+        .await?)
 }
 
 async fn patch_user(
@@ -1405,7 +1568,8 @@ async fn patch_user(
         }
         None => None,
     };
-    let au = app
+    let dest = resolve_backup_dir(&app, p.backup_dir.as_deref()).await?;
+    let mut au = app
         .state
         .write(move |c| {
             let tx = c.transaction()?;
@@ -1466,6 +1630,10 @@ async fn patch_user(
         au.user.username.clone(),
     )
     .await;
+    if let Some(d) = dest {
+        apply_backup_dest(&app, &caller, id, d).await?;
+        au = reload_admin_user(&app, id).await?;
+    }
     Ok(Json(au))
 }
 
@@ -1698,10 +1866,25 @@ async fn create_device(
     let token = random_token(32);
     let th = hash_token(&token);
     let s = app.settings();
-    let (template, lib) = (
-        s.backup.default_template.clone(),
-        s.backup.default_library_id,
-    );
+    // The account's own backup folder, if an admin chose one; else the server's default.
+    let own: Option<(Option<i64>, Option<String>)> = app
+        .state
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT backup_library_id, backup_template FROM users WHERE id = ?1",
+                [user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
+        .await?;
+    let (template, lib) = match own {
+        Some((Some(l), t)) => (t.unwrap_or(s.backup.default_template.clone()), Some(l)),
+        _ => (
+            s.backup.default_template.clone(),
+            s.backup.default_library_id,
+        ),
+    };
     let name: String = if d.name.trim().is_empty() {
         "Phone".into()
     } else {

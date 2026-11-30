@@ -85,7 +85,9 @@ and never makes an album twice.
    matched by their content, so phones upload only what's missing.
 2. Settings → Devices: each phone backs up into a writable library with a folder template. The
    default, `{year}`, fills the same year folders Syncthing does (`2026\`, `2027\`, … created as
-   needed).
+   needed). To keep someone's photos apart (in-laws, say), Settings → Users → their account → "Their
+   phones back up to": pick any folder on the PC. Outside your libraries it becomes a library of its
+   own that only they and admins see; their phones, paired ones included, use it from then on.
 3. On each phone: install the app from `http://<PC address>:8420/app` at home, or
    `https://<your server>/app` (allow "Install unknown apps" for the browser once), scan the pairing
    QR code from Settings → Devices → Pair a phone, pick the phone folders to back up (Camera,

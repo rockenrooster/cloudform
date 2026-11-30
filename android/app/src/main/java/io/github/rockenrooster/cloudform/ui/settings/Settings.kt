@@ -98,10 +98,12 @@ fun SettingsScreen() {
             Section("Viewing")
             Choice("Photos on Wi-Fi", qualities, s.qualityWifi) { s.qualityWifi = it }
             Choice("Photos on mobile data", qualities, s.qualityMobile) { s.qualityMobile = it }
-            Steps("Load ahead on Wi-Fi", s.prefetchWifi) { s.prefetchWifi = it }
-            Steps("Load ahead on mobile data", s.prefetchMobile) { s.prefetchMobile = it }
+            Steps("Preload on Wi-Fi", s.prefetchWifi) { s.prefetchWifi = it }
+            Steps("Preload on mobile data", s.prefetchMobile) { s.prefetchMobile = it }
             Text(
-                "Videos always play at full quality, straight from your PC.",
+                "When you swipe through photos, the ones next to the one you're looking at load in advance, " +
+                    "so they show at once. More uses more data; Off loads each photo when you reach it. " +
+                    "Videos always play at full quality, straight from your PC.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs),
@@ -222,7 +224,10 @@ private fun Choice(title: String, options: List<Pair<String, String>>, value: St
 @Composable
 private fun Steps(title: String, value: Int, onChange: (Int) -> Unit) {
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs)) {
-        Text("$title: $value screen${if (value == 1) "" else "s"}", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "$title: " + if (value == 0) "Off" else "$value photo${if (value == 1) "" else "s"} each side",
+            style = MaterialTheme.typography.bodyLarge,
+        )
         Slider(value = value.toFloat(), onValueChange = { onChange(it.toInt()) }, valueRange = 0f..5f, steps = 4)
     }
 }

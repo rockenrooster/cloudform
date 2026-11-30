@@ -234,6 +234,12 @@ UPDATE ledger SET added = 1 WHERE EXISTS (
   SELECT 1 FROM uploads u WHERE u.kind = 'backup' AND u.device_id = ledger.device_id
     AND u.hash = ledger.hash AND u.result_status = 'committed');
 "#,
+    r#"
+-- Where an account's phones back up, chosen by an admin (NULL: the server's default library and
+-- folder template). Newly paired phones start here.
+ALTER TABLE users ADD COLUMN backup_library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN backup_template TEXT;
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

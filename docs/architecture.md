@@ -86,6 +86,16 @@ Property tests cover the protocol (chunks resent, interrupted uploads resumed, g
 committed file is always byte-for-byte what the phone sent), path safety, name clashes and
 file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 
+## Where phones back up
+
+Each phone has a destination: a writable library plus a folder template (`{year}` by default).
+Pairing takes the account's own folder if an admin chose one (Settings → Users, any folder on the
+PC: inside a writable library it's that library with the folder in front of the template; outside
+every library it becomes a writable library of its own, granted to the account), else the server's
+default. Choosing or clearing an account's folder moves its paired phones too; files already backed
+up stay put. A phone whose library turned read-only pauses with that reason instead of spilling into
+another library.
+
 ## Deleting
 
 Deletes are rare and deliberate (normally done on the PC itself, or a mistaken picture on a phone),
@@ -154,7 +164,9 @@ Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageI
 
 Client IP = socket peer, or the X-Forwarded-For hop just before a trusted proxy. A request carrying
 forwarding headers from an untrusted peer is treated as **not home** (fail closed) and raises a health
-warning. Home = `home_networks` CIDRs. Admin routes are home-only.
+warning naming that address (gone as soon as it's trusted). Home = `home_networks` CIDRs. Admin routes are home-only. Admins get the server's direct
+addresses (`Me.home_urls`: the home-network address, then `localhost`), so on the public address
+the Settings page and a blocked admin page link straight to them.
 
 Every account must use an authenticator app (TOTP), and every browser or phone sign-in asks for its
 code (a passkey or a recovery code also works as the second step). An account without one yet can

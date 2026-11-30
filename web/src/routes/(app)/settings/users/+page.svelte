@@ -7,6 +7,7 @@
 	import type { AdminUser } from '#lib/types.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
+	import FolderPicker from '#lib/components/FolderPicker.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 
 	let { data } = $props();
@@ -15,7 +16,16 @@
 
 	let open = $state(false);
 	let editing = $state<AdminUser | null>(null);
-	let form = $state({ username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: [] as number[] });
+	let form = $state({
+		username: '',
+		display_name: '',
+		password: '',
+		is_admin: false,
+		disabled: false,
+		library_ids: [] as number[],
+		backup_dir: null as string | null
+	});
+	let picking = $state(false);
 	let busy = $state(false);
 	let err = $state('');
 	const self = $derived(editing?.user.id === meId);
@@ -24,8 +34,16 @@
 		editing = u;
 		err = '';
 		form = u
-			? { username: u.user.username, display_name: u.user.display_name, password: '', is_admin: u.user.is_admin, disabled: u.disabled, library_ids: [...u.library_ids] }
-			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: data.libraries.map((l) => l.id) };
+			? {
+					username: u.user.username,
+					display_name: u.user.display_name,
+					password: '',
+					is_admin: u.user.is_admin,
+					disabled: u.disabled,
+					library_ids: [...u.library_ids],
+					backup_dir: u.backup_dir
+				}
+			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: data.libraries.map((l) => l.id), backup_dir: null };
 		open = true;
 	}
 
@@ -40,7 +58,9 @@
 					password: form.password || null,
 					is_admin: form.is_admin,
 					disabled: form.disabled,
-					library_ids: form.library_ids
+					library_ids: form.library_ids,
+					// Only when it changed: '' sends their phones back to the default.
+					backup_dir: form.backup_dir === editing.backup_dir ? null : (form.backup_dir ?? '')
 				});
 				toast('Saved');
 			} else {
@@ -113,7 +133,9 @@
 						{:else}<span class="badge badge-warn">Sets up two-step at first sign-in</span>{/if}
 					</span>
 					<span class="hint block truncate">
-						{u.user.username} · {u.library_ids.length ? u.library_ids.map(libName).join(', ') : 'No folders'} · since {fmtDay(u.created_at)}
+						{u.user.username} · {u.user.is_admin ? 'All folders' : u.library_ids.length ? u.library_ids.map(libName).join(', ') : 'No folders'}{u.backup_dir
+							? ` · phones back up to ${u.backup_dir.split(/[\\/]/).filter(Boolean).at(-1)}`
+							: ''} · since {fmtDay(u.created_at)}
 					</span>
 				</span>
 				<Icon name="chevron-right" class="text-faint" />
@@ -151,6 +173,28 @@
 				{/each}
 			</div>
 		</fieldset>
+		<div>
+			<span class="label">Their phones back up to</span>
+			<div class="flex items-center gap-2">
+				<p class="min-w-0 flex-1 rounded-md bg-surface2 px-3 py-1.5" title={form.backup_dir ?? ''}>
+					{#if form.backup_dir}
+						{@const parts = form.backup_dir.split(/[\\/]/).filter(Boolean)}
+						<span class="block truncate font-semibold">{parts.at(-1)}</span>
+						<span class="block truncate font-code text-label text-muted">{parts.slice(0, -1).join('\\')}</span>
+					{:else}
+						<span class="block py-0.5 text-label text-muted">The default (Settings → Backups)</span>
+					{/if}
+				</p>
+				<button type="button" class="btn btn-sm" onclick={() => (picking = true)}><Icon name="folder" size={16} /> Choose</button>
+			</div>
+			{#if form.backup_dir}
+				<button type="button" class="btn btn-ghost btn-sm mt-1 -ml-2" onclick={() => (form.backup_dir = null)}>Use the default instead</button>
+			{/if}
+			<span class="hint mt-1 block">
+				Any folder on this PC; photos go into year folders inside it. Phones they already paired switch to it too, and photos already
+				backed up stay where they are. A folder outside your libraries becomes a library of its own that only they and admins see.
+			</span>
+		</div>
 		<label class="flex items-start gap-3">
 			<span class="min-w-0 flex-1">
 				<span class="block font-semibold">Admin</span>
@@ -180,6 +224,7 @@
 		</div>
 	</form>
 </Dialog>
+<FolderPicker bind:open={picking} onpick={(p) => (form.backup_dir = p)} />
 
 <style>
 	.user {

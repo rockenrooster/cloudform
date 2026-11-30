@@ -163,6 +163,8 @@ export interface Me {
 	libraries: LibraryInfo[];
 	server_name: string;
 	version: string;
+	/** Admins only: addresses that reach the server directly at home (home network, then this PC). */
+	home_urls: string[];
 }
 
 export interface TotpBegin {
@@ -243,6 +245,8 @@ export interface AdminUser {
 	library_ids: number[];
 	disabled: boolean;
 	created_at: number;
+	/** The folder on the PC this user's phones back up into; null: the server's default. */
+	backup_dir: string | null;
 }
 
 export interface NewUser {
@@ -251,6 +255,7 @@ export interface NewUser {
 	password: string;
 	is_admin: boolean;
 	library_ids: number[];
+	backup_dir?: string | null;
 }
 
 export interface UserPatch {
@@ -261,6 +266,8 @@ export interface UserPatch {
 	library_ids?: number[] | null;
 	/** Clears TOTP, passkeys and recovery codes (for a lost phone). */
 	reset_mfa?: boolean;
+	/** Any folder on the PC for their phones (paired ones too); '' = the server's default. */
+	backup_dir?: string | null;
 }
 
 // ---- Devices and pairing --------------------------------------------------

@@ -169,9 +169,13 @@ CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if
 [[ "$CNT" == "2" ]] || fail "album lost a renamed photo ($CNT)"
 pass "rename outside Cloudform keeps identity and albums"
 
+# A request through a proxy that isn't trusted yet shows on the health page; trusting it clears that.
+curl -s -o /dev/null -H "x-forwarded-for: 203.0.113.7" "$S/api/v1/info"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id']=='proxy' for c in d['checks']), d['checks']" || fail "an untrusted proxy should show on the health page"
 # Behind a trusted proxy, an internet client needs MFA and never reaches admin pages.
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['trusted_proxies']=['127.0.0.1']; print(json.dumps(d))" >"$WORK/settings.json"
 curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert not any(c['id']=='proxy' for c in d['checks']), d['checks']"   || fail "the proxy warning should go as soon as the proxy is trusted"
 OUTSIDE=(-H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1")
 HOME_IP=(-H "x-forwarded-for: 192.168.1.20" -H "x-cloudform: 1")
 # Every sign-in asks for the code, at home too.
@@ -271,6 +275,35 @@ KNOTE=$(curl -sf "${K[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "pri
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":1,\"paths\":[\"$KREL\",\"$KNOTE\",\"$OREL\",\"2026\"],\"dry_run\":true}" \
   | J "assert d['refused']==[], d" || fail "an admin may delete anything"
 pass "each account deletes only what it added, admins anything; family Trash shows only their own"
+
+# An admin points an account's phones (already paired ones too) at any folder: outside every library
+# it becomes a library of its own that the account is given; inside one it's a folder in it.
+KID=$(curl -sf "${C[@]}" "$S/api/v1/admin/users" | J "print([u['user']['id'] for u in d if u['user']['username']=='kid'][0])" | tr -d '\r')
+SETDIR() { curl -s -o "$WORK/user.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" \
+  -d "$(python -c "import json,os,sys; print(json.dumps({'backup_dir': os.path.abspath(sys.argv[1]) if sys.argv[1] else ''}))" "$1")"; }
+KBACKUP() { mkdir -p "$WORK/$1/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(150000))" "$WORK/$1/DCIM/$2"
+  "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/$1" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup of $2"; }
+[[ $(SETDIR "$WORK/lib") == 400 ]] || fail "a folder holding a library must be refused: $(cat "$WORK/user.json")"
+mkdir -p "$WORK/inlaws"
+[[ $(SETDIR "$WORK/inlaws") == 200 ]] || fail "set an outside folder: $(cat "$WORK/user.json")"
+ILIB=$(curl -sf "${C[@]}" "$S/api/v1/libraries" | J "print([l['id'] for l in d if l['name']=='inlaws'][0])" | tr -d '\r') || fail "the outside folder should be a library now"
+J "assert $ILIB in d['library_ids'] and d['backup_dir'] and d['backup_dir'].endswith('inlaws'), d" <"$WORK/user.json" || fail "kid should get the new library: $(cat "$WORK/user.json")"
+KBACKUP kidphone2 VID_20261105_100000.mp4
+[[ -f "$WORK/inlaws/2026/VID_20261105_100000.mp4" ]] || fail "kid's paired phone should back up into the new folder"
+mkdir -p "$WORK/lib/Media/Family"
+[[ $(SETDIR "$WORK/lib/Media/Family") == 200 ]] || fail "set a folder inside the library: $(cat "$WORK/user.json")"
+KBACKUP kidphone3 VID_20261106_100000.mp4
+[[ -f "$WORK/lib/Media/Family/2026/VID_20261106_100000.mp4" ]] || fail "kid's phone should back up into Media/Family"
+KLINK=$(curl -sf "${K[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])" | tr -d '\r')
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli2" pair "$KLINK" --name "Kid Tablet" >/dev/null || fail "pair kid's tablet"
+curl -sf "${C[@]}" "$S/api/v1/devices" | J "t=[x for x in d if x['name']=='Kid Tablet'][0]; assert t['dest_library_id']==1 and t['dest_template']=='Family/{year}', t" \
+  || fail "a newly paired phone should start in kid's folder"
+[[ $(SETDIR "") == 200 ]] && J "assert d['backup_dir'] is None, d" <"$WORK/user.json" || fail "back to the default: $(cat "$WORK/user.json")"
+curl -sf "${C[@]}" "$S/api/v1/devices" | J "ts=[x for x in d if x['name'] in ('Kid Phone','Kid Tablet')]; assert len(ts)==2 and all(x['dest_template']=='{year}' for x in ts), ts" \
+  || fail "kid's phones should go back to the default folder"
+curl -sf "${C[@]}" "$S/api/v1/me" | J "assert d['home_urls'] and d['home_urls'][-1].startswith('http://localhost:'), d['home_urls']" || fail "admins get the home addresses"
+curl -sf "${K[@]}" "$S/api/v1/me" | J "assert d['home_urls']==[], d['home_urls']" || fail "family accounts don't need the home addresses"
+pass "an admin picks any folder for an account's phones (a new library outside, a folder inside); home links for admins"
 
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this

@@ -53,10 +53,26 @@
 <div class="mx-auto max-w-4xl px-3 pb-8 sm:px-5">
 	{@render group('You', mine, false)}
 	{#if server.length}
-		{@render group('Server', server, !me.home)}
 		{#if !me.home}
-			<p class="hint mt-3 px-1">Admin settings work only on your home network or over your VPN, so nobody outside can change them.</p>
+			<!-- On the public address: say why the server settings are locked, and link to the direct addresses first. -->
+			<div class="card mt-6 space-y-3 p-4">
+				<p class="flex items-start gap-2 text-label">
+					<Icon name="lock" size={16} class="mt-0.5 shrink-0 text-muted" />
+					Server settings work only on your home network or over your VPN, so nobody outside can change them.
+				</p>
+				{#if me.home_urls?.length}
+					<div class="flex flex-wrap items-center gap-2">
+						{#each me.home_urls as u, i (u)}
+							<a class="btn btn-sm {i === 0 ? 'btn-primary' : ''}" href="{u}/settings">
+								<Icon name="home" size={16} />{u.includes('localhost') ? 'Open on this PC' : 'Open at home'}
+							</a>
+						{/each}
+					</div>
+					<p class="hint">{me.home_urls.map((u) => u.replace(/^https?:\/\//, '')).join(' · ')}: from home, or on the PC itself. You sign in there once.</p>
+				{/if}
+			</div>
 		{/if}
+		{@render group('Server', server, !me.home)}
 	{/if}
 	<button type="button" class="btn btn-ghost mt-8 text-danger" onclick={signOut}><Icon name="log-out" size={18} /> Sign out</button>
 </div>

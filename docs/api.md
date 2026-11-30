@@ -32,7 +32,7 @@ A = admin + home.
 | --- | --- | --- | --- |
 | GET | `/health` | P | → `HealthPing` (`{"status":"ok","version":"0.1.0"}`) |
 | GET | `/api/v1/info` | P | → `ServerInfo` |
-| GET | `/api/v1/me` | S | → `Me` |
+| GET | `/api/v1/me` | S | → `Me` (`home_urls` for admins: the direct home-network and `localhost` addresses) |
 | GET | `/api/v1/alerts` | S | → `Alert[]` (admins see server alerts, users see their own) |
 | POST | `/api/v1/alerts/{id}/dismiss` | S | → 204 |
 
@@ -78,7 +78,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | POST | `/api/v1/admin/libraries/{id}/rescan` | A | → 202 |
 | GET | `/api/v1/admin/users` | A | → `AdminUser[]` |
 | POST | `/api/v1/admin/users` | A | `NewUser` → `AdminUser` |
-| PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` |
+| PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` (`backup_dir`: any folder for their phones, paired ones too, `""` = default; outside the libraries it becomes a new library granted to them) |
 | DELETE | `/api/v1/admin/users/{id}` | A | → 204 |
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |

@@ -254,6 +254,10 @@ pub struct Me {
     pub libraries: Vec<LibraryInfo>,
     pub server_name: String,
     pub version: String,
+    /// Admins only: addresses that reach the server directly at home (home network, then this PC),
+    /// for a link when they're on the public address, where admin pages don't open.
+    #[serde(default)]
+    pub home_urls: Vec<String>,
 }
 
 /// `POST /api/v1/account/totp/begin`.
@@ -353,6 +357,10 @@ pub struct AdminUser {
     pub library_ids: Vec<i64>,
     pub disabled: bool,
     pub created_at: i64,
+    /// The folder on the PC this user's phones back up into (in year folders); None: the server's
+    /// default (Settings → Backups).
+    #[serde(default)]
+    pub backup_dir: Option<String>,
 }
 
 /// `POST /api/v1/admin/users`.
@@ -363,6 +371,9 @@ pub struct NewUser {
     pub password: String,
     pub is_admin: bool,
     pub library_ids: Vec<i64>,
+    /// See [`UserPatch::backup_dir`].
+    #[serde(default)]
+    pub backup_dir: Option<String>,
 }
 
 /// `PATCH /api/v1/admin/users/{id}`.
@@ -376,6 +387,11 @@ pub struct UserPatch {
     /// Clears TOTP, passkeys and recovery codes (for a lost phone).
     #[serde(default)]
     pub reset_mfa: bool,
+    /// Any folder on the PC for this user's phones to back up into, their paired phones included:
+    /// inside a writable library, or anywhere else (it becomes a library of its own that they're
+    /// given). `""`: back to the server's default.
+    #[serde(default)]
+    pub backup_dir: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
