@@ -51,8 +51,8 @@ When you're happy, switch over one app at a time with the steps below.
 4. Settings → Network: choose **My reverse proxy**, add the proxy's address under Trusted proxies and
    set the public address (for example `https://photos.example.com`). In the proxy, allow 8 MB request
    bodies and long timeouts (zip downloads of big albums take a while).
-5. Settings → Backups: point the nightly state snapshots at a folder your own backup
-   already covers. Leave the cache folder out of backups; it rebuilds itself.
+5. Settings → Backups: point the nightly state snapshots at a folder your own backup (Veeam,
+   Backblaze, …) already covers. Leave the cache folder out of backups; it rebuilds itself.
 
 ## 2. Phone backup (replaces Syncthing)
 
@@ -60,8 +60,8 @@ When you're happy, switch over one app at a time with the steps below.
    matched by their content, so phones upload only what's missing.
 2. Settings → Devices: each phone backs up into a library with a folder template. The default,
    `{year}`, fills the same year folders Syncthing does (`2026\`, `2027\`, … created as needed).
-3. On each phone: install the app from `https://<your server>/app` (allow "Install unknown apps" for
-   the browser once), scan the pairing QR code from Settings → Devices → Pair a phone, pick the phone
+3. On each phone: install the app from `http://<PC address>:8420/app` at home, or
+   `https://<your server>/app` (allow "Install unknown apps" for the browser once), scan the pairing QR code from Settings → Devices → Pair a phone, pick the phone
    folders to back up (Camera, Screenshots, WhatsApp images and videos), and follow the battery
    checklist (OxygenOS stops background apps unless they're allowed to run).
 4. For two weeks, compare: the app's Backup screen shows how many of the phone's photos are on the PC,

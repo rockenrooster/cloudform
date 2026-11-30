@@ -21,7 +21,7 @@ Status: early development (0.1). Expect rough edges; never point an early build 
 
 | Path | What |
 | --- | --- |
-| `crates/cf-server` | `cloudform.exe`: HTTP API, backup ingest, folder scanner, auth/MFA/passkeys, sharing, updates, Windows service and supervisor |
+| `crates/cf-server` | `cloudform.exe`: HTTP API, backup ingest, folder scanner, auth/MFA/passkeys, sharing, updates, Windows service and supervisor; `cloudform-tray.exe`, the tray icon |
 | `crates/cf-media` | Decoding, thumbnails, thumbhash, metadata and GPS stripping, run in isolated worker processes |
 | `crates/cf-core`, `crates/cf-ffi` | The phone's backup engine and listing cache in Rust, with UniFFI bindings for Kotlin |
 | `crates/cf-cli` | Test client (same engine as the phone) and release signing |
@@ -29,6 +29,8 @@ Status: early development (0.1). Expect rough edges; never point an early build 
 | `web/` | SvelteKit web app, embedded into `cloudform.exe` |
 | `android/` | Kotlin + Jetpack Compose app |
 | `design/` | Design tokens shared by the web app and the Compose theme |
+| `installer/` | `Cloudform-Setup.exe` (Inno Setup script) and the app icon |
+| `scripts/` | Release keys, test scripts and drills (see Tests) |
 
 See [`docs/architecture.md`](docs/architecture.md) for the data layout, backup rules and update design,
 and [`docs/migration.md`](docs/migration.md) for moving over from Syncthing, Immich and Nextcloud.
@@ -95,13 +97,15 @@ Ed25519 key whose public half is compiled into the server (`crates/cf-server/rel
 Servers check GitHub Releases daily, verify, install at a quiet hour under the supervisor, health-check
 the new version, and roll back (restoring a state snapshot) if it isn't healthy. Phones update from
 their own server after it updates. Setup and the server zip it's built from carry an LGPL ffmpeg
-build in `ffmpeg\` (`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else; the health page shows
-which ffmpeg is in use, and also warns when Windows reports a failing drive.
+build in `ffmpeg\` (`scripts/fetch-ffmpeg.sh`, checksum-verified), so installs need nothing else;
+the health page shows which ffmpeg is in use, and also warns when Windows reports a failing drive.
 
 Every push to `main` (docs and Markdown aside) builds and publishes a signed release
 (`.github/workflows/release.yml`): `v<major>.<minor>.<build>`, with major.minor from `Cargo.toml` and
-build = the commit count, so never rewrite `main`'s history. The notes list the commits since the
-previous release.
+build = the commit count, so never rewrite `main`'s history. It builds `Cloudform-Setup.exe` from the
+signed server zip (`installer/Cloudform.iss`, Inno Setup 6) and tests it on the runner first: a
+silent install, the service answering as the new version, and a silent uninstall that leaves no
+service or files. The notes list the commits since the previous release.
 
 Signing keys come from `scripts\release-key.ps1`, run once on the development PC. It creates the
 Android release keystore in `keys\` (gitignored) with a random password that is never shown: it is
@@ -123,7 +127,8 @@ go in the repository.
 cargo test --workspace                 # unit tests
 bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, shares, trash, security,
                                        # renames, and killing client/server mid-upload
-bash scripts/update-drill.sh           # supervisor: signed update, broken update rolls back
+bash scripts/update-drill.sh           # supervisor: signed update (tray program too), broken update
+                                       # rolls back, power cut mid-update
 bash scripts/identity-check.sh <dir>   # albums/hearts/links survive Explorer renames, restarts and a
                                        # deleted cache; run with <dir> on a normal drive and on a pool
 bash scripts/phone-reboot-test.sh <lib> [network]

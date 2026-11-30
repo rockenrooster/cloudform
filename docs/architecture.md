@@ -8,7 +8,7 @@ The library is plain NTFS folders; Cloudform keeps only a rebuildable cache and 
 | Path | What |
 | --- | --- |
 | `crates/cf-proto` | API types shared by server, phone core and CLI (`docs/api.md` has the routes) |
-| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service |
+| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service; `cloudform-tray.exe`: tray icon (Win32, GUI subsystem: no console) |
 | `crates/cf-media` | Media pipeline used inside the isolated worker process: decode, resize, encode, thumbhash, metadata, GPS stripping |
 | `crates/cf-core` | Phone engine: API client, BLAKE3 hashing, resumable uploads, local listing copy (rusqlite) |
 | `crates/cf-ffi` | UniFFI bindings over cf-core for Android |
@@ -16,6 +16,7 @@ The library is plain NTFS folders; Cloudform keeps only a rebuildable cache and 
 | `web/` | SvelteKit static web app, embedded in `cloudform.exe` |
 | `android/` | Kotlin + Jetpack Compose app |
 | `design/` | Design tokens → `web/src/lib/styles/tokens.css` and the Compose `Tokens.kt` |
+| `installer/` | `Cloudform.iss` (Inno Setup 6) → `Cloudform-Setup.exe`; `make-icon.py` draws `cloudform.ico` |
 
 SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLite.
 
@@ -88,15 +89,24 @@ file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 
 Releases on GitHub carry `manifest.json` + `manifest.json.sig` (Ed25519 over the manifest bytes) and
 assets listed in the manifest with BLAKE3 hashes. The public key is compiled into `cloudform.exe`
-(`crates/cf-server/release-key.pub`). The server zip holds `cloudform.exe` and the matching
-`cloudform.apk`. Every push to `main` publishes one: version `major.minor.<commit count>`, APK
-`versionCode` = major·1000000 + minor·10000 + patch (Gradle and `cf-cli release` share the formula). A
-release stays a draft until all its assets are uploaded, and servers skip drafts.
+(`crates/cf-server/release-key.pub`). The server zip holds `cloudform.exe`, `cloudform-tray.exe`, the
+matching `cloudform.apk` and `ffmpeg\`. Every push to `main` publishes one: version
+`major.minor.<commit count>`, APK `versionCode` = major·1000000 + minor·10000 + patch (Gradle and
+`cf-cli release` share the formula). A release stays a draft until all its assets are uploaded, and
+servers skip drafts.
+
+Install: `Cloudform-Setup.exe` is built from that zip. It closes a running tray icon, unpacks the zip's
+files to a temporary folder and runs their `cloudform.exe install`. That stops a running service (so a
+newer setup's version is the one that starts), lays out `versions\<version>\` and the root
+`cloudform.exe` and `cloudform-tray.exe` (a running one is renamed aside), registers the service,
+opens the firewall and adds the tray icon to every sign-in. Uninstall runs `cloudform.exe uninstall`
+and deletes only these files.
 
 Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
 exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a
-healthy `/health` reporting the new version → keeps it, or kills it, restores the snapshot and
-restarts the previous version (and never retries that version).
+healthy `/health` reporting the new version → keeps it (and copies its `cloudform.exe` and
+`cloudform-tray.exe` to the install folder, used from their next start), or kills it, restores the
+snapshot and restarts the previous version (and never retries that version).
 
 Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
 `USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).
