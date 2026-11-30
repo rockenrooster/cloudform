@@ -526,6 +526,27 @@ export interface AlbumConvert {
 	to: AlbumKind;
 }
 
+/** `POST /api/v1/admin/import/immich`. */
+export interface ImmichImport {
+	url: string;
+	api_key: string;
+	dry_run?: boolean;
+}
+
+export interface ImmichImportResult {
+	albums: ImmichAlbumResult[];
+}
+
+export interface ImmichAlbumResult {
+	name: string;
+	total: number;
+	matched: number;
+	/** File names of some not found (at most 20). */
+	missing: string[];
+	album_id: string | null;
+	existing: boolean;
+}
+
 // ---- Files view -----------------------------------------------------------
 
 export interface FileEntry {

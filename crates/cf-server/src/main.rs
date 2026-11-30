@@ -10,6 +10,7 @@ mod error;
 mod files;
 mod fsutil;
 mod health;
+mod immich;
 mod ingest;
 mod library;
 mod library_api;

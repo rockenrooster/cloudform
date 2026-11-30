@@ -76,6 +76,47 @@ curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$ENC" >/dev/null
 [[ ! -d "$WORK/lib/Media/2026/Ski Trip" ]] || fail "deleting the folder album should move photos back"
 pass "deleting a folder album moves photos back"
 
+# Immich's albums come over. The fake Immich sees the library under its own mount point; one photo is
+# archived, one sits in Immich's upload folder under another name, and one isn't in the library.
+python - "$WORK/lib/Media" "$WORK/immich.json" <<'EOF'
+import json, os, sys
+root, out = sys.argv[1], sys.argv[2]
+def a(i, folder, name, path=None, **kw):
+    return dict(id=i, originalPath=path or f"/mnt/photos/Media/{folder}/{name}", originalFileName=name,
+                size=os.path.getsize(os.path.join(root, folder, name)), **kw)
+y24, y23 = sorted(os.listdir(os.path.join(root, "2024")))[:3], sorted(os.listdir(os.path.join(root, "2023")))
+assets = [a("x0", "2024", y24[0]), a("x1", "2024", y24[1]), a("x2", "2024", y24[2], visibility="archive"),
+          a("up", "2023", y23[0], path="/data/upload/u1/ab/cd/0f1e2d3c.jpg"),
+          dict(id="gone", originalPath="/mnt/photos/Media/2019/IMG_19990101_000000.jpg",
+               originalFileName="IMG_19990101_000000.jpg", size=5)]
+json.dump({"key": "immich-test-key", "albums": [{"id": "al1", "albumName": "Holiday", "thumb": "x1", "assets": assets}]},
+          open(out, "w"))
+EOF
+IPORT=$((PORT + 7))
+python "$ROOT/scripts/fake-immich.py" "$IPORT" "$WORK/immich.json" &
+IMMICH=$!
+trap 'kill $SERVER $IMMICH 2>/dev/null || true' EXIT
+for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$IPORT/api/albums" && break; sleep 0.3; done
+IMP() { curl -s -o "$WORK/import.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/import/immich" \
+  -d "{\"url\":\"127.0.0.1:$IPORT/api/\",\"api_key\":\"$1\",\"dry_run\":$2}"; }
+[[ $(IMP wrong-key false) == 400 ]] && grep -q "API key" "$WORK/import.json" || fail "a wrong Immich key must be refused clearly"
+[[ $(IMP immich-test-key true) == 200 ]] || fail "immich dry run: $(cat "$WORK/import.json")"
+J "a=d['albums'][0]; assert (a['name'],a['total'],a['matched'],a['missing'],a['album_id'])==('Holiday',5,4,['IMG_19990101_000000.jpg'],None), a" \
+  <"$WORK/import.json" || fail "immich dry run result"
+curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert not [a for a in d if a['name']=='Holiday']" || fail "a dry run must not create albums"
+[[ $(IMP immich-test-key false) == 200 ]] || fail "immich import: $(cat "$WORK/import.json")"
+IA=$(J "a=d['albums'][0]; assert a['matched']==4 and not a['existing'], a; print(a['album_id'])" <"$WORK/import.json" | tr -d '\r')
+CNAME=$(J "print([x['originalFileName'] for x in d['albums'][0]['assets'] if x['id']=='x1'][0])" <"$WORK/immich.json" | tr -d '\r')
+COVER=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2024" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$CNAME')][0])" | tr -d '\r')
+curl -sf "${C[@]}" "$S/api/v1/albums/$IA" | J "assert d['album']['count']==4 and d['album']['cover']=='$COVER', d['album']" \
+  || fail "imported album: 4 photos, Immich's cover"
+[[ $(IMP immich-test-key false) == 200 ]] || fail "second immich import"
+J "a=d['albums'][0]; assert a['existing'] and a['album_id']=='$IA', a" <"$WORK/import.json" || fail "importing again must reuse the album"
+curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert len([a for a in d if a['name']=='Holiday'])==1 and [a['count'] for a in d if a['name']=='Holiday']==[4]" \
+  || fail "importing again duplicated the album or its photos"
+kill $IMMICH 2>/dev/null || true
+pass "Immich albums imported: found by path, name and size; archived and uploaded photos too; again adds nothing"
+
 TOKEN=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2025\"},\"title\":\"Summer\"}" | J "print(d['token'])")
 PAGE=$(curl -sf "$S/s/$TOKEN")
 echo "$PAGE" | grep -q 'og:title' || fail "share page OG tags"

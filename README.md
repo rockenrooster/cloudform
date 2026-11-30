@@ -9,6 +9,7 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
   nothing ever overwritten or deleted by a phone.
 - **Gallery:** your folders exactly as Explorer shows them, a date timeline across all of them,
   curated albums and folder albums (real subfolders), favorites, search, full-quality video.
+  Immich's albums come over in one step; the photos stay where they are.
 - **Sharing:** links for photos, albums, folders and files with expiry, password and "Download all";
   locations are stripped unless you allow them; chat apps show a preview.
 - **Low admin:** one Windows service with SQLite built in, a health page and phone alerts, nightly
@@ -62,7 +63,7 @@ There's no console window. A tray icon, green while Cloudform answers, starts at
 click it to open Cloudform, or right-click for Pair a phone, Health and Updates. Cloudform in the
 Start menu opens it too. Uninstall from Settings → Apps; your folders and the data folder stay.
 Installed servers update themselves, and running a newer setup also updates in place. To try it beside
-an existing setup, follow "Trying it out first" in [`docs/migration.md`](docs/migration.md).
+an existing setup, follow "Trying it out" in [`docs/migration.md`](docs/migration.md).
 
 For development, run it in a terminal instead (`cloudform.exe install` in an administrator terminal
 installs a local build as the service):
@@ -125,8 +126,9 @@ go in the repository.
 
 ```bash
 cargo test --workspace                 # unit tests
-bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, shares, trash, security,
-                                       # renames, and killing client/server mid-upload
+bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, Immich album import (a fake
+                                       # Immich), shares, trash, security, renames, and killing
+                                       # client/server mid-upload
 bash scripts/update-drill.sh           # supervisor: signed update (tray program too), broken update
                                        # rolls back, power cut mid-update
 bash scripts/identity-check.sh <dir>   # albums/hearts/links survive Explorer renames, restarts and a

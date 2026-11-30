@@ -85,6 +85,17 @@ Property tests cover the protocol (chunks resent, interrupted uploads resumed, g
 committed file is always byte-for-byte what the phone sent), path safety, name clashes and
 file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.
 
+## Immich albums
+
+Settings → Immich albums (`immich.rs`) reads an Immich account's albums through Immich's API
+(`/api/albums`, then `/api/search/metadata` filtered by album, archived photos too) with an API key
+that is used once and not stored. Each photo is looked up among the caller's library files by file
+name (or the name Immich was given, for files in its own upload folder): a file of the same size
+wins, the one in the most similar trailing folders among several; without one, only a file that is
+alone in the same folder. Anything else is reported as not found rather than guessed. Each album
+becomes a curated album of the caller's; an album of the same name is filled in instead, so
+importing again only adds what's missing.
+
 ## Updates
 
 Releases on GitHub carry `manifest.json` + `manifest.json.sig` (Ed25519 over the manifest bytes) and

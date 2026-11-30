@@ -84,6 +84,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |
 | POST | `/api/v1/admin/self-check` | A | → `SelfCheckResult` (re-reads a sample of backed-up files now; also runs nightly) |
+| POST | `/api/v1/admin/import/immich` | A | `ImmichImport` → `ImmichImportResult` (Immich's albums become the caller's albums; `dry_run` only reports) |
 | GET | `/api/v1/admin/updates` | A | → `UpdateStatus` |
 | POST | `/api/v1/admin/updates/check` | A | → `UpdateStatus` |
 | POST | `/api/v1/admin/updates/install` | A | → `UpdateStatus` (installs now if an update is ready) |

@@ -755,6 +755,39 @@ pub struct AlbumConvert {
     pub to: AlbumKind,
 }
 
+/// `POST /api/v1/admin/import/immich` (admin, at home): copies the albums an Immich account sees into
+/// the caller's albums. The photos themselves aren't copied: they're found among the library's files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImmichImport {
+    /// Immich's address, for example `http://192.168.1.20:2283`.
+    pub url: String,
+    /// An API key from Immich (Account Settings → API Keys) with album.read and asset.read.
+    pub api_key: String,
+    /// Only report what an import would do.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImmichImportResult {
+    pub albums: Vec<ImmichAlbumResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImmichAlbumResult {
+    pub name: String,
+    /// Photos and videos in the Immich album.
+    pub total: u64,
+    /// Of those, found in Cloudform's libraries.
+    pub matched: u64,
+    /// File names of some that weren't found (at most 20).
+    pub missing: Vec<String>,
+    /// The Cloudform album they're in; `None` on a dry run or when none were found.
+    pub album_id: Option<String>,
+    /// The album was there already (an earlier import): it only gained the photos it lacked.
+    pub existing: bool,
+}
+
 // ---------------------------------------------------------------------------
 // Files view
 // ---------------------------------------------------------------------------

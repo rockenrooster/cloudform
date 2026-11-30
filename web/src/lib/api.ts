@@ -181,6 +181,7 @@ export const api = {
 	patchAlbum: (id: string, b: T.AlbumPatch) => patch<T.AlbumSummary>(`/albums/${enc(id)}`, b),
 	albumItems: (id: string, b: T.AlbumItemsChange) => post<T.AlbumSummary>(`/albums/${enc(id)}/items`, b),
 	convertAlbum: (id: string, b: T.AlbumConvert) => post<T.AlbumSummary>(`/albums/${enc(id)}/convert`, b),
+	importImmich: (b: T.ImmichImport) => post<T.ImmichImportResult>('/admin/import/immich', b),
 	deleteAlbum: (id: string) => del(`/albums/${enc(id)}`),
 
 	// Files
