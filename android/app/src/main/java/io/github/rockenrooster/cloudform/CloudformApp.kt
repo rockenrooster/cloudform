@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.util.concurrent.TimeUnit
@@ -42,7 +43,10 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         // An update downloaded while the app was open installs once it's left (never under the user).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) = Updater.installWaiting(this@CloudformApp)
-            override fun onStart(owner: LifecycleOwner) = Updater.resumed()
+            override fun onStart(owner: LifecycleOwner) {
+                Updater.resumed()
+                graph.scope.launch(Dispatchers.IO) { runCatching { graph.backup.refreshDevice() } }
+            }
         })
     }
 

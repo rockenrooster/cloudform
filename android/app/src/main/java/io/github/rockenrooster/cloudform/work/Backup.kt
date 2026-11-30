@@ -109,6 +109,14 @@ class BackupRunner(private val g: Graph) {
         queue.value = runCatching { withContext(Dispatchers.IO) { g.core.queueState() } }.getOrNull()
     }
 
+    /**
+     * What the PC says about this phone (its name, whether its account is an admin's, alerts, app
+     * updates), fetched now rather than at the next backup pass: the app just opened, or Settings did.
+     */
+    suspend fun refreshDevice() {
+        if (g.session.isPaired) heartbeat()
+    }
+
     /** Heartbeat: server alerts → notifications, app update, whether the PC can take backups. */
     private suspend fun heartbeat(): DeviceState? {
         val st = try {

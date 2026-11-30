@@ -71,6 +71,8 @@ fun SettingsScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val device by g.backup.device.collectAsStateWithLifecycle()
+    // Fresh from the PC: whether this is an admin's phone (the PC section) and its name.
+    LaunchedEffect(Unit) { runCatching { g.backup.refreshDevice() } }
     var confirmSignOut by remember { mutableStateOf(false) }
 
     Scaffold(
