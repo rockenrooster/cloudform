@@ -3,8 +3,6 @@ package io.github.rockenrooster.cloudform.ui
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.height
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,21 +12,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,14 +32,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -56,7 +47,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import android.widget.Toast
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,7 +60,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
 import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
 import io.github.rockenrooster.cloudform.ui.albums.CreateAlbumScreen
@@ -81,7 +70,7 @@ import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
 import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
 import io.github.rockenrooster.cloudform.ui.folders.FoldersScreen
-import io.github.rockenrooster.cloudform.ui.gallery.rememberPhoneDelete
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
 import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
@@ -89,7 +78,6 @@ import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
 import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
 import io.github.rockenrooster.cloudform.ui.settings.SettingsScreen
-import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -218,10 +206,6 @@ private fun PhotosScreen(padding: PaddingValues) {
     val server = g.session.serverUrl ?: return
     val backup = rememberBackupHeadline()
     val extra = LocalExtraColors.current
-    var sharing by remember { mutableStateOf<List<String>?>(null) }
-    var adding by remember { mutableStateOf<List<String>?>(null) }
-    val selected = vm.selection.keys.toList()
-    val deletePhotos = rememberPhoneDelete(onDone = { vm.selection.clear() })
     // Back on Photos (app reopened, or back from another screen): pick up what changed on the PC.
     LifecycleStartEffect(vm) {
         vm.refresh()
@@ -230,7 +214,7 @@ private fun PhotosScreen(padding: PaddingValues) {
     Scaffold(
         modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
         topBar = {
-            if (selected.isEmpty()) {
+            if (vm.selection.isEmpty()) {
                 TopAppBar(
                     title = { Text("Photos") },
                     actions = {
@@ -249,18 +233,7 @@ private fun PhotosScreen(padding: PaddingValues) {
                     },
                 )
             } else {
-                TopAppBar(
-                    title = { Text("${selected.size} selected") },
-                    navigationIcon = { IconButton(onClick = { vm.selection.clear() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                    actions = {
-                        IconButton(onClick = { sharing = selected }) { Icon(Icons.Outlined.Share, "Share") }
-                        IconButton(onClick = { adding = selected }) { Icon(Icons.Outlined.LibraryAdd, "Add to album") }
-                        // Apart from the others: the divider keeps a stray tap off it.
-                        VerticalDivider(Modifier.height(24.dp).padding(horizontal = Tokens.Space.xs))
-                        IconButton(onClick = { deletePhotos(selected) }) { Icon(Icons.Outlined.Delete, "Delete") }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                )
+                SelectionBar(vm.selection)
             }
         },
     ) { pad ->
@@ -290,14 +263,6 @@ private fun PhotosScreen(padding: PaddingValues) {
                     }
                 }
             }
-        }
-    }
-    sharing?.let { uids -> ShareSheet(uids, null, null) { sharing = null } }
-    adding?.let { uids ->
-        AddToAlbumSheet(uids, onDismiss = { adding = null }) { done ->
-            adding = null
-            vm.selection.clear()
-            Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
         }
     }
 }

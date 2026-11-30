@@ -2,12 +2,18 @@ package io.github.rockenrooster.cloudform.ui.backup
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.BatteryManager
 import android.provider.MediaStore
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +26,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
@@ -51,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,18 +73,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.core.BackupPhase
 import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.core.MonthCount
 import io.github.rockenrooster.cloudform.data.LocalThumb
 import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.PhoneItem
@@ -88,22 +102,36 @@ import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.ui.formatDay
+import io.github.rockenrooster.cloudform.ui.gallery.CELL
+import io.github.rockenrooster.cloudform.ui.gallery.HEADER
+import io.github.rockenrooster.cloudform.ui.gallery.Scrubber
+import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionMark
+import io.github.rockenrooster.cloudform.ui.gallery.TimelineLayout
 import io.github.rockenrooster.cloudform.ui.gallery.cellPx
+import io.github.rockenrooster.cloudform.ui.gallery.dragSelect
+import io.github.rockenrooster.cloudform.ui.gallery.pinchColumns
+import io.github.rockenrooster.cloudform.ui.gallery.pinchScale
+import io.github.rockenrooster.cloudform.ui.gallery.rememberGridPinch
+import io.github.rockenrooster.cloudform.ui.grouped
 import io.github.rockenrooster.cloudform.ui.isUnmetered
 import io.github.rockenrooster.cloudform.ui.onboarding.Notice
 import io.github.rockenrooster.cloudform.ui.onboarding.PhoneFolderPicker
 import io.github.rockenrooster.cloudform.ui.onboarding.isBatteryExempt
+import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.work.STALL_MS
 import io.github.rockenrooster.cloudform.work.Scheduler
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -355,7 +383,10 @@ fun PhoneFoldersScreen() {
     }
 }
 
-/** "On this phone": the phone's own photos with backed-up badges, and Free up space. */
+/**
+ * "On this phone": the phone's own photos by month, each marked backed up or not, with the gallery's
+ * gestures (pinch, long-press + drag to pick, the scrubber). Picking backed-up ones frees their space.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneScreen() {
@@ -364,10 +395,9 @@ fun PhoneScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
-    var backedUp by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reload by remember { mutableIntStateOf(0) }
-    var freeing by remember { mutableStateOf(false) }
-    val selection = remember { mutableStateMapOf<String, PhoneItem>() }
+    val selection = remember { mutableStateMapOf<String, Boolean>() }
     var busy by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<List<PhoneItem>?>(null) }
@@ -378,15 +408,24 @@ fun PhoneScreen() {
         val flags = withContext(Dispatchers.IO) {
             runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.localId }) } }.getOrDefault(emptyList())
         }
-        backedUp = list.zip(flags) { i, f -> i.localId to f }.toMap()
+        backedUp = list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
         items = list
     }
+    // A backup pass just ended: what's backed up may have changed.
+    LaunchedEffect(Unit) { g.backup.outcome.drop(1).collect { reload++ } }
+
+    val list = items.orEmpty()
+    val byId = remember(list) { list.associateBy { it.localId } }
+    val layout = remember(list) { phoneLayout(list) }
+    val freeable = remember(list, backedUp) { list.filter { it.localId in backedUp } }
+    val picked = selection.keys.mapNotNull { byId[it] }
+    val selecting = selection.isNotEmpty()
+    fun pickAll() = freeable.forEach { selection[it.localId] = true }
 
     val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
             message = "Freed ${formatBytes(pendingDelete.sumOf { it.size })} on this phone. Your PC keeps its copies."
             selection.clear()
-            freeing = false
             reload++
         } else {
             message = "Nothing was deleted."
@@ -395,6 +434,7 @@ fun PhoneScreen() {
 
     fun verifyAndDelete(chosen: List<PhoneItem>) {
         busy = "Checking with your PC that it still has these…"
+        message = null
         scope.launch {
             try {
                 val verified = g.core.verifyForFreeUp(chosen.map { it.localId }).toSet()
@@ -417,25 +457,36 @@ fun PhoneScreen() {
         }
     }
 
+    fun open(item: PhoneItem) {
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { ctx.startActivity(view) }.onFailure { Toast.makeText(ctx, "No app on this phone can open it.", Toast.LENGTH_SHORT).show() }
+    }
+
+    BackHandler(selecting) { selection.clear() }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(if (freeing) "${selection.size} selected" else "On this phone") },
-                navigationIcon = {
-                    IconButton(onClick = { if (freeing) { freeing = false; selection.clear() } else nav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (freeing) "Cancel" else "Back")
-                    }
-                },
-                actions = {
-                    if (!freeing) TextButton(onClick = { freeing = true }) { Text("Free up space") }
-                    else TextButton(onClick = {
-                        items.orEmpty().filter { backedUp[it.localId] == true }.forEach { selection[it.localId] = it }
-                    }) { Text("Select backed up") }
-                },
-            )
+            if (!selecting) {
+                TopAppBar(
+                    title = { Text("On this phone") },
+                    navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    actions = { TextButton(enabled = freeable.isNotEmpty() && busy == null, onClick = ::pickAll) { Text("Free up space") } },
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("${grouped(picked.size.toLong())} selected") },
+                    navigationIcon = { IconButton(onClick = { selection.clear() }) { Icon(Icons.Filled.Close, "Clear selection") } },
+                    actions = {
+                        val all = picked.size >= freeable.size
+                        TextButton(onClick = { if (all) selection.clear() else pickAll() }) { Text(if (all) "Select none" else "Select all") }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                )
+            }
         },
         bottomBar = {
-            if (freeing) {
+            if (selecting) {
                 Surface(tonalElevation = 3.dp) {
                     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(Tokens.Space.md)) {
                         Text(
@@ -443,55 +494,34 @@ fun PhoneScreen() {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Button(
-                            enabled = selection.isNotEmpty() && busy == null,
-                            onClick = { confirm = selection.values.toList() },
+                            enabled = picked.isNotEmpty() && busy == null,
+                            onClick = { confirm = picked },
                             modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.sm),
-                        ) { Text("Free up ${formatBytes(selection.values.sumOf { it.size })}") }
+                        ) { Text("Free up ${formatBytes(picked.sumOf { it.size })}") }
                     }
                 }
             }
         },
     ) { pad ->
-        val list = items
         Column(Modifier.padding(pad)) {
             busy?.let { Notice(it, modifier = Modifier.padding(Tokens.Space.md)) }
             message?.let { Notice(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
             when {
-                list == null -> Loading()
+                items == null -> Loading()
                 g.settings.buckets.isEmpty() -> StateMessage(Icons.Outlined.Folder, "No phone folders chosen", "Choose which folders back up first.", action = "Choose folders") { nav.navigate("phone-folders") }
                 list.isEmpty() -> StateMessage(Icons.Outlined.PhoneAndroid, "Nothing here", "The folders you chose have no photos or videos.")
                 else -> {
-                    var width by remember { mutableIntStateOf(1080) }
-                    val px = cellPx(width, 4)
-                    val extra = LocalExtraColors.current
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        horizontalArrangement = Arrangement.spacedBy(Tokens.Grid.gap),
-                        verticalArrangement = Arrangement.spacedBy(Tokens.Grid.gap),
-                        contentPadding = PaddingValues(bottom = Tokens.Space.xl),
-                        modifier = Modifier.fillMaxSize().onSizeChanged { width = it.width },
-                    ) {
-                        itemsIndexed(list, key = { _, it -> it.localId }) { _, item ->
-                            val done = backedUp[item.localId] == true
-                            val selected = selection.containsKey(item.localId)
-                            Box(
-                                Modifier.aspectRatio(1f)
-                                    .clickable(interactionSource = null, indication = PhotoPress, enabled = freeing && done) {
-                                        if (selected) selection.remove(item.localId) else selection[item.localId] = item
-                                    }
-                                    .semantics { contentDescription = (if (item.isVideo) "Video" else "Photo") + if (done) ", backed up" else ", not backed up yet" },
-                            ) {
-                                AsyncImage(LocalThumb(item.uri, px), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                Icon(
-                                    if (done) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
-                                    null,
-                                    Modifier.align(Alignment.BottomEnd).padding(Tokens.Space.xs).size(20.dp),
-                                    tint = if (done) extra.success else Color.White,
-                                )
-                                if (freeing && done) SelectionMark(selected, Modifier.align(Alignment.TopStart))
-                            }
-                        }
-                    }
+                    Text(
+                        listOfNotNull(
+                            plural(list.size, "photo or video", "photos and videos"),
+                            "${grouped(freeable.size.toLong())} backed up",
+                            freeable.takeIf { it.isNotEmpty() }?.let { "${formatBytes(it.sumOf { i -> i.size })} can be freed" },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
+                    )
+                    PhoneGrid(list, layout, backedUp, selection, onOpen = ::open)
                 }
             }
         }
@@ -509,5 +539,133 @@ fun PhoneScreen() {
             },
             onDismiss = { confirm = null },
         )
+    }
+}
+
+/** Month sections over the phone's items (newest first, as [PhoneMedia.phoneItems] sorts them). */
+private fun phoneLayout(items: List<PhoneItem>): TimelineLayout {
+    val zone = ZoneId.systemDefault()
+    val months = ArrayList<MonthCount>()
+    var key = ""
+    var n = 0uL
+    for (i in items) {
+        val k = YearMonth.from(Instant.ofEpochMilli(i.takenAt).atZone(zone)).toString()
+        if (k != key) {
+            if (n > 0uL) months += MonthCount(key, n)
+            key = k
+            n = 0uL
+        }
+        n++
+    }
+    if (n > 0uL) months += MonthCount(key, n)
+    return TimelineLayout(months)
+}
+
+/** The phone's grid: only backed-up items can be picked (the rest are dimmed while picking). */
+@Composable
+private fun PhoneGrid(
+    list: List<PhoneItem>,
+    layout: TimelineLayout,
+    backedUp: Set<String>,
+    selection: MutableMap<String, Boolean>,
+    onOpen: (PhoneItem) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val state = rememberLazyGridState()
+    val pinch = rememberGridPinch(state)
+    val columns = pinch.columns
+    var width by remember { mutableIntStateOf(1080) }
+    val px = cellPx(width, columns)
+    val selecting = selection.isNotEmpty()
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = state,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Grid.gap),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Grid.gap),
+            contentPadding = PaddingValues(bottom = Tokens.Space.xl),
+            modifier = Modifier.fillMaxSize().onSizeChanged { width = it.width }
+                .pinchColumns(pinch)
+                .dragSelect(state, selection, haptics, layout to backedUp) { i ->
+                    if (layout.isHeader(i)) null else list.getOrNull(layout.itemOfEntry(i))?.localId?.takeIf { it in backedUp }
+                }
+                .pinchScale(pinch),
+        ) {
+            items(
+                count = layout.totalEntries,
+                key = layout::key,
+                span = { if (layout.isHeader(it)) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
+                contentType = { if (layout.isHeader(it)) HEADER else CELL },
+            ) { entry ->
+                val m = layout.monthOfEntry(entry)
+                if (layout.starts[m] == entry) {
+                    val end = if (m + 1 < layout.starts.size) layout.itemStarts[m + 1] else layout.totalItems
+                    val month = list.subList(layout.itemStarts[m], end).filter { it.localId in backedUp }
+                    val all = month.isNotEmpty() && month.all { selection.containsKey(it.localId) }
+                    SectionHeader(layout.labels[m], picked = if (selecting && month.isNotEmpty()) all else null) {
+                        if (all) month.forEach { selection.remove(it.localId) } else month.forEach { selection[it.localId] = true }
+                    }
+                } else {
+                    val item = list[layout.itemOfEntry(entry)]
+                    val done = item.localId in backedUp
+                    PhoneCell(
+                        item, done, px, selecting,
+                        selected = selection.containsKey(item.localId),
+                        onClick = {
+                            when {
+                                !selecting -> onOpen(item)
+                                done -> if (selection.remove(item.localId) == null) selection[item.localId] = true
+                                else -> Toast.makeText(ctx, "Not backed up yet, so it stays on this phone.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onLongClick = if (done) ({ selection[item.localId] = true }) else null,
+                    )
+                }
+            }
+        }
+        Scrubber(state, layout, Modifier.align(Alignment.TopEnd))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PhoneCell(
+    item: PhoneItem,
+    done: Boolean,
+    px: Int,
+    selecting: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
+    val extra = LocalExtraColors.current
+    Box(
+        Modifier.aspectRatio(1f)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .combinedClickable(interactionSource = null, indication = PhotoPress, hapticFeedbackEnabled = false, onLongClick = onLongClick, onClick = onClick)
+            .semantics {
+                contentDescription = (if (item.isVideo) "Video" else "Photo") + ", " + formatDay(item.takenAt, null) +
+                    if (done) ", backed up" else ", not backed up yet"
+                if (selecting && done) this.selected = selected
+            },
+    ) {
+        AsyncImage(LocalThumb(item.uri, px), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        if (item.isVideo) {
+            Icon(
+                Icons.Filled.PlayArrow, null,
+                Modifier.align(Alignment.TopEnd).padding(Tokens.Space.xs)
+                    .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.small).padding(Tokens.Space.xxs).size(14.dp),
+                tint = Color.White,
+            )
+        }
+        if (selecting && !done) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))) // can't be picked
+        Icon(
+            if (done) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
+            null,
+            Modifier.align(Alignment.BottomEnd).padding(Tokens.Space.xs).size(20.dp),
+            tint = if (done) extra.success else Color.White,
+        )
+        if (selecting && done) SelectionMark(selected, Modifier.align(Alignment.TopStart))
     }
 }

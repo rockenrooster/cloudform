@@ -37,6 +37,11 @@ import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.albums.Load
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +57,7 @@ fun SearchScreen(padding: PaddingValues) {
     var query by rememberSaveable { mutableStateOf("") }
     var submit by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<Load<List<MediaItem>>?>(null) }
+    val selection = remember { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(query, submit) {
         val q = query.trim()
         if (q.length < 2) { state = null; return@LaunchedEffect }
@@ -64,7 +70,8 @@ fun SearchScreen(padding: PaddingValues) {
             Load.Failed(e.plain())
         }
     }
-    Column(Modifier.padding(bottom = padding.calculateBottomPadding()).statusBarsPadding()) {
+    Column(Modifier.padding(bottom = padding.calculateBottomPadding())) {
+        Box {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -74,14 +81,18 @@ fun SearchScreen(padding: PaddingValues) {
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submit++; keyboard?.hide() }),
-            modifier = Modifier.fillMaxWidth().padding(Tokens.Space.md),
+            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(Tokens.Space.md),
         )
+        if (selection.isNotEmpty()) {
+            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.secondaryContainer)) { SelectionBar(selection) { submit++ } }
+        }
+        }
         when (val s = state) {
             null -> StateMessage(Icons.Outlined.ImageSearch, "Search your library", "Try a file name like IMG_2034, a folder like Beach trip, or a date like 2024-07.")
             Load.Loading -> Loading()
             is Load.Failed -> StateMessage(Icons.Outlined.CloudOff, "Search needs your PC", s.message, action = "Try again") { submit++ }
             is Load.Ready -> if (s.value.isEmpty()) StateMessage(Icons.Outlined.SearchOff, "Nothing found", "No file names, folders or dates match \"${query.trim()}\".")
-            else PhotoGrid(s.value, server)
+            else PhotoGrid(s.value, server, selection = selection)
         }
     }
 }

@@ -27,13 +27,17 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.setValue
+import io.github.rockenrooster.cloudform.core.FfiException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -41,7 +45,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.Folder
 import io.github.rockenrooster.cloudform.core.MediaLibrary
 import io.github.rockenrooster.cloudform.data.plain
@@ -51,8 +54,9 @@ import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.albums.Load
 import io.github.rockenrooster.cloudform.ui.plural
-import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
+import androidx.compose.runtime.mutableStateMapOf
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
@@ -71,19 +75,34 @@ fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.enc
 fun FoldersScreen(padding: PaddingValues) {
     val g = LocalContext.current.graph
     val nav = LocalNav.current
-    val libraries by produceState<List<MediaLibrary>?>(null) {
+    val ctx = LocalContext.current
+    var reload by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    // From the listing copy on the phone (works offline); a pull asks the PC first.
+    val libraries by produceState<List<MediaLibrary>?>(null, reload) {
+        if (reload > 0) {
+            try {
+                g.syncListing()
+            } catch (e: FfiException) {
+                g.session.check(e)
+                Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show()
+            }
+        }
         value = withContext(Dispatchers.IO) { runCatching { g.core.libraries() }.getOrDefault(emptyList()) }
+        refreshing = false
     }
     Scaffold(modifier = Modifier.padding(bottom = padding.calculateBottomPadding()), topBar = { TopAppBar(title = { Text("Folders") }) }) { pad ->
         val libs = libraries
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
         when {
-            libs == null -> Loading(Modifier.padding(pad))
-            libs.isEmpty() -> StateMessage(
-                Icons.Outlined.FolderOff, "No folders yet",
-                "Your PC's library folders show up here after the first sync. Open Photos while connected to your PC.",
-                Modifier.padding(pad),
-            )
-            else -> LazyColumn(contentPadding = pad) {
+            libs == null -> Loading()
+            libs.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                StateMessage(
+                    Icons.Outlined.FolderOff, "No folders yet",
+                    "Your PC's library folders show up here after the first sync. Pull down to check again.",
+                )
+            }
+            else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(libs, key = { it.id }) { lib ->
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.Storage, null) },
@@ -95,6 +114,7 @@ fun FoldersScreen(padding: PaddingValues) {
                     )
                 }
             }
+        }
         }
     }
 }
@@ -119,9 +139,10 @@ fun FolderScreen(libraryId: Long, dir: String) {
     val title = dir.substringAfterLast('/').ifEmpty { libraryName }
     val scope = rememberCoroutineScope()
     var menuFor by remember { mutableStateOf<String?>(null) }
+    val selection = remember { mutableStateMapOf<String, Boolean>() }
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (selection.isNotEmpty()) SelectionBar(selection) { reload++ } else TopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
@@ -132,7 +153,7 @@ fun FolderScreen(libraryId: Long, dir: String) {
             folder is Load.Failed -> StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", (folder as Load.Failed).message, Modifier.padding(pad), "Try again") { reload++ }
             f == null -> Loading(Modifier.padding(pad))
             f.dirs.isEmpty() && f.items.isEmpty() -> StateMessage(Icons.Outlined.Folder, "This folder is empty", null, Modifier.padding(pad))
-            else -> PhotoGrid(f.items, server, contentPadding = pad) {
+            else -> PhotoGrid(f.items, server, selection = selection, contentPadding = pad) {
                 if (f.dirs.isNotEmpty()) {
                     fullWidth("dirs-h") { SectionHeader("Folders") }
                     f.dirs.forEach { d ->

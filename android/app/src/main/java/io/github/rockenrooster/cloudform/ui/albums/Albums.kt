@@ -44,10 +44,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +78,7 @@ import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
@@ -103,13 +106,16 @@ fun AlbumsScreen(padding: PaddingValues) {
     val server = g.session.serverUrl ?: return
     var state by remember { mutableStateOf<Load<List<Album>>>(Load.Loading) }
     var reload by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(reload) {
         state = try {
             Load.Ready(g.core.albums())
         } catch (e: FfiException) {
             g.session.check(e)
-            Load.Failed(e.plain())
+            // A pull that fails keeps the albums already shown; the first load shows the error.
+            (state as? Load.Ready)?.also { Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show() } ?: Load.Failed(e.plain())
         }
+        refreshing = false
     }
     Scaffold(
         modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
@@ -128,13 +134,16 @@ fun AlbumsScreen(padding: PaddingValues) {
                     Modifier.padding(pad),
                 )
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(160.dp),
-                    contentPadding = PaddingValues(Tokens.Space.md, pad.calculateTopPadding() + Tokens.Space.sm, Tokens.Space.md, 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
-                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg),
-                ) {
-                    items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate(albumRoute(a.id)) } }
+                PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(160.dp),
+                        contentPadding = PaddingValues(Tokens.Space.md, Tokens.Space.sm, Tokens.Space.md, 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
+                        verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate(albumRoute(a.id)) } }
+                    }
                 }
             }
         }
@@ -179,6 +188,7 @@ fun AlbumScreen(id: String) {
     var reload by remember { mutableIntStateOf(0) }
     var share by remember { mutableStateOf(false) }
     var unlinking by remember { mutableStateOf(false) }
+    val selection = remember { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(reload) {
         state = try {
             Load.Ready(g.core.albumPage(id))
@@ -190,7 +200,7 @@ fun AlbumScreen(id: String) {
     val page = (state as? Load.Ready)?.value
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (selection.isNotEmpty()) SelectionBar(selection) { reload++ } else TopAppBar(
                 title = { Text(page?.album?.name ?: "Album", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
@@ -208,7 +218,7 @@ fun AlbumScreen(id: String) {
             is Load.Ready -> if (s.value.items.isEmpty() && s.value.subalbums.isEmpty()) {
                 StateMessage(Icons.Outlined.PhotoAlbum, "This album is empty", "Add photos from the timeline: long-press to select, then Add to album.", Modifier.padding(pad))
             } else {
-                PhotoGrid(s.value.items, server, contentPadding = pad) {
+                PhotoGrid(s.value.items, server, selection = selection, contentPadding = pad) {
                     // Sub-albums: the album's subfolders, each opening as an album of its own.
                     if (s.value.subalbums.isNotEmpty()) {
                         fullWidth("subs-h") { SectionHeader("Albums inside") }
