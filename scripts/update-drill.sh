@@ -74,4 +74,25 @@ echo "  ok  broken 0.1.2 rolled back to 0.1.1"
 
 [[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest'])") == None ]] || fail "bad version offered again"
 echo "  ok  bad version not offered again"
+
+# Power cut in the middle of an update: supervisor and server die together while the new version is
+# being checked. The stand-in release (cmd.exe, which just waits) never gets healthy. On the next
+# start the supervisor finishes the swap: rolls back, restores the data, marks the version bad.
+mkdir -p "$WORK/build/0.1.3"; cp "$(cygpath -u "$COMSPEC")" "$WORK/build/0.1.3/cloudform.exe"
+target/debug/cf-cli release --version 0.1.3 --exe "$WORK/build/0.1.3/cloudform.exe" --key "$KEY" \
+  --out "$WORK/feed/0.1.3" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
+[[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.3 ]] || fail "0.1.3 not offered"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
+for _ in $(seq 1 400); do [[ "$(cat "$WORK/install/current" 2>/dev/null)" == 0.1.3 ]] && break; sleep 0.05; done
+[[ "$(cat "$WORK/install/current")" == 0.1.3 && -f "$WORK/install/update-trial.json" ]] || fail "swap to 0.1.3 didn't start"
+MSYS_NO_PATHCONV=1 taskkill /F /T /PID "$(cat /proc/$SUP/winpid)" >/dev/null 2>&1 || true
+wait $SUP 2>/dev/null || true
+"$WORK/install/cloudform.exe" supervise --install-dir "$WORK/install" --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/supervisor.log" 2>&1 &
+SUP=$!
+for _ in $(seq 1 100); do grep -q '"to":"0.1.3","outcome":"rolled_back"' "$WORK/data/updates.jsonl" 2>/dev/null && break; sleep 1; done
+wait_version 0.1.1 || fail "not back on 0.1.1 after the power cut"
+grep -qx 0.1.3 "$WORK/data/bad-versions.txt" || fail "0.1.3 not marked bad"
+[[ ! -f "$WORK/install/update-trial.json" ]] || fail "the interrupted swap wasn't finished"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/me") == 200 ]] || fail "accounts and sessions must survive"
+echo "  ok  power cut mid-update: finished on the next start (rolled back, data intact)"
 echo "Update drill passed."

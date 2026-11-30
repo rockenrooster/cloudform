@@ -232,6 +232,92 @@ fn mark_bad(paths: &Paths, v: &str) {
     }
 }
 
+/// A swap in progress, written before `current` changes and removed once the new version is
+/// healthy or rolled back. Finding it at start means the swap was cut short (a power cut, say).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Trial {
+    from: String,
+    to: String,
+    snapshot: PathBuf,
+    /// "trying" (the new version may be running) or "rolling_back".
+    phase: String,
+}
+
+fn trial_path(cfg: &Config) -> PathBuf {
+    cfg.install.join("update-trial.json")
+}
+
+fn write_trial(cfg: &Config, t: &Trial) -> Result<()> {
+    crate::fsutil::write_atomic(&trial_path(cfg), serde_json::to_string(t)?.as_bytes())
+}
+
+fn read_trial(cfg: &Config) -> Option<Trial> {
+    serde_json::from_str(&std::fs::read_to_string(trial_path(cfg)).ok()?).ok()
+}
+
+/// Waits for the new version; keeps it if healthy, otherwise restores the state snapshot and goes
+/// back to the previous version (and never offers this one again).
+fn verify_or_roll_back(
+    cfg: &Config,
+    paths: &Paths,
+    mut trial: Trial,
+    mut child: Child,
+    note: &str,
+) -> Result<(Child, String)> {
+    if wait_healthy(&mut child, cfg.listen, &trial.to) {
+        log(paths, &trial.from, &trial.to, "installed", note);
+        refresh_root_exe(cfg, &trial.to);
+        let _ = std::fs::remove_file(trial_path(cfg));
+        return Ok((child, trial.to));
+    }
+    stop(child);
+    trial.phase = "rolling_back".into();
+    write_trial(cfg, &trial)?;
+    finish_rollback(cfg, paths, &trial, note)?;
+    Ok((spawn(cfg, &trial.from)?, trial.from))
+}
+
+fn finish_rollback(cfg: &Config, paths: &Paths, trial: &Trial, note: &str) -> Result<()> {
+    restore_state(paths, &trial.snapshot)?;
+    write_ptr(&cfg.install.join("current"), &trial.from)?;
+    mark_bad(paths, &trial.to);
+    log(
+        paths,
+        &trial.from,
+        &trial.to,
+        "rolled_back",
+        &format!(
+            "the new version wasn't healthy within a minute; the previous version and its data were restored{note}"
+        ),
+    );
+    let _ = std::fs::remove_file(trial_path(cfg));
+    Ok(())
+}
+
+/// At start: finish a swap that was interrupted, before running anything else.
+fn resume_trial(cfg: &Config, paths: &Paths, version: &str) -> Result<Option<(Child, String)>> {
+    let Some(trial) = read_trial(cfg) else {
+        return Ok(None);
+    };
+    let note = " (finished after an interruption)";
+    tracing::warn!(
+        "supervisor: the update {} -> {} was interrupted; finishing it",
+        trial.from,
+        trial.to
+    );
+    if trial.phase == "rolling_back" {
+        finish_rollback(cfg, paths, &trial, note)?;
+        return Ok(Some((spawn(cfg, &trial.from)?, trial.from.clone())));
+    }
+    if version != trial.to {
+        // Cut off before the switch: the old version never stopped being current.
+        let _ = std::fs::remove_file(trial_path(cfg));
+        return Ok(None);
+    }
+    let child = spawn(cfg, &trial.to)?;
+    verify_or_roll_back(cfg, paths, trial, child, note).map(Some)
+}
+
 /// Swaps to `target`: snapshot state, start it, wait for health; otherwise roll back to `from`.
 /// Returns the running child and its version.
 fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(Child, String)> {
@@ -252,27 +338,17 @@ fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(C
         return Ok((spawn(cfg, from)?, from.to_string()));
     }
     let snap = snapshot_state(paths, target)?;
+    let trial = Trial {
+        from: from.into(),
+        to: target.into(),
+        snapshot: snap,
+        phase: "trying".into(),
+    };
+    write_trial(cfg, &trial)?;
     write_ptr(&cfg.install.join("previous"), from)?;
     write_ptr(&cfg.install.join("current"), target)?;
-    let mut child = spawn(cfg, target)?;
-    if wait_healthy(&mut child, cfg.listen, target) {
-        log(paths, from, target, "installed", "");
-        refresh_root_exe(cfg, target);
-        return Ok((child, target.to_string()));
-    }
-    // Roll back: stop the new one, restore the state DB, return to the previous version.
-    stop(child);
-    restore_state(paths, &snap)?;
-    write_ptr(&cfg.install.join("current"), from)?;
-    mark_bad(paths, target);
-    log(
-        paths,
-        from,
-        target,
-        "rolled_back",
-        "the new version wasn't healthy within a minute; the previous version and its data were restored",
-    );
-    Ok((spawn(cfg, from)?, from.to_string()))
+    let child = spawn(cfg, target)?;
+    verify_or_roll_back(cfg, paths, trial, child, "")
 }
 
 /// The supervisor exe itself only changes through this copy: the running file is renamed aside,
@@ -296,14 +372,20 @@ pub fn run(cfg: Config, stop_flag: Arc<AtomicBool>) -> Result<()> {
     let paths = Paths::new(&cfg.data, None, Some(cfg.install.clone()));
     std::fs::create_dir_all(&cfg.data)?;
     let mut version = current_version(&cfg.install)?;
-    // A request left over from a crash mid-swap: finish it now.
-    let mut child = match pending_request(&cfg) {
-        Some(t) if t != version => {
-            let (c, v) = do_update(&cfg, &paths, &version, &t)?;
+    // A swap cut short (power cut, crash): finish it first. Then a request that never started.
+    let mut child = match resume_trial(&cfg, &paths, &version)? {
+        Some((c, v)) => {
             version = v;
             c
         }
-        _ => spawn(&cfg, &version)?,
+        None => match pending_request(&cfg) {
+            Some(t) if t != version => {
+                let (c, v) = do_update(&cfg, &paths, &version, &t)?;
+                version = v;
+                c
+            }
+            _ => spawn(&cfg, &version)?,
+        },
     };
     let mut started = Instant::now();
     let mut crashes: Vec<Instant> = vec![];

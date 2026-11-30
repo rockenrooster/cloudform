@@ -195,6 +195,53 @@ sleep 3
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear"
 pass "HTTPS by Cloudform: failures alert; switching back to the reverse proxy stops it"
 
+# Data safety: a nearly full disk and an unplugged drive pause backups with a clear reason; nothing
+# goes anywhere else, the gallery isn't emptied, and backups resume once it's fixed.
+newfile() { mkdir -p "$(dirname "$1")"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(150000))" "$1"; }
+set_backup() { curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['backup'].update($1); print(json.dumps(d))" >"$WORK/settings.json"
+  curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "save backup settings"; }
+newfile "$WORK/full/DCIM/IMG_20261120_080000.jpg"
+set_backup "{'free_space_floor_gb': 100000000}"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null || true)
+echo "$OUT" | grep -q "Uploaded 0," && echo "$OUT" | grep -qi "stopped: .*nearly full" || fail "a full disk must pause backups: $OUT"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id'].startswith('library:') and c['level']=='error' and 'paused' in c['detail'] for c in d['checks']), d" || fail "health: disk full"
+set_backup "{'free_space_floor_gb': 20}"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null | grep -q "Uploaded 1," || fail "backups resume after space is freed"
+pass "disk nearly full: backups pause with the reason, then resume"
+
+# An external drive as a second library. Cloudform knows its drive by the marker it wrote there
+# (.cloudform\library.json); taking the marker away looks exactly like the drive being gone (or a
+# different drive at that path).
+mkdir -p "$WORK/xdrive/Photos"
+XPATH=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/xdrive/Photos")
+MARKER="$WORK/xdrive/Photos/.cloudform/library.json"
+unplug() { mv "$MARKER" "$WORK/library.json.away"; }
+plug() { mv "$WORK/library.json.away" "$MARKER"; }
+XLIB=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/libraries" -d "{\"name\":\"USB\",\"path\":\"$XPATH\",\"writable\":true}" | J "print(d['id'])" | tr -d '\r')
+PHONE=$(curl -sf "${C[@]}" "$S/api/v1/devices" | J "print([x['id'] for x in d if x['name']=='Test Phone'][0])" | tr -d '\r')
+dest() { curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/devices/$PHONE" -d "{\"dest_library_id\":$1}" >/dev/null || fail "set backup folder"; }
+dest "$XLIB"
+newfile "$WORK/usb1/DCIM/IMG_20261121_090000.jpg"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb1" 2>/dev/null | grep -q "Uploaded 1," || fail "backup to the external drive"
+[[ -f "$WORK/xdrive/Photos/2026/IMG_20261121_090000.jpg" ]] || fail "file should be on the external drive"
+sleep 2
+BEFORE=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+unplug
+newfile "$WORK/usb2/DCIM/IMG_20261122_090000.jpg"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null || true)
+echo "$OUT" | grep -q "Uploaded 0," && echo "$OUT" | grep -qi "stopped: .*isn't connected" || fail "an unplugged drive must pause backups: $OUT"
+[[ -z $(find "$WORK/lib" -name "IMG_20261122_090000.jpg") ]] || fail "nothing may be written anywhere else"
+curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id']=='library:$XLIB' and c['level']=='error' for c in d['checks']), d" || fail "health: drive missing"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/libraries/$XLIB/rescan" >/dev/null || true
+sleep 2
+AFTER=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+[[ "$AFTER" == "$BEFORE" ]] || fail "an unplugged drive must not empty the gallery ($BEFORE -> $AFTER)"
+plug
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null | grep -q "Uploaded 1," || fail "backups resume when the drive is back"
+[[ -f "$WORK/xdrive/Photos/2026/IMG_20261122_090000.jpg" ]] || fail "file should land on the drive once it's back"
+dest 1
+pass "unplugged drive: backups pause, nothing written elsewhere, gallery kept, resumes when back"
+
 # The cache folder is a setting: it applies after a restart, and the cache rebuilds there.
 NEWCACHE=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/cache2")
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['thumbs']['cache_dir']='$NEWCACHE'; print(json.dumps(d))" >"$WORK/settings.json"

@@ -30,7 +30,8 @@ Status: early development (0.1). Expect rough edges; never point an early build 
 | `android/` | Kotlin + Jetpack Compose app |
 | `design/` | Design tokens shared by the web app and the Compose theme |
 
-See [`docs/architecture.md`](docs/architecture.md) for the data layout, backup rules and update design.
+See [`docs/architecture.md`](docs/architecture.md) for the data layout, backup rules and update design,
+and [`docs/migration.md`](docs/migration.md) for moving over from Syncthing, Immich and Nextcloud.
 
 ## Build
 
