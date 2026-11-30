@@ -42,6 +42,7 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         // An update downloaded while the app was open installs once it's left (never under the user).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) = Updater.installWaiting(this@CloudformApp)
+            override fun onStart(owner: LifecycleOwner) = Updater.resumed()
         })
     }
 

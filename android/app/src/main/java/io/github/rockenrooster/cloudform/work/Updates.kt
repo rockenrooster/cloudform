@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -26,6 +27,8 @@ import io.github.rockenrooster.cloudform.graph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /** In-app updates from the paired server: appLatest → verified download → PackageInstaller session. */
@@ -39,11 +42,25 @@ object Updater {
         /** Downloaded while the app was open: it installs when the app goes to the background. */
         data class Ready(val update: AppUpdate) : State
         data object Installing : State
+        /** Android's "install this update?" screen is waiting for the user (it couldn't show, or they left it). */
+        data class Confirm(val update: AppUpdate?) : State
         data object NeedsPermission : State
         data class Failed(val message: String) : State
     }
 
     val state = MutableStateFlow<State>(State.Idle)
+
+    /** Android's confirmation screen for the install in progress, kept to show it again. */
+    @Volatile private var pendingConfirm: Intent? = null
+    @Volatile private var installing: AppUpdate? = null
+    @Volatile private var installingSince = 0L
+
+    private fun startInstalling(u: AppUpdate?) {
+        installing = u
+        installingSince = SystemClock.elapsedRealtime()
+        pendingConfirm = null
+        state.value = State.Installing
+    }
 
     private fun inForeground() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
@@ -66,7 +83,14 @@ object Updater {
      * permission first. [byUser]: the user asked for it, so it installs now and the app reopens after;
      * otherwise an app that's open isn't closed under the user: it installs once the app is left.
      */
-    suspend fun downloadAndInstall(ctx: Context, u: AppUpdate, byUser: Boolean = false): Boolean {
+    suspend fun downloadAndInstall(ctx: Context, u: AppUpdate, byUser: Boolean = false): Boolean =
+        // One at a time: the daily check, the server's nudge and the button can all fire together, and
+        // each clears out other downloads before starting its own.
+        busy.withLock { downloadAndInstallNow(ctx, u, byUser) }
+
+    private val busy = Mutex()
+
+    private suspend fun downloadAndInstallNow(ctx: Context, u: AppUpdate, byUser: Boolean): Boolean {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         val apk = File(dir, "cloudform-${u.versionCode}.apk")
         dir.listFiles()?.filter { it != apk }?.forEach { it.delete() }
@@ -99,7 +123,7 @@ object Updater {
             state.value = State.Ready(u)
             return true
         }
-        state.value = State.Installing
+        startInstalling(u)
         install(ctx, apk, reopen = byUser)
         return true
     }
@@ -109,7 +133,7 @@ object Updater {
         val u = (state.value as? State.Ready)?.update ?: return
         val apk = File(File(ctx.cacheDir, "updates"), "cloudform-${u.versionCode}.apk")
         if (!apk.isFile) return
-        state.value = State.Installing
+        startInstalling(u)
         ctx.graph.scope.launch(Dispatchers.IO) {
             runCatching { install(ctx, apk, reopen = false) }.onFailure {
                 Log.w("Updater", "install failed", it)
@@ -126,9 +150,12 @@ object Updater {
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 confirm ?: return
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                pendingConfirm = confirm
                 if (inForeground()) {
                     ctx.startActivity(confirm)
                 } else {
+                    // Android won't show it from the background: the app and a notification offer it.
+                    state.value = State.Confirm(installing)
                     Notifications.post(
                         ctx, Notifications.ID_UPDATE,
                         NotificationCompat.Builder(ctx, Notifications.CH_UPDATES)
@@ -143,11 +170,36 @@ object Updater {
             }
             PackageInstaller.STATUS_SUCCESS -> Unit // this process is replaced; MY_PACKAGE_REPLACED takes over
             else -> {
+                pendingConfirm = null
                 ctx.graph.settings.reopenAfterUpdate = false
                 val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
                 Log.w("Updater", "install failed: $msg")
                 state.value = State.Failed("The update didn't install ($msg).")
             }
+        }
+    }
+
+    /** Shows Android's "install this update?" screen again. */
+    fun confirm(ctx: Context) {
+        val i = pendingConfirm ?: run {
+            state.value = State.Idle
+            return
+        }
+        installingSince = SystemClock.elapsedRealtime()
+        state.value = State.Installing
+        ctx.startActivity(i)
+    }
+
+    /**
+     * The app is in front again. An install waiting for the user's OK (they left Android's screen) says so,
+     * with a button, instead of "Installing" forever; one that went quiet lets them check again.
+     */
+    fun resumed() {
+        if (state.value != State.Installing) return
+        val waited = SystemClock.elapsedRealtime() - installingSince
+        when {
+            pendingConfirm != null && waited > 2_000 -> state.value = State.Confirm(installing)
+            pendingConfirm == null && waited > 60_000 -> state.value = State.Idle
         }
     }
 
@@ -189,6 +241,9 @@ object Updater {
 class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         if (!applicationContext.graph.session.isPaired) return Result.success()
+        // Already downloaded and waiting (to leave the app, or for the user's OK): nothing to redo.
+        val now = Updater.state.value
+        if (now is Updater.State.Ready || now is Updater.State.Confirm || now == Updater.State.Installing) return Result.success()
         val u = Updater.check(applicationContext) ?: return Result.success()
         return try {
             Updater.downloadAndInstall(applicationContext, u)

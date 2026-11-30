@@ -172,6 +172,13 @@ private fun AppUpdates() {
                 }
             }
             Updater.State.Installing -> Text("Installing… Cloudform closes for a moment; tap the notification to open it again.")
+            is Updater.State.Confirm -> {
+                Text("Version ${st.update?.versionName ?: ""} is downloaded and waits for your OK to install.".replace("  ", " "))
+                Button(onClick = { Updater.confirm(ctx) }) {
+                    Icon(Icons.Outlined.SystemUpdate, null)
+                    Text("  Install")
+                }
+            }
             Updater.State.NeedsPermission -> {
                 Text("Android needs your OK once before Cloudform can update itself.")
                 Button(onClick = { ctx.startActivity(Updater.unknownSourcesIntent(ctx)) }) { Text("Allow updates") }
@@ -181,7 +188,7 @@ private fun AppUpdates() {
             is Updater.State.Failed -> Text(st.message, color = LocalExtraColors.current.warning)
             Updater.State.Idle -> Text("Updates install by themselves after your PC updates.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (state !is Updater.State.Downloading && state !is Updater.State.Installing) {
+        if (state !is Updater.State.Downloading) {
             OutlinedButton(onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
         }
     }
