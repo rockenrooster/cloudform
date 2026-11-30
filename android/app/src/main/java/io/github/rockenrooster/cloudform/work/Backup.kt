@@ -373,6 +373,7 @@ object Notifications {
     private const val CH_BACKUP = "backup"
     private const val CH_ALERTS = "alerts"
     const val CH_UPDATES = "updates"
+    const val CH_UPDATED = "updated"
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -381,6 +382,7 @@ object Notifications {
                 NotificationChannel(CH_BACKUP, "Backup progress", NotificationManager.IMPORTANCE_LOW),
                 NotificationChannel(CH_ALERTS, "Alerts from your PC", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CH_UPDATES, "App updates", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CH_UPDATED, "Updated: open again", NotificationManager.IMPORTANCE_HIGH),
             ),
         )
     }

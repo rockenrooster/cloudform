@@ -65,6 +65,14 @@ class Settings(context: Context) {
 
     // Updates
     var unknownSourcesExplained by bool("unknown_sources_explained", false)
+    /** An update the user started is installing: offer to open the app again once it's done. */
+    var reopenAfterUpdate by bool("reopen_after_update", false)
+
+    /** Sets [reopenAfterUpdate] straight on disk: Android kills this process for the install right after. */
+    fun markReopenAfterUpdate() {
+        reopenAfterUpdate = true
+        p.edit(commit = true) { putBoolean("reopen_after_update", true) }
+    }
 
     fun clearSession() = p.edit {
         listOf("server_url", "alt_urls", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",

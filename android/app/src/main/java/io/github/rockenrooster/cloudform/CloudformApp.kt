@@ -2,6 +2,9 @@ package io.github.rockenrooster.cloudform
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -16,6 +19,7 @@ import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.work.Notifications
 import io.github.rockenrooster.cloudform.work.Scheduler
+import io.github.rockenrooster.cloudform.work.Updater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +39,10 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         Notifications.createChannels(this)
         graph.session.restore()
         Scheduler.ensure(this)
+        // An update downloaded while the app was open installs once it's left (never under the user).
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) = Updater.installWaiting(this@CloudformApp)
+        })
     }
 
     /** Grid thumbnails and the hero image (Coil's singleton). The viewer has its own loader. */

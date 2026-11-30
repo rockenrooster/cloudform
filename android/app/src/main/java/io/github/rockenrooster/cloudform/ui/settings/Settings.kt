@@ -155,7 +155,7 @@ private fun AppUpdates() {
         when (val st = state) {
             is Updater.State.Available -> {
                 Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")
-                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update) } }) {
+                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
                     Icon(Icons.Outlined.SystemUpdate, null)
                     Text("  Update now")
                 }
@@ -164,7 +164,14 @@ private fun AppUpdates() {
                 Text("Downloading ${st.update.versionName}…")
                 LinearProgressIndicator(progress = { if (st.total > 0) st.done.toFloat() / st.total else 0f })
             }
-            Updater.State.Installing -> Text("Installing… Cloudform restarts by itself.")
+            is Updater.State.Ready -> {
+                Text("Version ${st.update.versionName} is downloaded. It installs when you leave the app, or now:")
+                Button(onClick = { scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
+                    Icon(Icons.Outlined.SystemUpdate, null)
+                    Text("  Restart and update")
+                }
+            }
+            Updater.State.Installing -> Text("Installing… Cloudform closes for a moment; tap the notification to open it again.")
             Updater.State.NeedsPermission -> {
                 Text("Android needs your OK once before Cloudform can update itself.")
                 Button(onClick = { ctx.startActivity(Updater.unknownSourcesIntent(ctx)) }) { Text("Allow updates") }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.metrics.performance.JankStats
 import io.github.rockenrooster.cloudform.ui.CloudformRoot
 import io.github.rockenrooster.cloudform.ui.Smoothness
+import io.github.rockenrooster.cloudform.work.Updater
 
 class MainActivity : ComponentActivity() {
     /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         super.onCreate(savedInstanceState)
+        Updater.reopened(this)
         if (savedInstanceState == null) handle(intent)
         setContent { CloudformRoot(pendingLink, openRoute) }
         jank = JankStats.createAndTrack(window) { Smoothness.record(it) }
