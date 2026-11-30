@@ -286,6 +286,62 @@ impl Opener {
     }
 }
 
+/// A sealed file's plaintext as an ordinary reader: seeks anywhere, decrypting one chunk at a time.
+pub struct PlainReader {
+    f: std::fs::File,
+    o: Opener,
+    pos: u64,
+    cur: Option<(u64, Vec<u8>)>,
+}
+
+impl PlainReader {
+    pub fn new(f: std::fs::File, o: Opener) -> Self {
+        PlainReader {
+            f,
+            o,
+            pos: 0,
+            cur: None,
+        }
+    }
+}
+
+impl Read for PlainReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.o.h.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let cs = self.o.h.chunk as u64;
+        let i = self.pos / cs;
+        if self.cur.as_ref().map(|c| c.0) != Some(i) {
+            self.cur = Some((i, self.o.chunk(&mut self.f, i)?));
+        }
+        let data = &self.cur.as_ref().expect("just set").1;
+        let off = (self.pos - i * cs) as usize;
+        let n = buf.len().min(data.len() - off);
+        buf[..n].copy_from_slice(&data[off..off + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for PlainReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(d) => self.o.h.len as i128 + d as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before the start",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
 pub fn seal_bytes(gk: &Key, group: i64, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + HEADER_LEN + TAG);
     seal(gk, group, data.len() as u64, &mut &data[..], &mut out).expect("in memory");
@@ -583,6 +639,28 @@ mod tests {
                 assert_eq!(got, data[s..=e], "n = {n}, {s}..={e}");
             }
         }
+    }
+
+    #[test]
+    fn plain_reader_reads_and_seeks() {
+        let gk: Key = random();
+        let data = sample(3 * CHUNK + 100);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f.bin");
+        std::fs::write(&p, seal_bytes(&gk, 9, &data)).unwrap();
+        let mut f = std::fs::File::open(&p).unwrap();
+        let h = header_of(&mut f).unwrap().unwrap();
+        let mut r = PlainReader::new(f, Opener::new(&gk, h));
+        let mut all = vec![];
+        r.read_to_end(&mut all).unwrap();
+        assert_eq!(all, data);
+        for at in [0, 1, CHUNK - 3, CHUNK, 2 * CHUNK + 7, data.len() - 1] {
+            r.seek(SeekFrom::Start(at as u64)).unwrap();
+            let mut b = [0u8; 10];
+            let n = r.read(&mut b).unwrap();
+            assert_eq!(&b[..n], &data[at..(at + n).min(data.len())], "at {at}");
+        }
+        assert_eq!(r.seek(SeekFrom::End(0)).unwrap(), data.len() as u64);
     }
 
     #[test]

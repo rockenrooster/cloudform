@@ -50,6 +50,7 @@ const SHARE: &str = r##"{% extends "base" %}
   {% endif %}
 </header>
 {% if count == 0 %}<p class="empty">Nothing here yet.</p>{% endif %}
+{% if locked %}<p class="empty">Some of these photos can't be shown right now. Try again in a little while.</p>{% endif %}
 <main id="grid" class="grid" aria-label="Photos and videos"></main>
 <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
   <div class="bar">
@@ -152,6 +153,8 @@ pub struct SharePage<'a> {
     pub token: &'a str,
     pub url: &'a str,
     pub items: &'a [ItemSummary],
+    /// Some of them are in an encrypted group that's locked right now.
+    pub locked: bool,
     pub allow_download: bool,
     pub og_image: Option<&'a str>,
     pub og: bool,
@@ -208,7 +211,7 @@ pub fn share_page(p: &SharePage<'_>) -> String {
         context! {
             title => p.title, token => p.token, url => p.url, og => p.og, og_image => p.og_image,
             summary => summary, server => p.server, allow_download => p.allow_download,
-            count => p.items.len(), size => (total > 0).then(|| human_size(total)),
+            count => p.items.len(), size => (total > 0).then(|| human_size(total)), locked => p.locked,
             items_json => minijinja::Value::from_safe_string(items_json(p)),
         },
     )
@@ -259,12 +262,14 @@ mod tests {
             token: "tok",
             url: "https://x/s/tok",
             items: &items,
+            locked: false,
             allow_download: true,
             og_image: Some("https://x/s/tok/p/1"),
             og: true,
             server: "Home",
         });
         assert!(html.contains("&lt;b&gt;Beach&lt;") && !html.contains("<b>Beach"));
+        assert!(!html.contains("can't be shown right now"));
         assert!(html.contains("og:image"));
         let locked = share_page(&SharePage {
             og: false,
@@ -274,6 +279,7 @@ mod tests {
                 token: "tok",
                 url: "u",
                 items: &items,
+                locked: true,
                 allow_download: false,
                 og_image: None,
                 og: false,
@@ -281,6 +287,7 @@ mod tests {
             }
         });
         assert!(!locked.contains("og:title"));
+        assert!(locked.contains("can't be shown right now"));
         assert!(app_page("Home", None).contains("doesn't carry"));
     }
 }

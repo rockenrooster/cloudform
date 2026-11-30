@@ -92,6 +92,25 @@
 		return c.progress ? `Encrypting${p}` : 'Encrypted';
 	}
 
+	/** The code as a small text file (for a USB stick or a password manager). */
+	function downloadCode(s: { group: string; code: string }) {
+		const text = [
+			`Cloudform recovery code for ${s.group}`,
+			'',
+			s.code,
+			'',
+			`It unlocks the encrypted photos of ${s.group} if every member loses their way in: in Cloudform on the PC, Settings > Groups > ${s.group} > Unlock with the recovery code.`,
+			'Using it is logged and the group is told. Keep this file away from the PC.',
+			''
+		].join('\r\n');
+		const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `Cloudform recovery code - ${s.group.replace(/[\\/:*?"<>|]/g, '_')}.txt`;
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+
 	function showCode(group: string, code: string) {
 		shown = { group, code };
 		kept = false;
@@ -104,7 +123,7 @@
 			body:
 				"Its photos and videos get encrypted on this PC, so nobody can open them in Explorer, and Cloudform opens them only for the group's members. " +
 				"You get a recovery code once: print it or write it down. If every member loses their way in and the code is lost too, the photos are gone for good. " +
-				"While no member has signed in since the PC restarted, new photos wait. Share links leave them out. Dates and file names stay readable on the PC.",
+				"While no member has signed in since the PC restarted, new photos and share links wait. Dates and file names stay readable on the PC.",
 			confirm: 'Encrypt'
 		});
 		if (!ok) return;
@@ -337,12 +356,13 @@
 						toast('Copied');
 					}}><Icon name="copy" size={16} /> Copy</button
 				>
+				<button type="button" class="btn btn-sm" onclick={() => downloadCode(shown!)}><Icon name="download" size={16} /> Download</button>
 				<button type="button" class="btn btn-sm" onclick={() => window.print()}><Icon name="file-text" size={16} /> Print</button>
 			</div>
-			<p class="hint">Keep it away from this PC: printed, or in a password manager. Using it later is logged and the group is told.</p>
+			<p class="hint">Keep it away from this PC: printed, on a USB stick, or in a password manager. Using it later is logged and the group is told.</p>
 			<label class="flex items-start gap-3">
 				<input type="checkbox" class="check mt-0.5" bind:checked={kept} />
-				<span>I printed it or wrote it down</span>
+				<span>I printed, downloaded or wrote it down</span>
 			</label>
 			<div class="flex justify-end">
 				<button type="button" class="btn btn-primary" disabled={!kept} onclick={() => (codeOpen = false)}>Done</button>

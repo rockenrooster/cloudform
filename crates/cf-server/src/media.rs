@@ -266,15 +266,10 @@ pub async fn serve_original(
 ) -> Response<Body> {
     let p = path.to_path_buf();
     match tokio::task::spawn_blocking(move || crypto::opener(&p)).await {
-        Ok(Ok(Some((f, o)))) => return serve_sealed(path, f, o, req_headers, download, file_name),
-        Ok(Err(e)) if crypto::is_locked(&e) => {
-            return Response::builder()
-                .status(StatusCode::SERVICE_UNAVAILABLE)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(Body::from(crypto::Locked.to_string()))
-                .unwrap();
+        Ok(Ok(Some((f, o)))) => {
+            return serve_sealed(path, f, o, vec![], req_headers, download, file_name);
         }
+        Ok(Err(e)) if crypto::is_locked(&e) => return locked_original(),
         _ => {}
     }
     let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
@@ -317,12 +312,57 @@ pub async fn serve_original(
     resp
 }
 
+fn locked_original() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(crypto::Locked.to_string()))
+        .unwrap()
+}
+
+/// An original without its location (share links that hide it), encrypted or not.
+pub async fn serve_without_location(
+    path: &Path,
+    req_headers: &HeaderMap,
+    download: bool,
+    name: &str,
+) -> Response<Body> {
+    type Sealed = Option<(std::fs::File, crypto::Opener, Vec<cf_media::Patch>)>;
+    let p = path.to_path_buf();
+    let r = tokio::task::spawn_blocking(move || -> std::io::Result<Sealed> {
+        let Some((f, o)) = crypto::opener(&p)? else {
+            return Ok(None);
+        };
+        let patches =
+            cf_media::gps_patches_from(&mut crypto::PlainReader::new(f, o)).unwrap_or_default();
+        let (f, o) = crypto::opener(&p)?.ok_or_else(|| std::io::Error::other("changed"))?;
+        Ok(Some((f, o, patches)))
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    match r {
+        Ok(Some((f, o, patches))) => serve_sealed(path, f, o, patches, req_headers, download, name),
+        Ok(None) => {
+            let p2 = path.to_path_buf();
+            let patches =
+                tokio::task::spawn_blocking(move || cf_media::gps_patches(&p2).unwrap_or_default())
+                    .await
+                    .unwrap_or_default();
+            serve_patched(path, patches, req_headers, download, name).await
+        }
+        Err(e) if crypto::is_locked(&e) => locked_original(),
+        Err(_) => StatusCode::NOT_FOUND.into_response_body(),
+    }
+}
+
 /// An encrypted original, decrypted chunk by chunk as it's sent; Range requests (video seeking)
-/// read only the chunks they need.
+/// read only the chunks they need. `patches` (location removal) apply to the plaintext.
 fn serve_sealed(
     path: &Path,
     f: std::fs::File,
     o: crypto::Opener,
+    patches: Vec<cf_media::Patch>,
     req_headers: &HeaderMap,
     download: bool,
     name: &str,
@@ -343,9 +383,10 @@ fn serve_sealed(
     let mime = cf_media::mime_for(path);
     let inline_ok = mime.starts_with("image/") || mime.starts_with("video/");
     let o = Arc::new(o);
+    let patches = Arc::new(patches);
     let cs = crypto::CHUNK as u64;
     let stream = futures::stream::unfold((Some(f), start), move |(f, pos)| {
-        let o = o.clone();
+        let (o, patches) = (o.clone(), patches.clone());
         async move {
             let mut f = f?;
             if total == 0 || pos > end {
@@ -363,7 +404,12 @@ fn serve_sealed(
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             Some(match r {
-                Ok((f, out)) => (Ok(bytes::Bytes::from(out)), (Some(f), to + 1)),
+                Ok((f, mut out)) => {
+                    for p in patches.iter() {
+                        p.apply(&mut out, pos);
+                    }
+                    (Ok(bytes::Bytes::from(out)), (Some(f), to + 1))
+                }
                 Err(e) => (Err(e), (None, end + 1)),
             })
         }

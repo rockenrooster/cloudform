@@ -430,7 +430,20 @@ python -c "import sys; sys.exit(0 if open(sys.argv[1],'rb').read()[100:70001]==o
 curl -s "${K[@]}" -D "$WORK/th.h" -o /dev/null "$S/api/v1/media/$PUID/thumb"
 grep -qi "^content-type: image/" "$WORK/th.h" && ! grep -qi "^x-cloudform-locked" "$WORK/th.h" || fail "a member's thumbnail: $(cat "$WORK/th.h")"
 TH=$(find "$WORK/data/cache/thumbs" -name "$PUID.*" | head -1); [[ -n "$TH" ]] && SEALED "$TH" || fail "the thumbnail on disk should be encrypted too"
-[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"items\",\"uids\":[\"$PUID\"]}}") == 400 ]]   || fail "encrypted photos can't be shared by link: $(cat "$WORK/out.json")"
+# Members share encrypted photos by link like any others: decrypted for the link (locations still
+# stripped unless allowed), in "Download all" too.
+SHARE() { curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"items\",\"uids\":[\"$PUID\"]},\"show_location\":$1}" | J "print(d['token'])" | tr -d '\r'; }
+SHT=$(SHARE true) && [[ -n "$SHT" ]] || fail "share an encrypted photo by link"
+SHT2=$(SHARE false) && [[ -n "$SHT2" ]] || fail "share it without its location"
+for t in "$SHT" "$SHT2"; do
+  curl -sf "$S/s/$t/o/$PUID?download=1" -o "$WORK/shared.jpg" || fail "open the shared original"
+  cmp -s "$WORK/shared.jpg" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" || fail "a link serves the decrypted original"
+done
+curl -sf "$S/s/$SHT2/zip" -o "$WORK/shared.zip" || fail "download all"
+python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=z.namelist(); assert len(n)==1 and z.read(n[0])==open(sys.argv[2],'rb').read(), n" "$WORK/shared.zip" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" \
+  || fail "download all should hold the decrypted photo"
+curl -s -D "$WORK/sth.h" -o /dev/null "$S/s/$SHT/t/$PUID"
+grep -qi "^content-type: image/" "$WORK/sth.h" && ! grep -qi "^x-cloudform-locked" "$WORK/sth.h" || fail "the link's thumbnail: $(cat "$WORK/sth.h")"
 PHOTO privphone2 IMG_20261110_100000.jpg
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup into the encrypted group"
 P2=$(find "$WORK/inlaws" -name "IMG_20261110_100000.jpg" | head -1); [[ -n "$P2" ]] && SEALED "$P2" || fail "new backups should land encrypted"
@@ -447,11 +460,15 @@ rm -f "$WORK/lib/Media/dragged.jpg"
 # A restart locks it. The recovery code unlocks it (and the group is told); so does a member's phone.
 RESTART
 GSTATE | J "assert d and not d['unlocked'], d" || fail "after a restart the group starts locked: $(GSTATE)"
+curl -sf "$S/s/$SHT" | grep -q "can't be shown right now" || fail "a locked group's link should say its photos can't be shown yet"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$SHT/o/$PUID") == 503 ]] || fail "a locked group's original waits"
+curl -s -D "$WORK/lth.h" -o /dev/null "$S/s/$SHT/t/$PUID"; grep -qi "^x-cloudform-locked" "$WORK/lth.h" || fail "a locked thumbnail shows the padlock"
 [[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups/$PGID/unlock" -d '{"code":"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"}') == 400 ]] \
   || fail "a wrong recovery code must not unlock"
 [[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups/$PGID/unlock" -d "{\"code\":\"${CODE,,}\"}") == 204 ]] \
   || fail "unlock with the recovery code: $(cat "$WORK/out.json")"
 GSTATE | J "assert d['unlocked'], d" || fail "unlocked by the recovery code"
+curl -sf "$S/s/$SHT/o/$PUID" -o "$WORK/shared.jpg" && cmp -s "$WORK/shared.jpg" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" || fail "the link works again once unlocked"
 curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('recovery code' in a['title'] for a in d), [a['title'] for a in d]" || fail "members are told the recovery code was used"
 RESTART
 PHOTO privphone3 IMG_20261111_100000.jpg
@@ -469,7 +486,7 @@ for n in privphone/DCIM/IMG_20261109_100000.jpg:"$P1" privphone2/DCIM/IMG_202611
 done
 curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('encryption turned off' in a['title'] for a in d), [a['title'] for a in d]" || fail "members are told encryption was turned off"
 [[ $(GROUP DELETE "/$PGID" "") == 204 ]] || fail "delete the group"
-pass "encrypted groups: files and thumbnails encrypted on the PC, members see them as usual, locked after a restart until a member or the recovery code; decrypted byte for byte"
+pass "encrypted groups: files and thumbnails encrypted on the PC, members see and share them as usual, locked after a restart until a member or the recovery code; decrypted byte for byte"
 
 # HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this

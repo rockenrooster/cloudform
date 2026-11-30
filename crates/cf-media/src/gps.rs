@@ -1,7 +1,7 @@
 //! Location removal as same-length in-place patches, and the ISOBMFF reading it shares with HEIF
 //! probing. Pure, bounded parsing (no decoding), so it is safe to run in the server process.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
@@ -41,28 +41,37 @@ const MAX_BOX: u64 = 64 << 20;
 /// atoms and `com.apple.quicktime.location.*` / `©xyz` metadata values in MP4/MOV.
 /// Unknown formats give an empty list. `path` is only read.
 pub fn gps_patches(path: &Path) -> Result<Vec<Patch>> {
-    let mut f = File::open(path)?;
-    let head = read_head(&mut f)?;
+    gps_patches_from(&mut File::open(path)?)
+}
+
+/// [`gps_patches`] of any readable, seekable source (an encrypted file's plaintext, say).
+pub fn gps_patches_from<R: Read + Seek>(f: &mut R) -> Result<Vec<Patch>> {
+    let len = f.seek(SeekFrom::End(0))?;
+    f.seek(SeekFrom::Start(0))?;
+    let head = read_head(f)?;
     let mut zero = Vec::new();
     let mut patches = Vec::new();
-    let whole = |f: &File| -> Result<Vec<u8>> {
-        ensure!(f.metadata()?.len() <= MAX_SCAN, "file too large to scan");
-        Ok(fs::read(path)?)
+    let whole = |f: &mut R| -> Result<Vec<u8>> {
+        ensure!(len <= MAX_SCAN, "file too large to scan");
+        let mut buf = Vec::with_capacity(len as usize);
+        f.seek(SeekFrom::Start(0))?;
+        f.read_to_end(&mut buf)?;
+        Ok(buf)
     };
     if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        let buf = whole(&f)?;
+        let buf = whole(f)?;
         for tiff in jpeg_exif(&buf) {
             zero.extend(tiff_gps(&buf, tiff, 0));
         }
     } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_gps(&whole(&f)?, &mut zero, &mut patches);
+        png_gps(&whole(f)?, &mut zero, &mut patches);
     } else if head.len() == 12 && &head[..4] == b"RIFF" && &head[8..] == b"WEBP" {
-        let buf = whole(&f)?;
+        let buf = whole(f)?;
         for tiff in webp_exif(&buf) {
             zero.extend(tiff_gps(&buf, tiff, 0));
         }
     } else if is_bmff_head(&head) {
-        bmff_gps(&mut f, &mut zero, &mut patches)?;
+        bmff_gps(f, &mut zero, &mut patches)?;
     }
 
     zero.retain(|r| r.start < r.end);
@@ -82,7 +91,7 @@ pub fn gps_patches(path: &Path) -> Result<Vec<Patch>> {
     Ok(patches)
 }
 
-fn read_head(f: &mut File) -> Result<Vec<u8>> {
+fn read_head<R: Read>(f: &mut R) -> Result<Vec<u8>> {
     let mut head = Vec::with_capacity(12);
     f.by_ref().take(12).read_to_end(&mut head)?;
     Ok(head)
@@ -218,8 +227,8 @@ fn is_bmff_head(head: &[u8]) -> bool {
 }
 
 /// Top-level boxes, read by seeking: (type, payload offset, payload length).
-fn top_boxes(f: &mut File) -> Result<Vec<([u8; 4], u64, u64)>> {
-    let len = f.metadata()?.len();
+fn top_boxes<R: Read + Seek>(f: &mut R) -> Result<Vec<([u8; 4], u64, u64)>> {
+    let len = f.seek(SeekFrom::End(0))?;
     let (mut pos, mut out) = (0, Vec::new());
     while pos + 8 <= len {
         let mut h = [0u8; 16];
@@ -245,7 +254,7 @@ fn top_boxes(f: &mut File) -> Result<Vec<([u8; 4], u64, u64)>> {
     Ok(out)
 }
 
-fn read_at(f: &mut File, offset: u64, len: u64) -> Result<Vec<u8>> {
+fn read_at<R: Read + Seek>(f: &mut R, offset: u64, len: u64) -> Result<Vec<u8>> {
     ensure!(len <= MAX_BOX, "metadata box too large");
     let mut buf = vec![0; len as usize];
     f.seek(SeekFrom::Start(offset))?;
@@ -472,7 +481,11 @@ fn exif_extent(m: &[u8], body: Range<usize>) -> Option<(u64, u64)> {
     None
 }
 
-fn bmff_gps(f: &mut File, zero: &mut Vec<Range<u64>>, patches: &mut Vec<Patch>) -> Result<()> {
+fn bmff_gps<R: Read + Seek>(
+    f: &mut R,
+    zero: &mut Vec<Range<u64>>,
+    patches: &mut Vec<Patch>,
+) -> Result<()> {
     for (kind, off, len) in top_boxes(f)? {
         match &kind {
             b"meta" => {

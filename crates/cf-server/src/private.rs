@@ -92,7 +92,23 @@ pub fn group_of_library(c: &Connection, library_id: i64) -> anyhow::Result<Optio
     .optional()?)
 }
 
-/// Libraries in private groups (shares leave them out).
+/// Libraries of encrypted groups that are locked right now (no member since the restart).
+pub fn locked_libraries(c: &Connection) -> anyhow::Result<HashSet<i64>> {
+    let mut st = c.prepare(
+        "SELECT gl.library_id, g.id FROM group_libraries gl JOIN user_groups g ON g.id = gl.group_id WHERE g.private != 0",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut out = HashSet::new();
+    for r in rows {
+        let (lib, g) = r?;
+        if !crypto::unlocked(g) {
+            out.insert(lib);
+        }
+    }
+    Ok(out)
+}
+
+/// Libraries in private groups.
 pub fn private_libraries(c: &Connection) -> anyhow::Result<HashSet<i64>> {
     let mut st = c.prepare(
         "SELECT gl.library_id FROM group_libraries gl JOIN user_groups g ON g.id = gl.group_id WHERE g.private != 0",

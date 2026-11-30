@@ -91,12 +91,7 @@ async fn owner_caller(app: &Arc<App>, owner_id: i64) -> ApiResult<Option<Caller>
             if u.disabled {
                 return Ok(None);
             }
-            // Encrypted groups' photos never go out through links.
-            let private = crate::private::private_libraries(c)?;
-            let libs = crate::auth::granted_libraries(c, &u)?
-                .into_iter()
-                .filter(|l| !private.contains(l))
-                .collect::<Vec<_>>();
+            let libs = crate::auth::granted_libraries(c, &u)?;
             Ok(Some((u, libs)))
         })
         .await?;
@@ -299,10 +294,7 @@ async fn create(
     headers: HeaderMap,
     Json(req): Json<ShareCreate>,
 ) -> ApiResult<Json<ShareInfo>> {
-    // Validate the target against what the caller can see. Encrypted groups' photos never go
-    // out through links.
-    const ENCRYPTED: &str = "Photos in an encrypted group can't be shared by link.";
-    let private = app.state.read(crate::private::private_libraries).await?;
+    // Validate the target against what the caller can see.
     let mut uids = vec![];
     let mut title = req.title.clone().filter(|t| !t.trim().is_empty());
     match &req.target {
@@ -311,37 +303,25 @@ async fn create(
                 return Err(AppError::bad("Pick something to share."));
             }
             let (user, libs, list) = (caller.user.id, caller.lib_sql(), u.clone());
-            let found = app
+            uids = app
                 .cache
                 .read(move |c| cache::items_by_uids(c, user, &libs, &list))
-                .await?;
-            uids = found
-                .iter()
-                .filter(|i| !private.contains(&i.library_id))
-                .map(|i| i.uid.clone())
+                .await?
+                .into_iter()
+                .map(|i| i.uid)
                 .collect();
             if uids.is_empty() {
-                return Err(if found.is_empty() {
-                    AppError::not_found("Those photos aren't there anymore.")
-                } else {
-                    AppError::bad(ENCRYPTED)
-                });
+                return Err(AppError::not_found("Those photos aren't there anymore."));
             }
         }
         ShareTarget::Album { album_id } => {
-            let items = albums::album_items(&app, &caller, album_id).await?;
-            if !items.is_empty() && items.iter().all(|i| private.contains(&i.library_id)) {
-                return Err(AppError::bad(ENCRYPTED));
-            }
+            albums::album_items(&app, &caller, album_id).await?;
             if title.is_none() {
                 title = album_name(&app, &caller, album_id).await;
             }
         }
         ShareTarget::Folder { library_id, dir } => {
             caller.check_lib(*library_id)?;
-            if private.contains(library_id) {
-                return Err(AppError::bad(ENCRYPTED));
-            }
             let lib_id = *library_id;
             let lib = app
                 .state
@@ -355,9 +335,6 @@ async fn create(
                 return Err(AppError::forbidden("Share files from the web app."));
             }
             caller.check_lib(*library_id)?;
-            if private.contains(library_id) {
-                return Err(AppError::bad(ENCRYPTED));
-            }
             let lib_id = *library_id;
             let lib = app
                 .state
@@ -692,11 +669,14 @@ async fn page(
                 .map(|i| format!("{base}/s/{}/p/{}?size=1080", s.token, i.uid))
         })
         .flatten();
+    // Photos of an encrypted group wait until one of its members signs in after a restart.
+    let locked = app.state.read(crate::private::locked_libraries).await?;
     let html = templates::share_page(&templates::SharePage {
         title: &s.title,
         token: &s.token,
         url: &format!("{base}/s/{}", s.token),
         items: &items,
+        locked: items.iter().any(|i| locked.contains(&i.library_id)),
         allow_download: s.allow_download,
         og_image: og_image.as_deref(),
         og: s.password_hash.is_none(),
@@ -825,12 +805,7 @@ async fn s_original(
     let r = if s.show_location {
         media::serve_original(&path, &headers, download, &f.name).await
     } else {
-        let p2 = path.clone();
-        let patches =
-            tokio::task::spawn_blocking(move || cf_media::gps_patches(&p2).unwrap_or_default())
-                .await
-                .unwrap_or_default();
-        media::serve_patched(&path, patches, &headers, download, &f.name).await
+        media::serve_without_location(&path, &headers, download, &f.name).await
     };
     Ok(private_headers(r))
 }
@@ -927,6 +902,9 @@ async fn s_zip(
     Ok(private_headers(r))
 }
 
+trait ReadSeek: std::io::Read + std::io::Seek {}
+impl<T: std::io::Read + std::io::Seek> ReadSeek for T {}
+
 struct ChannelWriter {
     tx: tokio::sync::mpsc::Sender<std::io::Result<bytes::Bytes>>,
     buf: Vec<u8>,
@@ -963,6 +941,15 @@ fn write_zip(
         let Ok(md) = std::fs::metadata(p) else {
             continue;
         };
+        // An encrypted original goes in decrypted; one whose group is locked is left out.
+        let mut r: Box<dyn ReadSeek> = match crate::crypto::opener(p) {
+            Ok(Some((f, o))) => Box::new(crate::crypto::PlainReader::new(f, o)),
+            Ok(None) => match std::fs::File::open(p) {
+                Ok(f) => Box::new(f),
+                Err(_) => continue,
+            },
+            Err(_) => continue,
+        };
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -979,15 +966,15 @@ fn write_zip(
             .large_file(md.len() >= 0xFFFF_FFFF);
         z.start_file(entry, opts)?;
         let patches = if strip_gps {
-            cf_media::gps_patches(p).unwrap_or_default()
+            cf_media::gps_patches_from(&mut r).unwrap_or_default()
         } else {
             vec![]
         };
-        let mut f = std::fs::File::open(p)?;
+        r.seek(std::io::SeekFrom::Start(0))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut pos = 0u64;
         loop {
-            let k = std::io::Read::read(&mut f, &mut buf)?;
+            let k = r.read(&mut buf)?;
             if k == 0 {
                 break;
             }

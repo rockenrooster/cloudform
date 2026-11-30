@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 /// Image or video; the same type as the API's `MediaKind`.
 pub use cf_proto::MediaKind as Kind;
 pub use cf_proto::ThumbFormat;
-pub use gps::{Patch, gps_patches};
+pub use gps::{Patch, gps_patches, gps_patches_from};
 pub use meta::date_from_filename;
 
 const TYPES: &[(&str, Kind, &str)] = &[

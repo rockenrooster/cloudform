@@ -139,9 +139,12 @@ the group's members.
   up. The recovery code also unlocks it, for when every member lost their way in.
 - **Told.** Every member gets an alert when encryption is turned on or off, when the recovery code
   is used or replaced, and when someone joins.
+- **Share links** made by members work as usual: Cloudform decrypts for the link (locations are
+  still stripped unless allowed, in "Download all" too). While the group is locked, the link shows
+  padlocks and says its photos can't be shown yet.
 - **Not encrypted:** file names, folders, dates, sizes and camera models (the timeline needs them).
   Locations and blurred placeholders aren't kept outside the files, so these photos don't show on
-  the map. Share links leave them out.
+  the map.
 - **Limits.** This keeps photos from casual looking, Explorer and a stolen drive. Someone who
   controls the PC and changes Cloudform's program could still catch the key while a member is
   signed in. If every member loses every way in and the recovery code is lost too, the photos

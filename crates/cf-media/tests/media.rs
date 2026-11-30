@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use cf_media::{
-    Kind, ThumbFormat, ThumbSpec, Tools, date_from_filename, gps_patches, kind_for, mime_for,
-    probe, process, render,
+    Kind, ThumbFormat, ThumbSpec, Tools, date_from_filename, gps_patches, gps_patches_from,
+    kind_for, mime_for, probe, process, render,
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use exif::{Field, In, Rational, Tag, Value};
@@ -347,6 +347,10 @@ fn gps_patches_remove_exif_gps_in_place() {
         fields.push(text(Tag::DateTimeOriginal, "2026:11:29 12:34:56"));
         save(&path, &halves(32, 16), exif_block(&fields));
         assert!(probe(&path, &tools).unwrap().lat.is_some(), "{name}");
+        // Any readable source gives the same patches (an encrypted file's plaintext, say).
+        let from_reader = gps_patches_from(&mut Cursor::new(fs::read(&path).unwrap())).unwrap();
+        assert_eq!(from_reader, gps_patches(&path).unwrap(), "{name}");
+        assert!(!from_reader.is_empty(), "{name}");
 
         let stripped = stripped_copy(&path);
         let exif = exif::Reader::new()
