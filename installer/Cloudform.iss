@@ -102,8 +102,9 @@ begin
       '" install --install-dir "' + ExpandConstant('{app}') + '" > "' + LogFile + '" 2>&1"',
       '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
   begin
-    SuppressibleMsgBox('Cloudform''s service could not be set up (code ' + IntToStr(Code) + ').' +
-      #13#10#13#10 + 'The details are in ' + LogFile, mbCriticalError, MB_OK, IDOK);
+    // (No line may start with "#": the preprocessor would take it for a directive.)
+    SuppressibleMsgBox('Cloudform''s service could not be set up (code ' + IntToStr(Code) + ').' + #13#10#13#10 +
+      'The details are in ' + LogFile, mbCriticalError, MB_OK, IDOK);
     Exit;
   end;
   ExecAsOriginalUser(ExpandConstant('{app}\cloudform-tray.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);

@@ -297,10 +297,21 @@ fn strip_verbatim(p: std::path::PathBuf) -> std::path::PathBuf {
     }
 }
 
+/// What to run (as administrator) so the service may use a folder. cloudform.exe isn't on PATH, so
+/// it's named in full: the supervisor's copy in the install folder (this process runs from
+/// `<install>\versions\<version>\`), or this exe when it isn't installed.
 fn grant_fix(p: &std::path::Path, writable: bool) -> String {
+    let me = std::env::current_exe().unwrap_or_else(|_| "cloudform.exe".into());
+    let exe = match me.parent().and_then(std::path::Path::parent) {
+        Some(v) if v.file_name().is_some_and(|n| n == "versions") => v
+            .parent()
+            .map_or_else(|| me.clone(), |install| install.join("cloudform.exe")),
+        _ => me.clone(),
+    };
     format!(
-        "Cloudform can't {} this folder. Fix: in an administrator terminal run  cloudform grant \"{}\"{}",
+        "Cloudform can't {} this folder. Fix: in PowerShell run as administrator  & \"{}\" grant \"{}\"{}",
         if writable { "write to" } else { "read" },
+        exe.display(),
         p.display(),
         if writable { " --write" } else { "" }
     )

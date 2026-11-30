@@ -59,7 +59,8 @@ first-run setup in your browser (library folders, account, two-step sign-in, pho
 There's no console window. A tray icon, green while Cloudform answers, starts at every sign-in:
 click it to open Cloudform, or right-click for Pair a phone, Health and Updates. Cloudform in the
 Start menu opens it too. Uninstall from Settings → Apps; your folders and the data folder stay.
-Installed servers update themselves, and running a newer setup also updates in place.
+Installed servers update themselves, and running a newer setup also updates in place. To try it beside
+an existing setup, follow "Trying it out first" in [`docs/migration.md`](docs/migration.md).
 
 For development, run it in a terminal instead (`cloudform.exe install` in an administrator terminal
 installs a local build as the service):
@@ -68,8 +69,10 @@ installs a local build as the service):
 target\release\cloudform.exe serve --data-dir .\data --listen 0.0.0.0:8420
 ```
 
-The service runs as the low-privilege `NT SERVICE\Cloudform` account. Give it access to each library
-folder with `cloudform grant "D:\Photos" --write` (or without `--write` for read-only folders).
+The service runs as the low-privilege `NT SERVICE\Cloudform` account. If it can't read or write a
+folder you add as a library, the web app shows the command to run in PowerShell as administrator:
+`& "C:\Program Files\Cloudform\cloudform.exe" grant "D:\Photos" --write` (without `--write` for a
+read-only folder).
 
 Settings → Network → "Who handles the HTTPS certificate" picks the setup. **My reverse proxy**
 (default): the proxy holds the certificate; add its address under Trusted proxies and allow 8 MB

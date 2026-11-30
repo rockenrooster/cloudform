@@ -12,6 +12,32 @@ off. Never point an early build at the only copy of anything.
 | 4. Gallery and albums | Immich | After step 2 |
 | 5. Switch off the old apps | All three | Two weeks after each step |
 
+## Trying it out first
+
+For the first days, run Cloudform beside your current setup without letting it write anywhere the
+old apps use:
+
+1. Run `Cloudform-Setup.exe` from the latest release. It isn't code-signed yet, so SmartScreen may
+   ask first: More info → Run anyway. The browser opens the setup page: create your account and set
+   up the authenticator app.
+2. Add your existing photo folders as **read-only** libraries (writable off). The gallery, timeline
+   and share links show everything, and Cloudform can't change a file there.
+3. Add a new, empty folder (for example `D:\Cloudform-trial`) as the **writable** library phones
+   back up into. Phones copy their photos into it once, which tests backup end to end and leaves
+   Syncthing's folders alone. It needs room for one more copy of the phones' photos. Phones only
+   skip files already in their own backup library, so don't point them at Syncthing's folder yet:
+   Cloudform's new files there would sync back to the phone, or count as local changes that
+   Syncthing's "Revert" deletes.
+4. Pair a phone: install the app from `http://<PC address>:8420/app` (or the APK on the release
+   page), then scan the code from Settings → Devices → Pair a phone. Pick the phone folders and
+   follow the battery checklist.
+5. Check: the app's Backup screen counts up to everything; spot-check photos and videos in the trial
+   folder; share a photo and open the link on another phone; restart the PC (the service and the
+   tray icon come back by themselves); Health shows no problems.
+6. Don't use Free up space on the phone during the trial.
+
+When you're happy, switch over one app at a time with the steps below.
+
 ## 1. Install Cloudform
 
 1. Download `Cloudform-Setup.exe` from the latest release and run it. It installs the service (it
@@ -20,8 +46,8 @@ off. Never point an early build at the only copy of anything.
    mark the one phones back up into as writable), create your account and set up the authenticator
    app (every account uses one).
 3. The service runs as `NT SERVICE\Cloudform`. If the setup page says it can't read or write a
-   folder, run the command it shows in an administrator terminal, for example:
-   `cloudform grant "D:\Media" --write`.
+   folder, run the command it shows in PowerShell as administrator, for example:
+   `& "C:\Program Files\Cloudform\cloudform.exe" grant "D:\Media" --write`.
 4. Settings → Network: choose **My reverse proxy**, add the proxy's address under Trusted proxies and
    set the public address (for example `https://photos.example.com`). In the proxy, allow 8 MB request
    bodies and long timeouts (zip downloads of big albums take a while).
