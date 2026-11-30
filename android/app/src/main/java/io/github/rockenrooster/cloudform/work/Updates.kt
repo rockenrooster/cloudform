@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkerParameters
 import io.github.rockenrooster.cloudform.BuildConfig
 import io.github.rockenrooster.cloudform.R
@@ -162,16 +163,16 @@ class InstallReceiver : BroadcastReceiver() {
     }
 }
 
-/** After an update: reschedule work and drop the downloaded APK. */
 /** The phone restarted: reschedule, and carry on with a backlog a restart interrupted. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED || !ctx.graph.session.isPaired) return
         Scheduler.ensure(ctx)
-        Scheduler.afterBoot(ctx)
+        Scheduler.resume(ctx, ExistingWorkPolicy.REPLACE)
     }
 }
 
+/** After an update: reschedule work and drop the downloaded APK. */
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return

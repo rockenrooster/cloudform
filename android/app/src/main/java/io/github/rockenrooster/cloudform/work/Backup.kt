@@ -80,10 +80,13 @@ class BackupRunner(private val g: Graph) {
     val progress: StateFlow<BackupProgress?> = _progress
     val queue = MutableStateFlow<QueueState?>(null)
     val device = MutableStateFlow<DeviceState?>(null)
+    private var offline = false // set by upload(), read under the mutex
 
-    suspend fun run(): BackupResult? {
-        if (!g.session.isPaired) return null
+    /** One pass. False if the PC couldn't be reached with files still to send (try again once online). */
+    suspend fun run(): Boolean {
+        if (!g.session.isPaired) return true
         return mutex.withLock {
+            offline = false
             val s = g.settings
             val previousRun = s.lastRunAt
             s.lastRunAt = System.currentTimeMillis()
@@ -98,7 +101,7 @@ class BackupRunner(private val g: Graph) {
             // Refresh the PC's view (backed-up count, last backup) after anything was sent.
             if (result != null && result.uploaded + result.alreadyThere > 0uL) heartbeat()
             checkStall(previousRun)
-            result
+            !offline
         }
     }
 
@@ -153,6 +156,7 @@ class BackupRunner(private val g: Graph) {
         } catch (e: FfiException) {
             g.session.check(e)
             s.lastRunError = e.plain()
+            offline = e is FfiException.Network
             null
         }
     }
@@ -199,14 +203,19 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         if (Scheduler.TAG_TRIGGER in tags) Scheduler.scheduleMediaTrigger(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
         else Scheduler.scheduleMediaTrigger(applicationContext, ExistingWorkPolicy.KEEP) // heal a broken trigger chain
         val now = Scheduler.TAG_NOW in tags
+        val resume = Scheduler.TAG_RESUME in tags
         val ticker = if (now) g.scope.launch { showProgress(applicationContext, g) } else null
+        var reached = true
         try {
-            g.backup.run()
+            reached = g.backup.run()
         } finally {
             ticker?.cancel()
             if (now) NotificationManagerCompat.from(applicationContext).cancel(Notifications.ID_BACKUP)
+            // Wi-Fi dropped or the PC was asleep mid-backlog, or Android stopped this run: carry on as soon as
+            // the network allows, not at the next new photo or periodic run.
+            if ((!reached || isStopped) && !resume) Scheduler.resume(applicationContext)
         }
-        return Result.success()
+        return if (!reached && resume) Result.retry() else Result.success()
     }
 
     // Only used for expedited work on Android 11 (it runs as a foreground service there).
@@ -232,7 +241,7 @@ class BackupJobService : JobService() {
         job = g.scope.launch {
             val ticker = launch { showProgress(this@BackupJobService, g) }
             try {
-                g.backup.run()
+                if (!g.backup.run()) Scheduler.resume(this@BackupJobService)
             } finally {
                 ticker.cancel()
                 jobFinished(params, false)
@@ -250,10 +259,11 @@ class BackupJobService : JobService() {
 object Scheduler {
     const val TAG_TRIGGER = "backup-trigger"
     const val TAG_NOW = "backup-now"
+    const val TAG_RESUME = "backup-resume"
     private const val PERIODIC = "backup-periodic"
     private const val MEDIA = "backup-media"
     private const val NOW = "backup-now"
-    private const val BOOT = "backup-after-boot"
+    private const val RESUME = "backup-resume"
     private const val UPDATES = "updates-daily"
     private const val UPDATE_NOW = "update-download"
     private const val JOB_BACKUP_NOW = 42
@@ -280,14 +290,16 @@ object Scheduler {
     }
 
     /**
-     * After a reboot: a "Back up now" job doesn't survive one, so an interrupted backlog would wait
-     * for the next periodic run. Pick it up as soon as the backup conditions allow; uploads resume
-     * from where the PC's copy ends.
+     * Carry on with an interrupted backlog as soon as the backup conditions allow, instead of at the
+     * next periodic run: after a reboot (a "Back up now" job doesn't survive one), or when Wi-Fi
+     * dropped or the PC couldn't be reached mid-backlog. While the PC stays unreachable it retries
+     * with backoff (30 s, doubling, up to 5 h). Uploads resume from where the PC's copy ends.
      */
-    fun afterBoot(ctx: Context) {
+    fun resume(ctx: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
         WorkManager.getInstance(ctx).enqueueUniqueWork(
-            BOOT, ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<BackupWorker>().setConstraints(constraints(ctx.graph.settings).build()).build(),
+            RESUME, policy,
+            OneTimeWorkRequestBuilder<BackupWorker>().setConstraints(constraints(ctx.graph.settings).build())
+                .addTag(TAG_RESUME).build(),
         )
     }
 
@@ -349,7 +361,7 @@ object Scheduler {
 
     fun cancelAll(ctx: Context) {
         val wm = WorkManager.getInstance(ctx)
-        listOf(PERIODIC, MEDIA, NOW, BOOT, UPDATES, UPDATE_NOW).forEach(wm::cancelUniqueWork)
+        listOf(PERIODIC, MEDIA, NOW, RESUME, UPDATES, UPDATE_NOW).forEach(wm::cancelUniqueWork)
         if (Build.VERSION.SDK_INT >= 34) ctx.getSystemService(JobScheduler::class.java).cancel(JOB_BACKUP_NOW)
     }
 }

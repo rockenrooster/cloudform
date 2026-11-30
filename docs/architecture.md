@@ -74,6 +74,11 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
    ones and compares them with the ledger. Content that changed while the file's date did not is
    damage → alert; edits, moves and deletes made in Explorer are not.
 
+On the phone, runs come from a 2-hourly periodic job, a new-media trigger and "Back up now" (a
+user-initiated transfer job on Android 14+). A run cut short (Wi-Fi dropped, PC unreachable, Android
+stopped it, the phone restarted) queues a `backup-resume` job that runs as soon as the backup's
+network and charging conditions allow, retrying with backoff while the PC stays unreachable.
+
 Property tests cover the protocol (chunks resent, interrupted uploads resumed, gaps refused: the
 committed file is always byte-for-byte what the phone sent), path safety, name clashes and
 file-name dates; `fuzz/` fuzzes the metadata and GPS parsers in CI.

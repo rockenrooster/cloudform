@@ -76,9 +76,8 @@ your domain itself (forward port 443 to the PC; the installer opens it in Window
 
 Phones trust what Android trusts: certificates from public authorities (Let's Encrypt and the like,
 which is what reverse proxies normally use), and your own CA once it's installed on the phone
-(Settings → Security → More security settings → Encryption & credentials → Install a certificate →
-CA certificate). A certificate the phone doesn't trust shows as such when pairing, not as "can't
-reach".
+(search the phone's Settings for "CA certificate"). A certificate the phone doesn't trust shows as
+such when pairing, not as "can't reach".
 
 Every account signs in with its password and a code from an authenticator app such as Google
 Authenticator; a new account sets it up at its first sign-in (from a browser at home).
@@ -114,8 +113,10 @@ bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, shar
 bash scripts/update-drill.sh           # supervisor: signed update, broken update rolls back
 bash scripts/identity-check.sh <dir>   # albums/hearts/links survive Explorer renames, restarts and a
                                        # deleted cache; run with <dir> on a normal drive and on a pool
-bash scripts/phone-reboot-test.sh <lib> # emulator/phone rebooted mid-upload: backup carries on by
-                                       # itself, every video arrives intact, once
+bash scripts/phone-reboot-test.sh <lib> [network]
+                                       # emulator/phone rebooted (or Wi-Fi and data cut) mid-upload:
+                                       # backup carries on by itself, every video arrives intact, once
+bash scripts/scale-test.sh [count]     # 10k photos: backup, re-run, listing sync, deleted cache rebuild
 cargo +nightly fuzz run media_parsers  # fuzz the metadata/GPS parsers (CI runs it on Linux)
 ```
 
