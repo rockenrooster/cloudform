@@ -294,10 +294,35 @@ CREATE TABLE group_keys (
 );
 CREATE INDEX group_keys_group ON group_keys(group_id, kind);
 "#,
+    r#"
+-- Music sync for Trueform phones (music.rs). A music library is never scanned for photos, never a
+-- backup destination and never in a group: admins and the accounts ticked for it sync it.
+ALTER TABLE libraries ADD COLUMN kind TEXT NOT NULL DEFAULT 'photos';
+
+-- The app a device paired: 'cloudform' (photo backup) or 'trueform' (music sync only).
+ALTER TABLE devices ADD COLUMN app TEXT NOT NULL DEFAULT 'cloudform';
+-- A Trueform phone's last summary (MusicStatus JSON).
+ALTER TABLE devices ADD COLUMN music_status TEXT;
+ALTER TABLE pairing_codes ADD COLUMN app TEXT NOT NULL DEFAULT 'cloudform';
+
+-- Files a Trueform phone is sending to a music library ("Send to PC"), resumable.
+CREATE TABLE music_uploads (
+  id TEXT PRIMARY KEY,
+  device_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  library_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  replaces TEXT,
+  created_at INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.
-pub const CACHE: &[&str] = &[r#"
+pub const CACHE: &[&str] = &[
+    r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE items (
@@ -357,4 +382,23 @@ CREATE TABLE previews (
   PRIMARY KEY (uid, size)
 );
 CREATE INDEX previews_access ON previews(last_access);
-"#];
+"#,
+    r#"
+-- Music libraries' audio files and artwork (music.rs). `seq` > 0 once the file was published to
+-- phones (its checksum known); a published file that goes away stays as a row with deleted = 1.
+-- A changed file keeps its old seq with sha256 NULL until it is read again.
+CREATE TABLE music (
+  library_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  sha256 TEXT,
+  seq INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  hash_error INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (library_id, path)
+);
+CREATE INDEX music_seq ON music(library_id, seq);
+CREATE INDEX music_pending ON music(sha256, deleted, hash_error);
+"#,
+];

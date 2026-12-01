@@ -144,6 +144,8 @@ export const api = {
 	patchLibrary: (id: number, b: T.LibraryPatch) => patch<T.LibraryInfo>(`/admin/libraries/${id}`, b),
 	removeLibrary: (id: number) => del(`/admin/libraries/${id}`),
 	rescanLibrary: (id: number) => post(`/admin/libraries/${id}/rescan`),
+	musicAdmin: () => get<T.MusicAdmin>('/admin/music'),
+	setMusicAccounts: (id: number, account_ids: number[]) => put(`/admin/music/libraries/${id}/accounts`, { account_ids }),
 	users: () => get<T.AdminUser[]>('/admin/users'),
 	addUser: (b: T.NewUser) => post<T.AdminUser>('/admin/users', b),
 	patchUser: (id: number, b: T.UserPatch) => patch<T.AdminUser>(`/admin/users/${id}`, b),
@@ -169,7 +171,7 @@ export const api = {
 	audit: (limit: number) => get<T.AuditEntry[]>('/admin/audit', { limit }),
 
 	// Devices
-	pairCode: () => post<T.PairCode>('/devices/pair-code'),
+	pairCode: (app?: 'trueform') => post<T.PairCode>(app ? `/devices/pair-code?app=${app}` : '/devices/pair-code'),
 	devices: () => get<T.DeviceInfo[]>('/devices'),
 	patchDevice: (id: number, b: T.DevicePatch) => patch<T.DeviceInfo>(`/devices/${id}`, b),
 	revokeDevice: (id: number) => del(`/devices/${id}`),

@@ -421,6 +421,20 @@ fn check_libraries(
         )));
     }
     for l in after.iter().filter(|l| !before.contains(l)) {
+        let music: bool = c
+            .query_row(
+                "SELECT kind = 'music' FROM libraries WHERE id = ?1",
+                [l],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if music {
+            return Err(AppError::bad(format!(
+                "\"{}\" is a music library: who syncs it is chosen under Settings → Music sync, not in groups.",
+                name(*l)
+            )));
+        }
         let other: Option<(String, i64)> = c
             .query_row(
                 "SELECT g.name, g.private FROM user_groups g JOIN group_libraries gl ON gl.group_id = g.id

@@ -69,6 +69,9 @@ pub fn start(app: &Arc<App>) {
                 if let Err(e) = ingest::gc(&app).await {
                     tracing::warn!("upload cleanup: {e:#}");
                 }
+                if let Err(e) = crate::music::gc(&app).await {
+                    tracing::warn!("music upload cleanup: {e:#}");
+                }
                 if let Err(e) = evict_previews(&app).await {
                     tracing::warn!("preview eviction: {e:#}");
                 }
@@ -83,7 +86,12 @@ async fn rescan_all(app: &Arc<App>) {
         return;
     };
     for l in libs {
-        if let Err(e) = scanner::full_scan(app, &l).await {
+        let r = if l.music {
+            crate::music::index(app, &l).await
+        } else {
+            scanner::full_scan(app, &l).await
+        };
+        if let Err(e) = r {
             tracing::warn!("nightly rescan of {}: {e:#}", l.name);
         }
     }

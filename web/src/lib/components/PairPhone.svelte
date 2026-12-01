@@ -5,6 +5,8 @@
 	import type { PairCode } from '#lib/types.ts';
 	import Icon from '#lib/components/Icon.svelte';
 
+	/** `trueform`: pair Trueform for music sync instead of Cloudform's app. */
+	let { app }: { app?: 'trueform' } = $props();
 	let code = $state.raw<PairCode | null>(null);
 	let err = $state('');
 	let left = $state(0);
@@ -18,7 +20,7 @@
 	async function fresh() {
 		err = '';
 		try {
-			code = await api.pairCode();
+			code = await api.pairCode(app);
 			left = code.expires_at - Date.now();
 		} catch (e) {
 			err = (e as Error).message;
@@ -50,6 +52,21 @@
 			{/if}
 		</div>
 		<div class="space-y-4">
+			{#if app === 'trueform'}
+				<ol class="list-decimal space-y-2 pl-5">
+					<li>
+						<span class="font-semibold">Install Trueform on the phone.</span>
+						<span class="block text-muted">
+							It comes from
+							{#if code}<a class="font-code font-semibold break-all text-primary" href={code.app_url} target="_blank" rel="noopener">{code.app_url}</a>{:else}its GitHub releases{/if}.
+						</span>
+					</li>
+					<li>
+						<span class="font-semibold">Point the phone's camera at this code and tap the link it shows.</span>
+						<span class="block text-muted">Trueform opens and asks to pair. Or, in Trueform: Settings → Sync → Paste a pairing link.</span>
+					</li>
+				</ol>
+			{:else}
 			<ol class="list-decimal space-y-2 pl-5">
 				<li>
 					<span class="font-semibold">Install Cloudform on the phone.</span>
@@ -61,6 +78,7 @@
 				</li>
 				<li><span class="font-semibold">Open the app and scan this code.</span> The phone connects on its own; nothing to type.</li>
 			</ol>
+			{/if}
 			{#if code}
 				<p class="hint">
 					{#if left > 0}

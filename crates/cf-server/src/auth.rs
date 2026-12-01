@@ -286,7 +286,12 @@ pub struct Caller {
     pub session_id: Option<String>,
     pub client: net::Client,
     pub libs: Vec<i64>,
+    /// A Trueform phone: music sync only (see [`TRUEFORM_PATHS`]).
+    pub trueform: bool,
 }
+
+/// All a Trueform phone may call: music sync, its heartbeat, and the Trash (to undo its deletes).
+const TRUEFORM_PATHS: &[&str] = &["/music/", "/device/me", "/trash"];
 
 impl Caller {
     pub fn is_device(&self) -> bool {
@@ -325,27 +330,36 @@ impl FromRequestParts<Arc<App>> for Caller {
             let found = app
                 .state
                 .write(move |c| {
-                    let row: Option<(i64, i64, Option<i64>)> = c
+                    let row: Option<(i64, i64, Option<i64>, String)> = c
                         .query_row(
-                            "SELECT d.id, d.user_id, d.last_seen_at FROM devices d JOIN users u ON u.id = d.user_id
+                            "SELECT d.id, d.user_id, d.last_seen_at, d.app FROM devices d JOIN users u ON u.id = d.user_id
                              WHERE d.token_hash = ?1 AND d.revoked_at IS NULL AND u.disabled = 0",
                             [&th],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                         )
                         .optional()?;
-                    let Some((device_id, user_id, seen)) = row else { return Ok(None) };
+                    let Some((device_id, user_id, seen, app)) = row else { return Ok(None) };
                     let now = now_ms();
                     if seen.map(|s| now - s > TOUCH_EVERY_MS).unwrap_or(true) {
                         c.execute("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![device_id, now])?;
                     }
                     let user = load_user(c, user_id)?.ok_or_else(|| anyhow::anyhow!("user vanished"))?;
                     let libs = granted_libraries(c, &user)?;
-                    Ok(Some((device_id, user, libs)))
+                    Ok(Some((device_id, user, libs, app == "trueform")))
                 })
                 .await?;
-            let Some((device_id, user, libs)) = found else {
+            let Some((device_id, user, libs, trueform)) = found else {
                 return Err(AppError::unauthorized());
             };
+            if trueform {
+                let path = parts.uri.path();
+                let path = path.strip_prefix("/api/v1").unwrap_or(path);
+                if !TRUEFORM_PATHS.iter().any(|p| path.starts_with(p)) {
+                    return Err(AppError::forbidden(
+                        "Trueform can only sync music with Cloudform.",
+                    ));
+                }
+            }
             if let Some(t) = raw_bearer(parts) {
                 crate::private::touch(
                     app,
@@ -363,6 +377,7 @@ impl FromRequestParts<Arc<App>> for Caller {
                 session_id: None,
                 client,
                 libs,
+                trueform,
             });
         }
         let Some(tok) = cookie(parts, SESSION_COOKIE) else {
@@ -433,6 +448,7 @@ impl FromRequestParts<Arc<App>> for Caller {
             session_id: Some(sid),
             client,
             libs,
+            trueform: false,
         })
     }
 }

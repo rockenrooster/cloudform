@@ -21,6 +21,9 @@ browser. It replaces a photo server, a sync tool and a file server with one serv
   delete asks first and shows what it affects, its button works only after a second, and Undo is
   offered right after. Each account deletes only what it added (admins anything), and a phone
   only a mistaken picture it backed up in the last 30 days.
+- **Music sync (optional):** Trueform phones keep a copy of the music folders their owner picks and
+  stay in step with the PC; music added or deleted on a phone reaches the PC only after its owner
+  confirms it there (Settings → Music sync).
 - **Low admin:** one Windows service with SQLite built in, a health page and phone alerts, nightly
   state snapshots, and seamless signed updates for the server, web app and phone app with
   automatic rollback.
@@ -138,6 +141,8 @@ cargo test --workspace                 # unit tests
 bash scripts/e2e-smoke.sh              # live server + CLI: backup, albums, Immich album import (a fake
                                        # Immich), shares, trash, security, renames, and killing
                                        # client/server mid-upload
+bash scripts/e2e-music.sh              # music sync for Trueform: index, feed, downloads, uploads, deletes,
+                                       # Undo, another account's rights, an offline drive, the switch
 bash scripts/update-drill.sh           # supervisor: signed update (tray program too), broken update
                                        # rolls back, power cut mid-update
 bash scripts/identity-check.sh <dir>   # albums/hearts/links survive Explorer renames, restarts and a

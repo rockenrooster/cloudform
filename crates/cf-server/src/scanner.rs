@@ -386,7 +386,7 @@ pub fn start(app: &Arc<App>) {
     });
     let a = app.clone();
     tokio::spawn(async move {
-        let libs = match a.state.read(library::all).await {
+        let libs = match a.state.read(library::photos).await {
             Ok(l) => l,
             Err(e) => {
                 tracing::error!("scanner: can't list libraries: {e:#}");
@@ -406,6 +406,9 @@ pub fn start(app: &Arc<App>) {
 
 /// Re-reads library settings and (re)starts the watcher for one library.
 pub fn watch(app: &Arc<App>, lib: &Library) {
+    if lib.music {
+        return;
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<notify::Event>>();
     let mut w = match notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
@@ -634,6 +637,9 @@ async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()>
 /// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
 /// Rows move in place, so a photo keeps its albums and heart on every kind of drive.
 pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Result<()> {
+    if lib.music {
+        return Ok(()); // music.rs watches its own libraries
+    }
     move_rows(app, lib.id, from, to).await?;
     let p = library::safe_join(&lib.path, to).map_err(|e| anyhow::anyhow!("{e}"))?;
     if p.is_dir() {
@@ -648,6 +654,9 @@ pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Resul
 
 /// Re-indexes a folder or file Cloudform just restored or created.
 pub async fn refresh(app: &Arc<App>, lib: &Library, rel: &str) -> Result<()> {
+    if lib.music {
+        return Ok(());
+    }
     let p = library::safe_join(&lib.path, rel).map_err(|e| anyhow::anyhow!("{e}"))?;
     if p.is_dir() {
         scan_tree(app, lib, &p, None).await?;
@@ -668,6 +677,9 @@ pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
                 .read(move |c| library::load(c, lib_id))
                 .await?
                 .context("library gone")?;
+            if lib.music {
+                return Ok(());
+            }
             index_one(&app, &lib, &rel, origin).await
         }
         .await;
@@ -963,6 +975,9 @@ fn write_batch_ref(
 /// Full scan of a library: index new/changed files, forget files that are gone.
 /// Skipped entirely when the drive is missing, so an unplugged drive never empties the gallery.
 pub async fn full_scan(app: &Arc<App>, lib: &Library) -> Result<()> {
+    if lib.music {
+        return Ok(()); // never photos: music.rs indexes it
+    }
     {
         let mut s = app
             .scanner

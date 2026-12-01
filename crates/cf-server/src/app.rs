@@ -96,6 +96,7 @@ pub struct App {
     pub passkey_challenges: Mutex<HashMap<i64, (Vec<u8>, i64)>>,
     pub media: crate::media::Media,
     pub scanner: crate::scanner::Scanner,
+    pub music: crate::music::Music,
     pub updater: crate::updates::Updater,
     /// Monotonic change counter for the metadata cache (phone listing sync).
     pub seq: AtomicI64,
@@ -160,7 +161,7 @@ impl App {
         let mut sec = [0u8; 32];
         sec.copy_from_slice(&secret);
 
-        let (cache_id, seq) = cache.write_blocking(|c| {
+        let (cache_id, seq, music_seq) = cache.write_blocking(|c| {
             let id = match c.query_row("SELECT value FROM meta WHERE key='cache_id'", [], |r| r.get::<_, String>(0)).optional()? {
                 Some(v) => v,
                 None => {
@@ -174,12 +175,15 @@ impl App {
                 [],
                 |r| r.get(0),
             )?;
-            Ok((id, seq))
+            let music_seq: i64 =
+                c.query_row("SELECT COALESCE(MAX(seq), 0) FROM music", [], |r| r.get(0))?;
+            Ok((id, seq, music_seq))
         })?;
 
         let media = crate::media::Media::new(&paths, cfg.worker_program.clone());
         let app = Arc::new(App {
             scanner: crate::scanner::Scanner::new(),
+            music: crate::music::Music::new(music_seq),
             updater: crate::updates::Updater::new(),
             media,
             paths,
