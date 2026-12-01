@@ -66,6 +66,21 @@ export interface HealthCheck {
 	fix?: string | null;
 }
 
+/** `POST /admin/users/{id}/setup-link`: a one-time link for a first sign-in from anywhere. */
+export interface SetupLink {
+	url: string;
+	expires_at: number;
+	/** Uses the public address; false: none is set, so it only works at home. */
+	public: boolean;
+}
+
+/** `GET /auth/setup-link/{token}`: who a still-usable link is for. */
+export interface SetupLinkInfo {
+	username: string;
+	display_name: string;
+	expires_at: number;
+}
+
 /** `GET /admin/storage`: what the cache folder holds, and the room on its drive. */
 export interface CacheUsage {
 	path: string;

@@ -92,6 +92,9 @@ request isn't a browser at home (where it gets a session that can only set one u
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |
+| POST | `/api/v1/admin/users/{id}/setup-link` | A | → `SetupLink` (a one-time link for an account without its authenticator app: its first sign-in from anywhere, to set it up; a day long; a new one replaces the last) |
+| GET | `/api/v1/auth/setup-link/{token}` | – | → `SetupLinkInfo` (who a still-usable link is for) |
+| POST | `/api/v1/auth/setup-link` | – | `SetupLinkSignIn` → `LoginResponse` + session cookie (HTTPS from outside; the account's password; once) |
 | GET | `/api/v1/admin/storage` | A | → `CacheUsage` (the cache folder by part: thumbnails, previews, photo index, other; free space on its drive; measured at most once a minute) |
 | POST | `/api/v1/admin/self-check` | A | → `SelfCheckResult` (re-reads a sample of backed-up files now; also runs nightly) |
 | POST | `/api/v1/admin/import/immich` | A | `ImmichImport` → `ImmichImportResult` (Immich's albums become the caller's albums; `dry_run` only reports) |

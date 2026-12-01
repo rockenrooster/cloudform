@@ -77,6 +77,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::shares::api_routes())
         .merge(crate::updates::routes())
         .merge(crate::storage::routes())
+        .merge(crate::setup_link::routes())
         .merge(crate::immich::routes())
         .merge(crate::music::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
@@ -647,7 +648,7 @@ async fn login(
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
                 codes::MFA_SETUP_REQUIRED,
-                "This account needs two-step sign-in with an authenticator app (like Google Authenticator). Sign in once in a browser at home to set it up.",
+                "This account needs two-step sign-in with an authenticator app (like Google Authenticator). Sign in once in a browser at home to set it up, or open the setup link you were sent.",
             ));
         }
     } else {
@@ -697,7 +698,7 @@ async fn login(
 }
 
 /// Final step of a sign-in: a session cookie for browsers, a device token for phones.
-async fn finish_login(
+pub(crate) async fn finish_login(
     app: &Arc<App>,
     user_id: i64,
     device: Option<DeviceHello>,

@@ -276,7 +276,9 @@ the Settings page and a blocked admin page link straight to them.
 
 Every account must use an authenticator app (TOTP), and every browser or phone sign-in asks for its
 code (a passkey or a recovery code also works as the second step). An account without one yet can
-sign in only from a browser at home, and that session can only set it up. It can be moved to a new
+sign in only from a browser at home, and that session can only set it up; away from home, an admin's
+setup link does the same (`setup_link.rs`: made at home, stored hashed, works once for a day, over
+HTTPS, and still needs the account's password). It can be moved to a new
 app (password needed) but not turned off; an admin can reset it for a lost phone, and the next
 sign-in at home sets it up again. Phones already paired keep their device tokens.
 

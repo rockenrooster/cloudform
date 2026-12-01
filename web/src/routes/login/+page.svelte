@@ -21,7 +21,7 @@
 	function explain(e: unknown) {
 		const a = e as ApiError;
 		if (a.error === 'mfa_setup_required')
-			return "This account doesn't have its authenticator app yet. Sign in once from a browser at home (or over your VPN) to set it up.";
+			return "This account doesn't have its authenticator app yet. Sign in once from a browser at home to set it up, or open the setup link you were sent.";
 		if (a.error === 'rate_limited') return 'Too many attempts. Wait a minute, then try again.';
 		if (a.status === 401 && !mfa) return "That username and password don't match. Check them and try again.";
 		return a.message || 'Signing in did not work. Try again.';

@@ -318,6 +318,19 @@ CREATE TABLE music_uploads (
   created_at INTEGER NOT NULL
 );
 "#,
+    r#"
+-- One-time links for an account's first sign-in from anywhere, to set up its authenticator app
+-- (setup_link.rs). Stored hashed; a day long; used once.
+CREATE TABLE setup_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_by INTEGER,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX setup_links_user ON setup_links(user_id);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

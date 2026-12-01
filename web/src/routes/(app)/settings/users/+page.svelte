@@ -4,7 +4,7 @@
 	import { api } from '#lib/api.ts';
 	import { fmtDay } from '#lib/format.ts';
 	import { confirmDialog, report, toast } from '#lib/state.svelte.ts';
-	import type { AdminUser } from '#lib/types.ts';
+	import type { AdminUser, SetupLink } from '#lib/types.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import FolderPicker from '#lib/components/FolderPicker.svelte';
@@ -46,6 +46,38 @@
 	let busy = $state(false);
 	let err = $state('');
 	const self = $derived(editing?.user.id === meId);
+
+	// A one-time link for a first sign-in from anywhere (to set up the authenticator app).
+	let link = $state<SetupLink | null>(null);
+	let linkFor = $state('');
+	let linkOpen = $state(false);
+	let copied = $state(false);
+	let linkInput = $state<HTMLInputElement>();
+
+	async function makeLink() {
+		try {
+			linkFor = editing!.user.display_name;
+			link = await api.makeSetupLink(editing!.user.id);
+			copied = false;
+			open = false;
+			linkOpen = true;
+		} catch (e) {
+			report(e);
+		}
+	}
+
+	async function copyLink() {
+		try {
+			await navigator.clipboard.writeText(link!.url);
+		} catch {
+			// Plain http (at home): no clipboard API, but a selected field still copies.
+			linkInput?.select();
+			document.execCommand('copy');
+		}
+		copied = true;
+	}
+
+	const until = (ms: number) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
 	function edit(u: AdminUser | null) {
 		editing = u;
@@ -96,7 +128,7 @@
 	async function resetMfa() {
 		const ok = await confirmDialog({
 			title: 'Reset two-step sign-in?',
-			body: `For a lost phone: removes ${editing!.user.display_name}'s authenticator app, passkeys and recovery codes. Their next sign-in, from a browser at home, sets up a new authenticator app.`,
+			body: `For a lost phone: removes ${editing!.user.display_name}'s authenticator app, passkeys and recovery codes. Their next sign-in, from a browser at home or with a setup link from here, sets up a new authenticator app.`,
 			confirm: 'Reset',
 			danger: true
 		});
@@ -245,6 +277,9 @@
 			</label>
 			{#if !self}
 				<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
+					{#if !editing.user.has_totp && !editing.disabled}
+						<button type="button" class="btn btn-sm" onclick={makeLink}><Icon name="link" size={16} /> Setup link</button>
+					{/if}
 					<button type="button" class="btn btn-sm" onclick={resetMfa}>Reset two-step sign-in</button>
 					<button type="button" class="btn btn-sm btn-ghost text-danger" onclick={remove}>Delete account</button>
 				</div>
@@ -258,6 +293,25 @@
 	</form>
 </Dialog>
 <FolderPicker bind:open={picking} onpick={(p) => (form.backup_dir = p)} />
+
+<Dialog bind:open={linkOpen} title="Setup link for {linkFor}" size="sm">
+	{#if link}
+		<div class="space-y-3">
+			<p>
+				Send this to {linkFor} with their password. It lets them sign in once from anywhere, to set up two-step sign-in with an authenticator app on their phone.
+			</p>
+			<input bind:this={linkInput} class="input font-code" readonly value={link.url} aria-label="Setup link" onfocus={(e) => e.currentTarget.select()} />
+			<button type="button" class="btn btn-primary btn-sm" onclick={copyLink}>
+				<Icon name={copied ? 'check' : 'copy'} size={16} />
+				{copied ? 'Copied' : 'Copy link'}
+			</button>
+			<p class="hint">Works once, until {until(link.expires_at)}. Making a new one cancels this one.</p>
+			{#if !link.public}
+				<p class="field-error">No public address is set (Settings → Network), so this link only works on your home network.</p>
+			{/if}
+		</div>
+	{/if}
+</Dialog>
 
 <style>
 	.user {

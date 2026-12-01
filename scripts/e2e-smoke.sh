@@ -192,12 +192,21 @@ curl -sf -c "$WORK/outside.txt" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/outside.txt" "${OUTSIDE[@]}" "$S/api/v1/admin/settings") == 403 ]] || fail "admin page reachable from outside"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/cookies.txt" "${HOME_IP[@]}" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
 # A family account without its authenticator app yet: not from outside, and at home only to set it up.
-curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/users" -d '{"username":"kid","display_name":"Kid","password":"kid password 1","is_admin":false,"library_ids":[1]}' >/dev/null
+KID=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/users" -d '{"username":"kid","display_name":"Kid","password":"kid password 1","is_admin":false,"library_ids":[1]}' | J "print(d['user']['id'])" | tr -d '\r')
 [[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}') == 403 ]] \
   && grep -q mfa_setup_required "$WORK/out.json" || fail "outside sign-in without an authenticator app must be refused"
 curl -sf -c "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}' >/dev/null || fail "kid at home"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "kid must set up the app before anything else"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}') == 200 ]] || fail "kid can start the setup"
+# Away from home, a setup link (and the password) gives the first sign-in, once, only to set up the app.
+LT=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/users/$KID/setup-link" | J "print(d['url'].split('/welcome/')[1])" | tr -d '\r')
+curl -sf "${OUTSIDE[@]}" "$S/api/v1/auth/setup-link/$LT" | J "assert d['username']=='kid', d" || fail "setup link: who it's for"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/setup-link" -d "{\"token\":\"$LT\",\"password\":\"not the password\"}") == 401 ]]   || fail "setup link with a wrong password must be refused"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/setup-link" -d "{\"token\":\"$LT\",\"password\":\"kid password 1\"}") == 403 ]]   || fail "setup link over plain HTTP from outside must be refused"
+curl -sf -c "$WORK/kid-away.txt" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/setup-link" -d "{\"token\":\"$LT\",\"password\":\"kid password 1\"}" >/dev/null   || fail "setup link sign-in from outside"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid-away.txt" "${OUTSIDE[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "a setup-link session may only set up the app"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid-away.txt" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}') == 200 ]] || fail "a setup-link session can set up the app"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/setup-link" -d "{\"token\":\"$LT\",\"password\":\"kid password 1\"}") == 401 ]]   || fail "a setup link works once"
 # From outside, no password goes over plain HTTP.
 [[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}') == 403 ]]   || fail "outside sign-in over plain HTTP must be refused"
 # Guesses spread over many addresses meet the account's own limit; at home the owner still gets in.
@@ -206,7 +215,7 @@ for i in 1 2 3 4 5; do
 done
 [[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 198.51.100.77" -H "x-forwarded-proto: https" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}') == 429 ]]   || fail "guesses from many addresses must lock the account from outside"
 curl -sf "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}'   | J "assert d['status']=='mfa_required', d" || fail "the owner at home must still get in while the account is locked outside"
-pass "two-step sign-in for every account and every sign-in; admin pages home-only; outside needs HTTPS, and spread-out guesses lock the account there but never at home"
+pass "two-step sign-in for every account and every sign-in; admin pages home-only; setup links for a first sign-in away from home; outside needs HTTPS, and spread-out guesses lock the account there but never at home"
 
 # Away from home: the paired (home) address is unreachable, the public address works.
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['public_url']='$S'; d['trusted_proxies']=[]; print(json.dumps(d))" >"$WORK/settings.json"

@@ -124,6 +124,8 @@ export const api = {
 	mfa: (b: T.MfaRequest) => post<T.LoginResponse>('/auth/mfa', b),
 	passkeyLoginOptions: (b: T.PasskeyOptionsRequest) => post<T.WebAuthnOptions>('/auth/passkey/options', b),
 	logout: () => post('/auth/logout'),
+	setupLinkInfo: (token: string) => get<T.SetupLinkInfo>(`/auth/setup-link/${encodeURIComponent(token)}`, undefined, { noRedirect: true }),
+	setupLinkSignIn: (token: string, password: string) => post<T.LoginResponse>('/auth/setup-link', { token, password }),
 	changePassword: (b: T.PasswordChange) => post('/account/password', b),
 	/** `password` is needed only to move an account that already has one to a new app. */
 	totpBegin: (b: { password?: string } = {}) => post<T.TotpBegin>('/account/totp/begin', b),
@@ -150,6 +152,7 @@ export const api = {
 	addUser: (b: T.NewUser) => post<T.AdminUser>('/admin/users', b),
 	patchUser: (id: number, b: T.UserPatch) => patch<T.AdminUser>(`/admin/users/${id}`, b),
 	deleteUser: (id: number) => del(`/admin/users/${id}`),
+	makeSetupLink: (id: number) => post<T.SetupLink>(`/admin/users/${id}/setup-link`),
 	groups: () => get<T.Group[]>('/admin/groups'),
 	addGroup: (b: T.GroupPatch) => post<T.Group>('/admin/groups', b),
 	patchGroup: (id: number, b: T.GroupPatch) => patch<T.Group>(`/admin/groups/${id}`, b),

@@ -24,6 +24,7 @@ mod private;
 mod scanner;
 mod schema;
 mod service;
+mod setup_link;
 mod shares;
 mod storage;
 mod supervisor;

@@ -403,6 +403,31 @@ pub struct AdminUser {
     pub backup_dir: Option<String>,
 }
 
+/// `POST /api/v1/admin/users/{id}/setup-link`: a one-time link for an account's first sign-in from
+/// anywhere, to set up its authenticator app (it works once, for a day, with the account's password).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupLink {
+    pub url: String,
+    pub expires_at: i64,
+    /// The link uses the public address; false: none is set, so it only works at home.
+    pub public: bool,
+}
+
+/// `GET /api/v1/auth/setup-link/{token}`: who a still-usable link is for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupLinkInfo {
+    pub username: String,
+    pub display_name: String,
+    pub expires_at: i64,
+}
+
+/// `POST /api/v1/auth/setup-link`: the link's token and the account's password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupLinkSignIn {
+    pub token: String,
+    pub password: String,
+}
+
 /// `POST /api/v1/admin/users`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewUser {
