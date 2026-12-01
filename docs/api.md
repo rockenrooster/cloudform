@@ -214,9 +214,9 @@ libraries are added with `NewLibrary.music: true` and never show in the photo ro
 | --- | --- | --- | --- |
 | GET | `/api/v1/music/libraries` | Trueform | → `MusicLibraries` (the account's music libraries, `cache_id`, `alt_urls`) |
 | GET | `/api/v1/music/folders?library=` | Trueform | → `MusicFolder[]` (each folder's own files and bytes) |
-| GET | `/api/v1/music/changes?library=&cache_id=&since=&limit=` | Trueform | → `MusicChanges` (≤ 5000; `reset` when `cache_id` differs: start over) |
+| GET | `/api/v1/music/changes?library=&cache_id=&since=&limit=` | Trueform | → `MusicChanges` (≤ 5000; `reset` when `cache_id` differs: start over; `deletable`: this account may delete or replace the file) |
 | GET | `/api/v1/music/file?library=&path=` | Trueform | → the file, Range supported; only files the index lists |
-| POST | `/api/v1/music/uploads` | Trueform | `MusicUploadStart` → `UploadState` (resumes the same file; 409 `exists` with `detail.sha256` when a different file is there and `replaces` doesn't name it; 400 `bad_name`) |
+| POST | `/api/v1/music/uploads` | Trueform | `MusicUploadStart` → `UploadState` (resumes the same file; 409 `exists` with `detail.sha256` when a different file is there and `replaces` doesn't name it; 403 when this account may not replace it, as for deletes; 400 `bad_name`) |
 | PUT | `/api/v1/music/uploads/{id}?offset=N` | Trueform | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
 | POST | `/api/v1/music/uploads/{id}/commit` | Trueform | → `MusicCommitResult` (422 `hash_mismatch`: send again; a replaced copy goes to the Trash) |
 | POST | `/api/v1/music/delete` | Trueform | `MusicDeleteRequest` (1–200) → `MusicDeleteResult` (to the Trash; refused: `not_yours`, `changed`, `gone`; an alert per batch) |

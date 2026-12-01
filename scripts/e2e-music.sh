@@ -189,10 +189,19 @@ curl -sf "${C[@]}" "$S/api/v1/admin/users" | J "assert [u['library_ids'] for u i
 curl -sf "${KP[@]}" "${JSON[@]}" -X POST "$S/api/v1/music/delete" \
   -d "{\"library\":$MID,\"items\":[{\"path\":\"Rock/Album/03 Third.flac\",\"sha256\":\"$NSHA\"}]}" \
   | J "assert d['refused']==[{'path':'Rock/Album/03 Third.flac','reason':'not_yours'}], d" || fail "kid can't delete what others added"
+curl -sf "${KP[@]}" "$S/api/v1/music/changes?library=$MID" | J "assert d['entries'] and not any(e['deletable'] for e in d['entries']), d" || fail "the feed tells kid's phone"
+curl -sf "${P[@]}" "$S/api/v1/music/changes?library=$MID" | J "assert all(e['deletable'] for e in d['entries']), d" || fail "an admin may delete any file"
+THIRD=$(curl -sf "${KP[@]}" "$S/api/v1/music/changes?library=$MID" | J "print([e['sha256'] for e in d['entries'] if e['path']=='Rock/Album/03 Third.flac'][0])" | tr -d '\r')
+rnd "$WORK/kid2.flac" 2000
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${KP[@]}" "${JSON[@]}" -X POST "$S/api/v1/music/uploads" \
+  -d "{\"library\":$MID,\"path\":\"Rock/Album/03 Third.flac\",\"size\":2000,\"sha256\":\"$(sha "$WORK/kid2.flac")\",\"replaces\":\"$THIRD\"}") == 403 ]] \
+  || fail "kid can't replace what others added: $(cat "$WORK/out.json")"
 rnd "$WORK/kid.flac" 3000; KSHA=$(sha "$WORK/kid.flac")
 KU=$(curl -sf "${KP[@]}" "${JSON[@]}" -X POST "$S/api/v1/music/uploads" -d "{\"library\":$MID,\"path\":\"Kid/mine.flac\",\"size\":3000,\"sha256\":\"$KSHA\"}" | J "print(d['upload_id'])" | tr -d '\r')
 curl -sf "${KP[@]}" -X PUT --data-binary "@$WORK/kid.flac" "$S/api/v1/music/uploads/$KU?offset=0" >/dev/null
 curl -sf "${KP[@]}" -X POST "$S/api/v1/music/uploads/$KU/commit" >/dev/null
+curl -sf "${KP[@]}" "$S/api/v1/music/changes?library=$MID" | J "e={x['path']:x['deletable'] for x in d['entries']}; assert e['Kid/mine.flac'] and not e['Rock/Album/03 Third.flac'], e" \
+  || fail "kid's phone may delete what it sent"
 curl -sf "${KP[@]}" "${JSON[@]}" -X POST "$S/api/v1/music/delete" -d "{\"library\":$MID,\"items\":[{\"path\":\"Kid/mine.flac\",\"sha256\":\"$KSHA\"}]}" \
   | J "assert len(d['trashed'])==1 and not d['refused'], d" || fail "kid deletes what kid sent"
 pass "another account: sees what it's ticked for, deletes only what its phones sent"

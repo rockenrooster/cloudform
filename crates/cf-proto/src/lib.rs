@@ -1345,6 +1345,10 @@ pub struct MusicEntry {
     /// SHA-256 of the file, lowercase hex ("" for a deleted file).
     pub sha256: String,
     pub deleted: bool,
+    /// Whether this account may delete or replace it on the PC: an admin any file, another account
+    /// what its phones sent. The delete and upload routes check again.
+    #[serde(default)]
+    pub deletable: bool,
 }
 
 /// `POST /api/v1/music/uploads`: a file from a phone, after its owner chose "Send to PC". Then the

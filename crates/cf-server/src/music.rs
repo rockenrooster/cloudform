@@ -614,6 +614,21 @@ fn sha_arg(s: &str) -> ApiResult<String> {
     Ok(s)
 }
 
+/// Whether this account may delete or replace a file on the PC: an admin any file, another account
+/// what its phones sent (Cloudform's rule for photos).
+async fn may_delete(app: &Arc<App>, caller: &Caller, lib_id: i64, rel: &str) -> ApiResult<bool> {
+    Ok(caller.user.is_admin
+        || crate::files::added_by(app, lib_id, caller.user.id, rel)
+            .await?
+            .contains(rel))
+}
+
+fn not_yours() -> AppError {
+    AppError::forbidden(
+        "Another account added this file, so only an admin can replace it on the PC.",
+    )
+}
+
 /// The SHA-256 of a library file as it is now: from the index while its size and date still match,
 /// else read again.
 async fn current_sha(app: &Arc<App>, lib: &Library, rel: &str) -> ApiResult<String> {
@@ -771,6 +786,7 @@ async fn changes(
                         mtime: r.get(2)?,
                         sha256: r.get(3)?,
                         deleted: r.get(4)?,
+                        deletable: false,
                     },
                     r.get(5)?,
                 ))
@@ -780,6 +796,27 @@ async fn changes(
         .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
+    // What this account may delete or replace there: everything for an admin, else what its phones
+    // sent (music libraries hold no photo backups, so `file_owners` alone is `files::added_by`).
+    let owned: Option<HashSet<String>> = if caller.user.is_admin {
+        None
+    } else {
+        let user = caller.user.id;
+        Some(
+            app.state
+                .read(move |c| {
+                    let mut st = c.prepare(
+                        "SELECT rel_path FROM file_owners WHERE library_id = ?1 AND user_id = ?2",
+                    )?;
+                    let rows = st.query_map(params![lib_id, user], |r| r.get::<_, String>(0))?;
+                    Ok(rows.collect::<Result<_, _>>()?)
+                })
+                .await?,
+        )
+    };
+    for (e, _) in rows.iter_mut() {
+        e.deletable = !e.deleted && owned.as_ref().is_none_or(|o| o.contains(&e.path));
+    }
     Ok(Json(MusicChanges {
         cache_id: app.cache_id.clone(),
         reset,
@@ -892,6 +929,10 @@ async fn upload_start(
         // that this upload doesn't name as the one it replaces.
         if have == sha || replaces.as_deref() != Some(have.as_str()) {
             return Err(exists(&have));
+        }
+        // Replacing sends the PC's copy to the Trash: the delete rule applies.
+        if !may_delete(&app, &caller, lib.id, &rel).await? {
+            return Err(not_yours());
         }
     }
     let device = caller.device_id.unwrap_or_default();
@@ -1043,6 +1084,9 @@ async fn upload_commit(
         if u.replaces.as_deref() != Some(have.as_str()) {
             return Err(exists(&have));
         }
+        if !may_delete(&app, &caller, lib.id, &u.path).await? {
+            return Err(not_yours());
+        }
         replaced_trash_id = crate::files::trash_one(&app, &lib, &u.path, caller.user.id).await?;
     }
     if let Some(parent) = target.parent() {
@@ -1121,11 +1165,7 @@ async fn delete(
             refused(&mut out, &rel, "gone");
             continue;
         }
-        if !caller.user.is_admin
-            && !crate::files::added_by(&app, lib.id, caller.user.id, &rel)
-                .await?
-                .contains(&rel)
-        {
+        if !may_delete(&app, &caller, lib.id, &rel).await? {
             refused(&mut out, &rel, "not_yours");
             continue;
         }
