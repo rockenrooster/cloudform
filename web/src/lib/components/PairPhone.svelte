@@ -62,8 +62,8 @@
 						</span>
 					</li>
 					<li>
-						<span class="font-semibold">Point the phone's camera at this code and tap the link it shows.</span>
-						<span class="block text-muted">Trueform opens and asks to pair. Or, in Trueform: Settings → Sync → Paste a pairing link.</span>
+						<span class="font-semibold">In Trueform, open Settings → Sync → Sync with your PC, tap Scan the code and point the phone at this code.</span>
+						<span class="block text-muted">The phone pairs on its own; nothing to type.</span>
 					</li>
 				</ol>
 			{:else}
