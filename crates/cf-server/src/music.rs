@@ -437,6 +437,40 @@ async fn hash_loop(app: Arc<App>) {
     }
 }
 
+/// A file put back from the Trash (a phone's Undo, say): published at once, so the phone gets it on its very next run
+/// instead of after the watcher's walk and the checksum worker.
+pub async fn restored(app: &Arc<App>, lib: &Library, rel: &str) {
+    if !lib.music || !app.settings().music_sync {
+        return;
+    }
+    let Ok(p) = safe_join(&lib.path, rel) else {
+        return;
+    };
+    if p.is_dir() {
+        if let Err(e) = index(app, lib).await {
+            tracing::warn!("music: indexing {} failed: {e:#}", lib.name);
+        }
+        return;
+    }
+    let name = rel.rsplit('/').next().unwrap_or_default();
+    if !is_audio(name) && !is_art(name) {
+        return;
+    }
+    let Ok(Ok(Some((sha, size, mtime)))) =
+        tokio::task::spawn_blocking(move || hash_stable(&p)).await
+    else {
+        return;
+    };
+    let (app2, lib_id, rel) = (app.clone(), lib.id, rel.to_string());
+    if let Err(e) = app
+        .cache
+        .write(move |c| publish(c, &app2, lib_id, &rel, size, mtime, &sha))
+        .await
+    {
+        tracing::warn!("music: publishing a restored file failed: {e:#}");
+    }
+}
+
 /// Hourly: uploads a phone abandoned a week ago, and their partial files.
 pub async fn gc(app: &Arc<App>) -> Result<()> {
     let cutoff = now_ms() - UPLOAD_TTL_MS;

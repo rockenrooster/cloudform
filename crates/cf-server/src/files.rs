@@ -703,6 +703,7 @@ async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResul
     forget_previews(&app, id);
     let rel = library::rel_of(&lib.path, &target).unwrap_or(original);
     scanner::refresh(&app, &lib, &rel).await?;
+    crate::music::restored(&app, &lib, &rel).await;
     app.audit(
         Some(caller.user.id),
         caller.client.ip,
