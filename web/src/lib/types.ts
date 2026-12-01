@@ -64,6 +64,21 @@ export interface HealthCheck {
 	fix?: string | null;
 }
 
+/** `GET /admin/storage`: what the cache folder holds, and the room on its drive. */
+export interface CacheUsage {
+	path: string;
+	thumbs_bytes: number;
+	previews_bytes: number;
+	index_bytes: number;
+	other_bytes: number;
+	total_bytes: number;
+	files: number;
+	free_bytes: number | null;
+	disk_bytes: number | null;
+	preview_cap_bytes: number;
+	measured_at: number;
+}
+
 export interface HealthReport {
 	overall: Level;
 	checks: HealthCheck[];

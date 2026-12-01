@@ -137,9 +137,13 @@ fun SettingsScreen() {
             Section("App")
             AppUpdates()
 
+            Section("Storage on this phone")
+            AppStorage()
+
             if (device?.admin == true) {
                 Section("Cloudform on your PC")
                 PcUpdates()
+                PcCacheUsage()
             }
 
             HorizontalDivider(Modifier.padding(vertical = Tokens.Space.md))

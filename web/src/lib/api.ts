@@ -159,6 +159,7 @@ export const api = {
 	settings: () => get<T.Settings>('/admin/settings'),
 	saveSettings: (b: T.Settings) => put<T.Settings>('/admin/settings', b),
 	health: () => get<T.HealthReport>('/admin/health'),
+	cacheUsage: () => get<T.CacheUsage>('/admin/storage'),
 	restart: () => post('/admin/restart'),
 	updates: () => get<T.UpdateStatus>('/admin/updates'),
 	checkUpdates: () => post<T.UpdateStatus>('/admin/updates/check'),

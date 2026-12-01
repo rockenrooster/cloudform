@@ -92,6 +92,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | GET | `/api/v1/admin/settings` | A | → `Settings` |
 | PUT | `/api/v1/admin/settings` | A | `Settings` → `Settings` |
 | GET | `/api/v1/admin/health` | A | → `HealthReport` |
+| GET | `/api/v1/admin/storage` | A | → `CacheUsage` (the cache folder by part: thumbnails, previews, photo index, other; free space on its drive; measured at most once a minute) |
 | POST | `/api/v1/admin/self-check` | A | → `SelfCheckResult` (re-reads a sample of backed-up files now; also runs nightly) |
 | POST | `/api/v1/admin/import/immich` | A | `ImmichImport` → `ImmichImportResult` (Immich's albums become the caller's albums; `dry_run` only reports) |
 | GET | `/api/v1/admin/updates` | A | → `UpdateStatus` |
@@ -112,6 +113,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | DELETE | `/api/v1/devices/{id}` | W | → 204 (revokes the token) |
 | GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen; `admin` when its account is one) |
 | GET | `/api/v1/device/server-update` | D | → `UpdateStatus` (an admin's phone: Cloudform on the PC and its update) |
+| GET | `/api/v1/device/storage` | D | → `CacheUsage` (an admin's phone: the PC's cache folder) |
 | POST | `/api/v1/device/server-update/check` | D | → `UpdateStatus` (looks for a newer release now) |
 | POST | `/api/v1/device/server-update/install` | D | → `UpdateStatus` (installs the newest signed release now; the server restarts into it, and rolls back by itself if it fails) |
 

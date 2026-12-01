@@ -429,6 +429,11 @@ impl Client {
 
     // --- server updates (admins' phones) -------------------------------------
 
+    /// The PC's cache folder: its parts and the room on its drive (admins' phones).
+    pub async fn cache_usage(&self) -> Result<CacheUsage> {
+        self.get("/api/v1/device/storage").await
+    }
+
     pub async fn server_update(&self) -> Result<UpdateStatus> {
         self.get("/api/v1/device/server-update").await
     }

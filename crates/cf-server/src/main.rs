@@ -24,6 +24,7 @@ mod scanner;
 mod schema;
 mod service;
 mod shares;
+mod storage;
 mod supervisor;
 mod tasks;
 mod templates;

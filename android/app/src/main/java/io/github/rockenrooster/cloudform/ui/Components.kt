@@ -176,11 +176,16 @@ fun isUnmetered(ctx: Context): Boolean {
 
 // --- formatting -----------------------------------------------------------------
 
-fun formatBytes(bytes: Long): String = when {
-    bytes >= 1L shl 30 -> String.format(Locale.getDefault(), "%.1f GB", bytes / (1L shl 30).toDouble())
-    bytes >= 1L shl 20 -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1L shl 20).toDouble())
-    bytes >= 1L shl 10 -> "${bytes shr 10} KB"
-    else -> "$bytes B"
+/** 1.2 TB, 20 GB, 4.4 MB, 185 KB: decimal units, as Android and the web app show sizes. */
+fun formatBytes(bytes: Long): String {
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var v = bytes.toDouble()
+    var i = 0
+    while (v >= 1000 && i < units.lastIndex) {
+        v /= 1000
+        i++
+    }
+    return if (i == 0) "$bytes B" else String.format(Locale.getDefault(), if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
 }
 
 /** Date and time as they were where the photo was taken (no raw UTC offset in the text). */

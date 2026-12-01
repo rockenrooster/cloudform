@@ -227,6 +227,37 @@ pub struct DeviceState {
     pub backup_template: String,
 }
 
+/// The PC's cache folder, as an admin's phone sees it.
+#[derive(uniffi::Record)]
+pub struct PcCache {
+    pub path: String,
+    pub thumbs_bytes: u64,
+    pub previews_bytes: u64,
+    pub index_bytes: u64,
+    pub other_bytes: u64,
+    pub total_bytes: u64,
+    /// Free space and size of its drive, when known.
+    pub free_bytes: Option<u64>,
+    pub disk_bytes: Option<u64>,
+    pub preview_cap_bytes: u64,
+}
+
+impl From<p::CacheUsage> for PcCache {
+    fn from(u: p::CacheUsage) -> Self {
+        PcCache {
+            path: u.path,
+            thumbs_bytes: u.thumbs_bytes,
+            previews_bytes: u.previews_bytes,
+            index_bytes: u.index_bytes,
+            other_bytes: u.other_bytes,
+            total_bytes: u.total_bytes,
+            free_bytes: u.free_bytes,
+            disk_bytes: u.disk_bytes,
+            preview_cap_bytes: u.preview_cap_bytes,
+        }
+    }
+}
+
 /// Cloudform on the PC, as an admin's phone sees it.
 #[derive(uniffi::Record)]
 pub struct ServerUpdate {
@@ -1065,6 +1096,11 @@ impl CloudformCore {
     /// The app build this server carries.
     pub async fn app_latest(&self) -> R<AppUpdate> {
         Ok(self.core.client()?.app_latest().await?.into())
+    }
+
+    /// The PC's cache folder: its parts and the room on its drive (admins only).
+    pub async fn pc_cache(&self) -> R<PcCache> {
+        Ok(self.core.client()?.cache_usage().await?.into())
     }
 
     /// Cloudform on the PC: its version and any update (admins only).

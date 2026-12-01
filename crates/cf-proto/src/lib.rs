@@ -98,6 +98,30 @@ pub struct HealthCheck {
     pub fix: Option<String>,
 }
 
+/// `GET /api/v1/admin/storage` (an admin's phone: `/api/v1/device/storage`): what the cache folder
+/// holds, and the room on its drive.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CacheUsage {
+    /// The cache folder in use.
+    pub path: String,
+    /// Grid thumbnails (one per photo, made ahead of time).
+    pub thumbs_bytes: u64,
+    /// Viewer previews (made when a photo is first opened, trimmed to `preview_cap_bytes`).
+    pub previews_bytes: u64,
+    /// The photo index (metadata database).
+    pub index_bytes: u64,
+    /// Everything else: pictures of deleted files, scratch space.
+    pub other_bytes: u64,
+    pub total_bytes: u64,
+    pub files: u64,
+    /// Free space and size of the cache folder's drive, when known.
+    pub free_bytes: Option<u64>,
+    pub disk_bytes: Option<u64>,
+    /// The Preview space setting, in bytes.
+    pub preview_cap_bytes: u64,
+    pub measured_at: i64,
+}
+
 /// `GET /api/v1/admin/health`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthReport {
