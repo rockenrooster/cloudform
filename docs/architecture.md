@@ -201,7 +201,9 @@ so every path is guarded:
   up on their own (queued like a scan would queue them, with their folder as `source`, so a
   `{year}/{source}` template keeps each phone folder apart on the PC).
 - Memories ("1 year ago", "2 years ago", ...) come from the listing copy: items whose local date
-  is today's month and day in an earlier year, one card per year.
+  is today's month and day in an earlier year, one card per year. A card opens them full screen,
+  story style: a bar per item fills while it shows (photos 5 s, videos to their end), tap right or
+  left to step, hold to pause, swipe sideways for another year, swipe down to close.
 
 ## Immich albums
 

@@ -38,6 +38,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -72,9 +73,9 @@ import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
 import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
 import io.github.rockenrooster.cloudform.ui.folders.FoldersScreen
 import io.github.rockenrooster.cloudform.ui.gallery.MemoriesLane
+import io.github.rockenrooster.cloudform.ui.gallery.MemoryViewer
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
-import io.github.rockenrooster.cloudform.ui.viewer.ViewerRequest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
@@ -217,7 +218,7 @@ private fun PhotosScreen(padding: PaddingValues) {
     val vm: TimelineViewModel = viewModel()
     val server = g.session.serverUrl ?: return
     val backup = rememberBackupHeadline()
-    val viewer = LocalViewer.current
+    var story by remember { mutableStateOf<Int?>(null) } // the memory open full screen
     val extra = LocalExtraColors.current
     // Back on Photos (app reopened, or back from another screen): pick up what changed on the PC.
     LifecycleStartEffect(vm) {
@@ -280,9 +281,7 @@ private fun PhotosScreen(padding: PaddingValues) {
                     ) {
                         if (memories.isNotEmpty()) {
                             fullWidth("memories") {
-                                MemoriesLane(memories, server) { m ->
-                                    viewer.open(ViewerRequest(m.items.size, m.items::getOrNull, 384) { null }, 0, null)
-                                }
+                                MemoriesLane(memories, server) { m -> story = memories.indexOf(m) }
                             }
                         }
                     }
@@ -293,6 +292,7 @@ private fun PhotosScreen(padding: PaddingValues) {
             }
         }
     }
+    story?.let { MemoryViewer(vm.memories, it, server) { story = null } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
