@@ -176,7 +176,7 @@ curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id']=='proxy' for
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['trusted_proxies']=['127.0.0.1']; print(json.dumps(d))" >"$WORK/settings.json"
 curl -sf "${C[@]}" -H "content-type: application/json" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert not any(c['id']=='proxy' for c in d['checks']), d['checks']"   || fail "the proxy warning should go as soon as the proxy is trusted"
-OUTSIDE=(-H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1")
+OUTSIDE=(-H "x-forwarded-for: 203.0.113.9" -H "x-forwarded-proto: https" -H "x-cloudform: 1")
 HOME_IP=(-H "x-forwarded-for: 192.168.1.20" -H "x-cloudform: 1")
 # Every sign-in asks for the code, at home too.
 curl -sf "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}' \
@@ -198,7 +198,15 @@ curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/users" -d '{"username":
 curl -sf -c "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}' >/dev/null || fail "kid at home"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "kid must set up the app before anything else"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/kid.txt" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/begin" -d '{}') == 200 ]] || fail "kid can start the setup"
-pass "two-step sign-in for every account and every sign-in; admin pages home-only"
+# From outside, no password goes over plain HTTP.
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}') == 403 ]]   || fail "outside sign-in over plain HTTP must be refused"
+# Guesses spread over many addresses meet the account's own limit; at home the owner still gets in.
+for i in 1 2 3 4 5; do
+  curl -s -o /dev/null -H "x-forwarded-for: 198.51.100.$i" -H "x-forwarded-proto: https" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"wrong password here"}'
+done
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 198.51.100.77" -H "x-forwarded-proto: https" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}') == 429 ]]   || fail "guesses from many addresses must lock the account from outside"
+curl -sf "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"owner","password":"correct horse battery"}'   | J "assert d['status']=='mfa_required', d" || fail "the owner at home must still get in while the account is locked outside"
+pass "two-step sign-in for every account and every sign-in; admin pages home-only; outside needs HTTPS, and spread-out guesses lock the account there but never at home"
 
 # Away from home: the paired (home) address is unreachable, the public address works.
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['public_url']='$S'; d['trusted_proxies']=[]; print(json.dumps(d))" >"$WORK/settings.json"

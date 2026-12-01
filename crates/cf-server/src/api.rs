@@ -20,7 +20,6 @@ use crate::app::{
 };
 use crate::auth::{
     self, Admin, Caller, ClientInfo, Device, Web, check_new_password, hash_password,
-    verify_password,
 };
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
@@ -98,6 +97,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/app/{file}", get(apk))
         .fallback(crate::web::serve)
         .layer(middleware::from_fn(auth::csrf))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            auth::security_headers,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static(VERSION_HEADER),
             HeaderValue::from_static(VERSION),
@@ -585,29 +588,38 @@ async fn login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Response> {
+    auth::https_or_home(&client)?;
     let ip_key = format!("login-ip:{}", client.ip);
-    let user_key = format!("login-user:{}", req.username.trim().to_lowercase());
+    // The account's own limit stops guessing spread over many addresses. At home it doesn't apply,
+    // so nobody outside can keep the owner locked out (the address's own limit still does).
+    let user_key =
+        (!client.home).then(|| format!("login-user:{}", req.username.trim().to_lowercase()));
     app.limiter.check(&ip_key)?;
-    app.limiter.check(&user_key)?;
+    if let Some(k) = &user_key {
+        app.limiter.check(k)?;
+    }
     let name = req.username.clone();
     let user = app
         .state
         .read(move |c| auth::load_user_by_name(c, &name))
         .await?;
     let pw_ok = match &user {
-        Some(u) => verify_password(&u.password_hash, &req.password),
+        Some(u) => auth::check_password(&u.password_hash, &req.password).await,
         None => {
             // Same cost as a real check, so timing doesn't reveal which usernames exist.
-            let _ = verify_password(
+            let _ = auth::check_password(
                 "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
                 &req.password,
-            );
+            )
+            .await;
             false
         }
     };
     let Some(user) = user.filter(|u| pw_ok && !u.disabled) else {
         app.limiter.fail(&ip_key);
-        app.limiter.fail(&user_key);
+        if let Some(k) = &user_key {
+            app.limiter.fail(k);
+        }
         app.audit(
             None,
             client.ip,
@@ -674,7 +686,9 @@ async fn login(
         })
         .into_response());
     }
-    app.limiter.ok(&user_key);
+    if let Some(k) = &user_key {
+        app.limiter.ok(k);
+    }
     finish_login(&app, user.id, req.device, client, &headers).await
 }
 
@@ -755,6 +769,7 @@ async fn mfa_step(
     headers: HeaderMap,
     Json(req): Json<MfaRequest>,
 ) -> ApiResult<Response> {
+    auth::https_or_home(&client)?;
     let ip_key = format!("mfa-ip:{}", client.ip);
     app.limiter.check(&ip_key)?;
     let (user_id, device, challenge) = {
@@ -777,6 +792,11 @@ async fn mfa_step(
         p.attempts += 1;
         (p.user_id, p.device.clone(), p.webauthn_challenge.clone())
     };
+    // Codes guessed from many addresses still meet a limit: the account's own (not at home).
+    let user_key = (!client.home).then(|| format!("mfa-user:{user_id}"));
+    if let Some(k) = &user_key {
+        app.limiter.check(k)?;
+    }
     let code = req.code.clone().unwrap_or_default();
     let ok = match req.method.as_str() {
         "totp" => {
@@ -808,6 +828,9 @@ async fn mfa_step(
     };
     if !ok {
         app.limiter.fail(&ip_key);
+        if let Some(k) = &user_key {
+            app.limiter.fail(k);
+        }
         app.audit(Some(user_id), client.ip, "mfa_failed", req.method.clone())
             .await;
         return Err(AppError::new(
@@ -821,6 +844,9 @@ async fn mfa_step(
         .unwrap_or_else(|p| p.into_inner())
         .remove(&req.mfa_token);
     app.limiter.ok(&ip_key);
+    if let Some(k) = &user_key {
+        app.limiter.ok(k);
+    }
     finish_login(&app, user_id, device, client, &headers).await
 }
 
@@ -932,7 +958,7 @@ async fn change_password(
     Web(caller): Web,
     Json(req): Json<PasswordChange>,
 ) -> ApiResult<StatusCode> {
-    if !verify_password(&caller.user.password_hash, &req.current) {
+    if !auth::confirm_password(&app, &caller.user, &req.current).await? {
         return Err(AppError::bad("The current password isn't right."));
     }
     check_new_password(&req.new)?;
@@ -974,10 +1000,8 @@ async fn totp_begin(
     Json(req): Json<TotpBeginRequest>,
 ) -> ApiResult<Json<TotpBegin>> {
     if caller.user.has_totp
-        && !verify_password(
-            &caller.user.password_hash,
-            req.password.as_deref().unwrap_or(""),
-        )
+        && !auth::confirm_password(&app, &caller.user, req.password.as_deref().unwrap_or(""))
+            .await?
     {
         return Err(AppError::bad(
             "Enter your password to move two-step sign-in to a new authenticator app.",
@@ -1050,7 +1074,7 @@ async fn recovery_codes(
     Web(caller): Web,
     Json(req): Json<PasswordConfirm>,
 ) -> ApiResult<Json<RecoveryCodes>> {
-    if !verify_password(&caller.user.password_hash, &req.password) {
+    if !auth::confirm_password(&app, &caller.user, &req.password).await? {
         return Err(AppError::bad("The password isn't right."));
     }
     let uid = caller.user.id;
@@ -2054,6 +2078,7 @@ async fn pair(
     ClientInfo(client): ClientInfo,
     Json(req): Json<PairRequest>,
 ) -> ApiResult<Json<PairResponse>> {
+    auth::https_or_home(&client)?;
     let key = format!("pair:{}", client.ip);
     app.limiter.check(&key)?;
     let normalized: String = req

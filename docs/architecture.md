@@ -280,6 +280,17 @@ sign in only from a browser at home, and that session can only set it up. It can
 app (password needed) but not turned off; an admin can reset it for a lost phone, and the next
 sign-in at home sets it up again. Phones already paired keep their device tokens.
 
+Guessing is limited in memory (`auth::Limiter`): after 5 failures a key waits 30 s, doubling to 15
+minutes, and the count resets after an hour without failures. Keys: per address for sign-in, the
+second step, pairing codes and share-link passwords; per account for sign-in and the second step from
+outside the home network (so guesses spread over many addresses still meet a limit, while nobody
+outside can lock the owner out at home); per share link; per account for re-entering a password while
+signed in; per group for recovery codes. Password checks (Argon2) run off the request threads, two at
+a time. From outside the home network, sign-in, the second step, pairing and share passwords need
+HTTPS (refused over plain HTTP, even if that port were forwarded). Every response carries
+`Referrer-Policy: same-origin` (share pages `no-referrer`) and, over HTTPS, `Strict-Transport-Security`
+(180 days); the web app and share pages have a strict CSP with no framing.
+
 Settings → Network chooses who handles HTTPS. With a reverse proxy (default) it holds the
 certificate and requests count as HTTPS when the trusted proxy says so (`X-Forwarded-Proto`), which
 makes cookies `Secure`. With Cloudform, a second listener (port 443 by default) serves a Let's Encrypt

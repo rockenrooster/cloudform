@@ -43,6 +43,47 @@ pub fn verify_password(hash: &str, pw: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Password checks (Argon2: about 20 MB and some tens of milliseconds each) run off the request
+/// threads, two at a time: a flood of sign-ins can only queue behind itself, never stall the server.
+static HASHING: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
+
+pub async fn check_password(hash: &str, pw: &str) -> bool {
+    let (hash, pw) = (hash.to_string(), pw.to_string());
+    let Ok(_turn) = HASHING.acquire().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || verify_password(&hash, &pw))
+        .await
+        .unwrap_or(false)
+}
+
+/// Re-entering the password while signed in (to change it, move the authenticator, see new
+/// recovery codes): limited per account like a sign-in, so a borrowed session can't guess it.
+pub async fn confirm_password(app: &App, user: &UserRow, pw: &str) -> ApiResult<bool> {
+    let key = format!("confirm:{}", user.id);
+    app.limiter.check(&key)?;
+    let ok = check_password(&user.password_hash, pw).await;
+    if ok {
+        app.limiter.ok(&key);
+    } else {
+        app.limiter.fail(&key);
+    }
+    Ok(ok)
+}
+
+/// Passwords and codes never cross plain HTTP from outside the home network (only the HTTPS port
+/// is meant to face the internet; this holds even if the plain one ends up forwarded too).
+pub fn https_or_home(c: &net::Client) -> ApiResult<()> {
+    if c.home || c.https {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "From outside your home network, sign in through Cloudform's https:// address.",
+        ))
+    }
+}
+
 /// Rejects passwords too weak to face the internet.
 pub fn check_new_password(pw: &str) -> ApiResult<()> {
     if pw.chars().count() < 10 {
@@ -542,6 +583,28 @@ impl FromRequestParts<Arc<App>> for ClientInfo {
 // ---------------------------------------------------------------------------
 // Middleware
 // ---------------------------------------------------------------------------
+
+/// Headers for every response: no addresses leak to other sites in `Referer`, and browsers that
+/// came over HTTPS stay on HTTPS for this site (HSTS, half a year).
+pub async fn security_headers(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let https = net::client(&app, &parts).https;
+    let mut res = next.run(Request::from_parts(parts, body)).await;
+    let h = res.headers_mut();
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(header::HeaderValue::from_static("same-origin"));
+    if https {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            header::HeaderValue::from_static("max-age=15552000"),
+        );
+    }
+    res
+}
 
 /// CSRF guard: mutating API calls without a bearer token must carry `X-Cloudform: 1`
 /// (a header cross-site forms can't add).

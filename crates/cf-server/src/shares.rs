@@ -15,7 +15,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::app::{App, random_token};
-use crate::auth::{Caller, ClientInfo, hash_password, verify_password};
+use crate::auth::{Caller, ClientInfo, hash_password};
 use crate::cache::{self, ItemFile};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
@@ -698,24 +698,44 @@ async fn unlock(
     headers: HeaderMap,
     Form(f): Form<UnlockForm>,
 ) -> ApiResult<Response> {
+    if !client.home && !client.https {
+        return Ok(message(
+            StatusCode::FORBIDDEN,
+            "Use the https:// link",
+            "This page came over plain HTTP, so its password isn't sent. Open the link starting with https:// instead.",
+        ));
+    }
     let key = format!("share-pw:{}", client.ip);
-    app.limiter.check(&key)?;
+    // Per link too: guesses spread over many addresses still meet a limit.
+    let link_key = format!("share-pw-link:{token}");
+    if let Err(e) = app
+        .limiter
+        .check(&key)
+        .and_then(|_| app.limiter.check(&link_key))
+    {
+        return Ok(message(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many tries",
+            &e.message,
+        ));
+    }
     let s = match gate(&app, &token, &headers).await? {
         Gate::Open(s, _) | Gate::Locked(s) => s,
         Gate::Closed(r) => return Ok(r),
     };
-    let ok = s
-        .password_hash
-        .as_deref()
-        .map(|h| verify_password(h, &f.password))
-        .unwrap_or(true);
+    let ok = match s.password_hash.as_deref() {
+        Some(h) => crate::auth::check_password(h, &f.password).await,
+        None => true,
+    };
     if !ok {
         app.limiter.fail(&key);
+        app.limiter.fail(&link_key);
         return Ok(private_headers(
             Html(templates::password_page(&s.title, &s.token, true)).into_response(),
         ));
     }
     app.limiter.ok(&key);
+    app.limiter.ok(&link_key);
     let exp = now_ms() + 24 * 3600 * 1000;
     let cookie = format!(
         "{}={}; Path=/s/{}; HttpOnly; SameSite=Lax; Max-Age=86400{}",
