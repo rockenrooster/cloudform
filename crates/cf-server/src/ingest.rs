@@ -116,7 +116,7 @@ pub(crate) async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<Dev
                 Some(l) => Some(l),
                 None => crate::groups::own_dest(c, user_id)?.map(|d| d.0),
             };
-            let libs = library::all(c)?;
+            let libs = library::photos(c)?;
             // A phone (or its account, or its group) with a folder of its own never spills into
             // another library: if that one turned read-only, backups pause instead.
             let library = match own {
@@ -1283,6 +1283,7 @@ mod props {
             path: root,
             writable: true,
             marker_id: random_hex(12),
+            music: false,
         };
         lib.write_marker(&app.server_id).unwrap();
         let l2 = lib.clone();
@@ -1323,6 +1324,7 @@ mod props {
                 https: false,
             },
             libs: vec![lib_id],
+            trueform: false,
         };
         Env {
             _dir: dir,

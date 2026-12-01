@@ -52,6 +52,12 @@ pub mod codes {
     pub const PASSWORD_REQUIRED: &str = "password_required";
     pub const EXPIRED: &str = "expired";
     pub const INTERNAL: &str = "internal";
+    /// Music sync for Trueform is turned off on the PC (Settings → Music sync).
+    pub const MUSIC_SYNC_OFF: &str = "music_sync_off";
+    /// A different file is already at that path on the PC; `detail.sha256` is its checksum.
+    pub const EXISTS: &str = "exists";
+    /// A file or folder name Windows can't hold.
+    pub const BAD_NAME: &str = "bad_name";
 }
 
 // ---------------------------------------------------------------------------
@@ -70,6 +76,9 @@ pub struct ServerInfo {
     pub home: bool,
     /// Oldest Android app build the server still accepts.
     pub min_app_version_code: i64,
+    /// Music sync for Trueform phones is on (Settings → Music sync): `/api/v1/music/*` answers.
+    #[serde(default)]
+    pub music_sync: bool,
 }
 
 /// `GET /health` (public, used by the supervisor and probes).
@@ -143,6 +152,10 @@ pub struct NewLibrary {
     pub path: String,
     /// Writable folders can receive backups, uploads, renames and moves.
     pub writable: bool,
+    /// A music library for Trueform phones (Settings → Music sync): never shown in Photos, never
+    /// a backup destination.
+    #[serde(default)]
+    pub music: bool,
 }
 
 /// `POST /api/v1/setup` (home network only, only while no account exists).
@@ -507,6 +520,9 @@ pub struct DeviceInfo {
     pub dest_library_id: Option<i64>,
     /// Folder template, e.g. `{year}` or `{year}/{month}`. Tokens: year, month, device, source.
     pub dest_template: String,
+    /// The app it paired: `cloudform` (photo backup) or `trueform` (music sync only).
+    #[serde(default)]
+    pub app: String,
 }
 
 /// `PATCH /api/v1/devices/{id}`.
@@ -1196,6 +1212,8 @@ pub struct Settings {
     pub albums_move_by_default: bool,
     /// Who handles HTTPS and its certificate.
     pub https: HttpsSettings,
+    /// Music sync for Trueform phones (off: nothing is indexed and the music routes answer 404).
+    pub music_sync: bool,
 }
 
 /// Who holds the HTTPS certificate for the public address.
@@ -1261,8 +1279,196 @@ impl Default for Settings {
             rescan_hour: 4,
             albums_move_by_default: false,
             https: HttpsSettings::default(),
+            music_sync: false,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Music sync for Trueform (a Trueform phone's device token; Settings → Music sync). The PC keeps the
+// master copy in music libraries; phones follow its index, and send or delete only what their
+// owner confirmed. Design: docs/plan/12-sync.md in the Trueform repository.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/music/libraries`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicLibraries {
+    pub server_name: String,
+    /// Changes when the server's index is rebuilt: phones then read every library from scratch.
+    pub cache_id: String,
+    /// The server's other addresses (see [`PairResponse::alt_urls`]).
+    #[serde(default)]
+    pub alt_urls: Vec<String>,
+    pub libraries: Vec<MusicLibrary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicLibrary {
+    pub id: i64,
+    pub name: String,
+    pub online: bool,
+    pub writable: bool,
+    /// Files ready to sync (checksum known) and their size.
+    pub files: u64,
+    pub bytes: u64,
+    /// Files still being read for their checksum; they join the change feed when done.
+    pub indexing: u64,
+}
+
+/// `GET /api/v1/music/folders?library=`: each folder's own files (not its subfolders').
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicFolder {
+    /// `/`-separated, relative to the library; "" is the library itself.
+    pub dir: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// `GET /api/v1/music/changes?library=&cache_id=&since=&limit=`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicChanges {
+    pub cache_id: String,
+    /// The phone's `cache_id` was not this one: forget what is known and take these from scratch.
+    pub reset: bool,
+    /// Pass as `since` next time.
+    pub cursor: i64,
+    pub more: bool,
+    pub entries: Vec<MusicEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicEntry {
+    pub path: String,
+    pub size: u64,
+    /// Modified time on the PC, ms.
+    pub mtime: i64,
+    /// SHA-256 of the file, lowercase hex ("" for a deleted file).
+    pub sha256: String,
+    pub deleted: bool,
+}
+
+/// `POST /api/v1/music/uploads`: a file from a phone, after its owner chose "Send to PC". Then the
+/// chunks (`PUT /api/v1/music/uploads/{id}?offset=`, raw bytes, at most 8 MiB) and the commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicUploadStart {
+    pub library: i64,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    /// SHA-256 of the PC copy this replaces (a file changed on the phone): that copy goes to the
+    /// Trash first. Without it, a file already there is never replaced (409 `exists`).
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+/// `POST /api/v1/music/uploads/{id}/commit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicCommitResult {
+    pub library: i64,
+    pub path: String,
+    pub sha256: String,
+    /// The PC copy it replaced, now in the Trash.
+    #[serde(default)]
+    pub replaced_trash_id: Option<i64>,
+}
+
+/// `POST /api/v1/music/delete`: files deleted on a phone that its owner also wants gone from the PC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicDeleteRequest {
+    pub library: i64,
+    pub items: Vec<MusicDeleteItem>,
+    /// Only sort the items into `trashed` (allowed) and `refused`; nothing moves.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicDeleteItem {
+    pub path: String,
+    /// The file as the phone knew it: a file edited on the PC since is refused.
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MusicDeleteResult {
+    pub trashed: Vec<MusicTrashed>,
+    pub refused: Vec<MusicRefused>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicTrashed {
+    pub path: String,
+    /// Its Trash entry (`POST /api/v1/trash/{id}/restore` puts it back); 0 on a dry run.
+    pub trash_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicRefused {
+    pub path: String,
+    /// `not_yours` (another account added it), `changed` (edited on the PC since) or `gone`.
+    pub reason: String,
+}
+
+/// `PUT /api/v1/music/status`: a phone's summary, shown under Settings → Music sync.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MusicStatus {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files waiting to be copied to the phone.
+    pub waiting: u64,
+    /// Changes on the phone waiting for its owner's decision.
+    pub decisions: u64,
+    /// When the phone last finished a sync, ms.
+    pub last_sync: i64,
+    /// Set by the server: when the phone sent this.
+    #[serde(default)]
+    pub reported_at: i64,
+}
+
+/// `GET /api/v1/admin/music` (Settings → Music sync).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicAdmin {
+    pub enabled: bool,
+    pub libraries: Vec<MusicLibraryAdmin>,
+    pub phones: Vec<MusicPhone>,
+    /// Accounts that aren't admins, for "who may sync it" (admins always may).
+    pub accounts: Vec<MusicAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicLibraryAdmin {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub writable: bool,
+    pub online: bool,
+    pub files: u64,
+    pub bytes: u64,
+    pub indexing: u64,
+    /// The accounts besides admins that may sync it.
+    pub account_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicPhone {
+    pub device_id: i64,
+    pub name: String,
+    pub owner: String,
+    pub last_seen_at: Option<i64>,
+    pub revoked: bool,
+    pub status: Option<MusicStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicAccount {
+    pub id: i64,
+    pub name: String,
+}
+
+/// `PUT /api/v1/admin/music/libraries/{id}/accounts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicAccounts {
+    pub account_ids: Vec<i64>,
 }
 
 // ---------------------------------------------------------------------------

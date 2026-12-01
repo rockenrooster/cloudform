@@ -78,6 +78,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::shares::api_routes())
         .merge(crate::updates::routes())
         .merge(crate::immich::routes())
+        .merge(crate::music::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
 
     let compress = CompressionLayer::new().compress_when(
@@ -132,6 +133,7 @@ async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<S
         needs_setup: needs_setup(&app).await?,
         home: client.home,
         min_app_version_code: MIN_APP_VERSION_CODE,
+        music_sync: app.settings().music_sync,
     }))
 }
 
@@ -189,9 +191,10 @@ async fn list_libraries(
             Ok(rows.collect::<Result<_, _>>()?)
         })
         .await?;
+    // Photo libraries only: music ones live under Settings → Music sync.
     Ok(libs
         .iter()
-        .filter(|l| keep(l.id))
+        .filter(|l| keep(l.id) && !l.music)
         .map(|l| LibraryInfo {
             group_ids: groups.iter().filter(|g| g.0 == l.id).map(|g| g.1).collect(),
             ..library_info(app, l, counts.get(&l.id).copied().unwrap_or(0), admin)
@@ -365,6 +368,7 @@ async fn insert_library(
         path,
         writable: nl.writable,
         marker_id: random_hex(12),
+        music: nl.music,
     };
     if lib.writable {
         lib.write_marker(&app.server_id)
@@ -375,13 +379,26 @@ async fn insert_library(
         .state
         .write(move |c| {
             c.execute(
-                "INSERT INTO libraries(name, path, writable, marker_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![l2.name, l2.path.display().to_string(), l2.writable, l2.marker_id, now_ms()],
+                "INSERT INTO libraries(name, path, writable, marker_id, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![l2.name, l2.path.display().to_string(), l2.writable, l2.marker_id, now_ms(),
+                    if l2.music { "music" } else { "photos" }],
             )?;
             Ok(c.last_insert_rowid())
         })
         .await?;
     let lib = Library { id, ..lib };
+    if lib.music {
+        if app.settings().music_sync {
+            crate::music::watch(app, &lib);
+            let (a, l) = (app.clone(), lib.clone());
+            tokio::spawn(async move {
+                if let Err(e) = crate::music::index(&a, &l).await {
+                    tracing::warn!("first music index of {}: {e:#}", l.name);
+                }
+            });
+        }
+        return Ok(lib);
+    }
     scanner::watch(app, &lib);
     let (a, l) = (app.clone(), lib.clone());
     tokio::spawn(async move {
@@ -471,6 +488,7 @@ async fn setup(
         session_id: None,
         client,
         libs,
+        trueform: false,
     };
     let me = me_of(&app, &caller).await?;
     Ok((
@@ -681,7 +699,7 @@ async fn finish_login(
             info.username,
             client.ip
         );
-        let pr = create_device(app, user_id, d, client.ip).await?;
+        let pr = create_device(app, user_id, d, client.ip, "cloudform".into()).await?;
         app.raise_alert(
             &format!("login:{}", random_token(6)),
             Some(user_id),
@@ -1222,7 +1240,7 @@ async fn add_library(
         lib.path.display().to_string(),
     )
     .await;
-    if lib.writable && app.settings().backup.default_library_id.is_none() {
+    if lib.writable && !lib.music && app.settings().backup.default_library_id.is_none() {
         let mut s = app.settings();
         s.backup.default_library_id = Some(lib.id);
         app.save_settings(s).await?;
@@ -1277,6 +1295,29 @@ async fn delete_library(
     Admin(caller): Admin,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
+    let music = app
+        .state
+        .read(move |c| library::load(c, id))
+        .await?
+        .is_some_and(|l| l.music);
+    if music {
+        // Its files stay on the PC; phones see them leave on their next sync.
+        crate::music::unwatch(&app, id);
+        app.cache
+            .write(move |c| Ok(c.execute("DELETE FROM music WHERE library_id = ?1", [id])?))
+            .await?;
+        app.state
+            .write(move |c| Ok(c.execute("DELETE FROM libraries WHERE id = ?1", [id])?))
+            .await?;
+        app.audit(
+            Some(caller.user.id),
+            caller.client.ip,
+            "library_removed",
+            id.to_string(),
+        )
+        .await;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     if app
         .state
         .read(move |c| crate::private::group_of_library(c, id))
@@ -1342,7 +1383,12 @@ async fn rescan_library(
         .ok_or_else(|| AppError::not_found("No such library."))?;
     let a = app.clone();
     tokio::spawn(async move {
-        if let Err(e) = scanner::full_scan(&a, &lib).await {
+        let r = if lib.music {
+            crate::music::index(&a, &lib).await
+        } else {
+            scanner::full_scan(&a, &lib).await
+        };
+        if let Err(e) = r {
             tracing::warn!("rescan {}: {e:#}", lib.name);
         }
     });
@@ -1354,8 +1400,11 @@ fn admin_user(c: &rusqlite::Connection, u: &auth::UserRow) -> anyhow::Result<Adm
         c.query_row("SELECT created_at FROM users WHERE id = ?1", [u.id], |r| {
             r.get(0)
         })?;
-    let mut st =
-        c.prepare("SELECT library_id FROM library_grants WHERE user_id = ?1 ORDER BY library_id")?;
+    // Photo libraries: who syncs a music library is chosen under Settings → Music sync.
+    let mut st = c.prepare(
+        "SELECT g.library_id FROM library_grants g JOIN libraries l ON l.id = g.library_id
+         WHERE g.user_id = ?1 AND l.kind = 'photos' ORDER BY g.library_id",
+    )?;
     let library_ids = st
         .query_map([u.id], |r| r.get(0))?
         .collect::<Result<Vec<i64>, _>>()?;
@@ -1406,6 +1455,12 @@ pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Lib
     let p = std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p);
     let libs = app.state.read(library::all).await?;
     if let Some(lib) = libs.iter().find(|l| p.starts_with(&l.path)) {
+        if lib.music {
+            return Err(AppError::bad(format!(
+                "That folder is in \"{}\", a music library. Pick a photo folder.",
+                lib.name
+            )));
+        }
         if !lib.writable {
             return Err(AppError::bad(format!(
                 "That folder is in \"{}\", which is read-only. Make it writable under Libraries, or pick another folder.",
@@ -1431,6 +1486,7 @@ pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Lib
         name: String::new(),
         path: p.display().to_string(),
         writable: true,
+        music: false,
     };
     let path = validate_new_library(app, &nl).await?;
     Ok((insert_library(app, &nl, path).await?, template))
@@ -1655,7 +1711,12 @@ async fn patch_user(
                 }
             }
             if let Some(libs) = p.library_ids {
-                tx.execute("DELETE FROM library_grants WHERE user_id = ?1", [id])?;
+                // Music grants are kept: they're set under Settings → Music sync.
+                tx.execute(
+                    "DELETE FROM library_grants WHERE user_id = ?1
+                       AND library_id NOT IN (SELECT id FROM libraries WHERE kind = 'music')",
+                    [id],
+                )?;
                 for l in libs {
                     tx.execute(
                         "INSERT OR IGNORE INTO library_grants(user_id, library_id) VALUES (?1, ?2)",
@@ -1805,6 +1866,9 @@ async fn put_settings(
     if thumbs_changed {
         scanner::bump_thumb_gen(&app).await?;
     }
+    if old.music_sync != s.music_sync {
+        crate::music::switched(&app, s.music_sync);
+    }
     app.audit(
         Some(caller.user.id),
         caller.client.ip,
@@ -1875,20 +1939,38 @@ fn pair_code_text() -> String {
     format!("{}-{}", &s[..4], &s[4..])
 }
 
+#[derive(Deserialize)]
+struct PairCodeQ {
+    /// `trueform`: a code for Trueform's music sync; otherwise Cloudform's app.
+    #[serde(default)]
+    app: Option<String>,
+}
+
+/// Where Trueform's app comes from (Cloudform carries only its own).
+const TRUEFORM_APP_URL: &str = "https://github.com/rockenrooster/trueform/releases/latest";
+
 async fn pair_code(
     State(app): S,
     Web(caller): Web,
+    Query(q): Query<PairCodeQ>,
     headers: HeaderMap,
 ) -> ApiResult<Json<PairCode>> {
+    let trueform = q.app.as_deref() == Some("trueform");
+    if trueform && !app.settings().music_sync {
+        return Err(AppError::bad(
+            "Turn on Music sync first (Settings → Music sync).",
+        ));
+    }
     let code = pair_code_text();
     let expires_at = now_ms() + 5 * 60_000;
     let (h, uid) = (hash_token(&code.replace('-', "")), caller.user.id);
+    let kind = if trueform { "trueform" } else { "cloudform" };
     app.state
         .write(move |c| {
             c.execute("DELETE FROM pairing_codes WHERE expires_at < ?1", [now_ms()])?;
             c.execute(
-                "INSERT INTO pairing_codes(code_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
-                params![h, uid, now_ms(), expires_at],
+                "INSERT INTO pairing_codes(code_hash, user_id, created_at, expires_at, app) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![h, uid, now_ms(), expires_at, kind],
             )?;
             Ok(())
         })
@@ -1896,13 +1978,17 @@ async fn pair_code(
     let server_url = net::link_base_url(&app, &headers, &caller.client);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let pair_url = format!(
-        "cloudform://pair?server={}&code={}",
+        "{kind}://pair?server={}&code={}",
         enc(&server_url),
         enc(&code)
     );
     Ok(Json(PairCode {
         qr_svg: mfa::qr_svg(&pair_url),
-        app_url: format!("{server_url}/app"),
+        app_url: if trueform {
+            TRUEFORM_APP_URL.into()
+        } else {
+            format!("{server_url}/app")
+        },
         code,
         expires_at,
         pair_url,
@@ -1915,15 +2001,20 @@ async fn create_device(
     user_id: i64,
     d: DeviceHello,
     ip: std::net::IpAddr,
+    kind: String,
 ) -> ApiResult<PairResponse> {
     let token = random_token(32);
     let th = hash_token(&token);
     let s = app.settings();
-    // The account's own backup folder, else its group's, else the server's default.
-    let (lib, template) = app
-        .state
-        .read(move |c| crate::groups::backup_dest(c, user_id, &s))
-        .await?;
+    // The account's own backup folder, else its group's, else the server's default. Trueform
+    // phones only sync music: they never back up.
+    let (lib, template) = if kind == "trueform" {
+        (None, String::new())
+    } else {
+        app.state
+            .read(move |c| crate::groups::backup_dest(c, user_id, &s))
+            .await?
+    };
     let name: String = if d.name.trim().is_empty() {
         "Phone".into()
     } else {
@@ -1937,9 +2028,9 @@ async fn create_device(
         .state
         .write(move |c| {
             c.execute(
-                "INSERT INTO devices(user_id, name, platform, token_hash, app_version, app_version_code, dest_library_id, dest_template, created_at, last_seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![user_id, n2, platform, th, d.app_version, d.app_version_code, lib, template, now_ms()],
+                "INSERT INTO devices(user_id, name, platform, token_hash, app_version, app_version_code, dest_library_id, dest_template, created_at, last_seen_at, app)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                params![user_id, n2, platform, th, d.app_version, d.app_version_code, lib, template, now_ms(), kind],
             )?;
             let id = c.last_insert_rowid();
             let u = auth::load_user(c, user_id)?.ok_or_else(|| anyhow::anyhow!("user"))?;
@@ -1971,29 +2062,29 @@ async fn pair(
         .map(|c| c.to_ascii_uppercase())
         .collect();
     let h = hash_token(&normalized);
-    let user_id = app
+    let found = app
         .state
         .write(move |c| {
-            let row: Option<(i64, i64, Option<i64>)> = c
+            let row: Option<(i64, i64, Option<i64>, String)> = c
                 .query_row(
-                    "SELECT user_id, expires_at, used_at FROM pairing_codes WHERE code_hash = ?1",
+                    "SELECT user_id, expires_at, used_at, app FROM pairing_codes WHERE code_hash = ?1",
                     [&h],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
             match row {
-                Some((uid, exp, None)) if exp > now_ms() => {
+                Some((uid, exp, None, kind)) if exp > now_ms() => {
                     c.execute(
                         "UPDATE pairing_codes SET used_at = ?2 WHERE code_hash = ?1",
                         params![h, now_ms()],
                     )?;
-                    Ok(Some(uid))
+                    Ok(Some((uid, kind)))
                 }
                 _ => Ok(None),
             }
         })
         .await?;
-    let Some(user_id) = user_id else {
+    let Some((user_id, kind)) = found else {
         app.limiter.fail(&key);
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,
@@ -2003,7 +2094,7 @@ async fn pair(
     };
     app.limiter.ok(&key);
     Ok(Json(
-        create_device(&app, user_id, req.device, client.ip).await?,
+        create_device(&app, user_id, req.device, client.ip, kind).await?,
     ))
 }
 
@@ -2022,11 +2113,12 @@ fn device_info(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceInfo> {
         revoked: r.get::<_, Option<i64>>(10)?.is_some(),
         dest_library_id: r.get(11)?,
         dest_template: r.get(12)?,
+        app: r.get(13)?,
     })
 }
 
 const DEVICE_COLS: &str = "d.id, d.name, d.platform, u.display_name, d.app_version, d.app_version_code, d.created_at, d.last_seen_at,
-  d.last_backup_at, (SELECT COUNT(*) FROM ledger l WHERE l.device_id = d.id), d.revoked_at, d.dest_library_id, d.dest_template";
+  d.last_backup_at, (SELECT COUNT(*) FROM ledger l WHERE l.device_id = d.id), d.revoked_at, d.dest_library_id, d.dest_template, d.app";
 
 async fn devices(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<DeviceInfo>>> {
     let (uid, admin) = (caller.user.id, caller.user.is_admin);
@@ -2050,7 +2142,7 @@ async fn load_device(app: &Arc<App>, id: i64) -> ApiResult<(DeviceInfo, i64)> {
             Ok(c.query_row(
                 &format!("SELECT {DEVICE_COLS}, d.user_id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1"),
                 [id],
-                |r| Ok((device_info(r)?, r.get::<_, i64>(13)?)),
+                |r| Ok((device_info(r)?, r.get::<_, i64>(14)?)),
             )
             .optional()?)
         })

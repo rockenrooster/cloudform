@@ -258,7 +258,7 @@ fn tree_size(p: &std::path::Path) -> u64 {
 
 /// Moves one file or folder to the Trash folder on its own drive. Returns the Trash entry, or
 /// None when it was already gone.
-async fn trash_one(
+pub(crate) async fn trash_one(
     app: &Arc<App>,
     lib: &Library,
     rel: &str,
@@ -375,7 +375,7 @@ async fn not_theirs(
 
 /// Paths at or below `rel` that `user` added: uploads committed by one of their phones, or
 /// browser uploads of theirs.
-async fn added_by(
+pub(crate) async fn added_by(
     app: &Arc<App>,
     lib_id: i64,
     user: i64,

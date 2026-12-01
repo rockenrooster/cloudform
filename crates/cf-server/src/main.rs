@@ -18,6 +18,7 @@ mod library;
 mod library_api;
 mod media;
 mod mfa;
+mod music;
 mod net;
 mod private;
 mod scanner;
@@ -344,6 +345,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     );
     private::startup(&app).await;
     scanner::start(&app);
+    music::start(&app);
     tasks::start(&app);
     tls::start(&app);
     if supervised {

@@ -47,6 +47,8 @@ export interface ServerInfo {
 	/** True when the caller is on the home network or VPN. */
 	home: boolean;
 	min_app_version_code: number;
+	/** Music sync for Trueform phones is on (Settings → Music sync). */
+	music_sync?: boolean;
 }
 
 export interface HealthPing {
@@ -86,6 +88,8 @@ export interface NewLibrary {
 	/** Absolute folder path on the PC. */
 	path: string;
 	writable: boolean;
+	/** A music library for Trueform phones: never shown in Photos. */
+	music?: boolean;
 }
 
 export interface SetupRequest {
@@ -356,6 +360,8 @@ export interface DeviceInfo {
 	dest_library_id: number | null;
 	/** Folder template, e.g. `{year}` or `{year}/{month}`. Tokens: year, month, device, source. */
 	dest_template: string;
+	/** `cloudform` (photo backup) or `trueform` (music sync only). */
+	app?: string;
 }
 
 export interface DevicePatch {
@@ -780,6 +786,51 @@ export interface Settings {
 	rescan_hour: number;
 	albums_move_by_default: boolean;
 	https: HttpsSettings;
+	/** Music sync for Trueform phones. */
+	music_sync: boolean;
+}
+
+// ---- Music sync (Settings → Music sync) -------------------------------------
+
+export interface MusicStatus {
+	files: number;
+	bytes: number;
+	/** Files waiting to be copied to the phone. */
+	waiting: number;
+	/** Changes on the phone waiting for its owner's decision. */
+	decisions: number;
+	last_sync: number;
+	reported_at: number;
+}
+
+export interface MusicLibraryAdmin {
+	id: number;
+	name: string;
+	path: string;
+	writable: boolean;
+	online: boolean;
+	files: number;
+	bytes: number;
+	/** Files still being read for their checksum. */
+	indexing: number;
+	/** Accounts besides admins that may sync it. */
+	account_ids: number[];
+}
+
+export interface MusicPhone {
+	device_id: number;
+	name: string;
+	owner: string;
+	last_seen_at: number | null;
+	revoked: boolean;
+	status: MusicStatus | null;
+}
+
+export interface MusicAdmin {
+	enabled: boolean;
+	libraries: MusicLibraryAdmin[];
+	phones: MusicPhone[];
+	accounts: { id: number; name: string }[];
 }
 
 /** Who holds the HTTPS certificate: a reverse proxy in front of Cloudform, or Cloudform itself. */

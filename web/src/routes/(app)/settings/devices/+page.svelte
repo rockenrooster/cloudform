@@ -88,19 +88,26 @@
 							{#if me.user.is_admin && d.owner !== me.user.username}<span class="badge">{d.owner}</span>{/if}
 							{#if d.revoked}<span class="badge badge-error">Revoked</span>{/if}
 							{#if quiet(d)}<span class="badge badge-warn">Quiet for {Math.floor((Date.now() - d.last_seen_at!) / 86_400_000)} days</span>{/if}
-							{#if !d.revoked && d.app_version_code < minCode}<span class="badge badge-warn">Update the app</span>{/if}
+							{#if !d.revoked && d.app !== 'trueform' && d.app_version_code < minCode}<span class="badge badge-warn">Update the app</span>{/if}
 						</p>
+						{#if d.app === 'trueform'}
+							<p class="hint mt-0.5">Seen {ago(d.last_seen_at)} · Trueform {d.app_version}</p>
+							<p class="mt-1 flex items-center gap-1.5 text-label text-muted">
+								<Icon name="music" size={14} /> Syncs music only (<a class="text-primary" href="/settings/music">Settings → Music sync</a>)
+							</p>
+						{:else}
 						<p class="hint mt-0.5">
 							Seen {ago(d.last_seen_at)} · last backup {ago(d.last_backup_at)} · {fmtNum(d.backed_up_count)} backed up · app {d.app_version}
 						</p>
 						<p class="mt-1 flex items-center gap-1.5 text-label text-muted">
 							<Icon name="folder" size={14} /> Backs up to <span class="font-code text-text">{libName(d.dest_library_id)}\{d.dest_template.replaceAll('/', '\\')}</span>
 						</p>
+						{/if}
 					</div>
 					{#if !d.revoked}
 						<div class="flex items-center gap-1">
 							<button type="button" class="icon-btn" aria-label="Rename {d.name}" title="Rename" onclick={() => rename(d)}><Icon name="pencil" size={18} /></button>
-							<button type="button" class="icon-btn" aria-label="Backup folder for {d.name}" title="Backup folder" onclick={() => editDest(d)}><Icon name="folder" size={18} /></button>
+							{#if d.app !== 'trueform'}<button type="button" class="icon-btn" aria-label="Backup folder for {d.name}" title="Backup folder" onclick={() => editDest(d)}><Icon name="folder" size={18} /></button>{/if}
 							<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 							<button type="button" class="icon-btn text-danger" aria-label="Revoke {d.name}" title="Revoke" onclick={() => revoke(d)}><Icon name="x-circle" size={18} /></button>
 						</div>

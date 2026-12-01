@@ -17,6 +17,8 @@ pub struct Library {
     pub path: PathBuf,
     pub writable: bool,
     pub marker_id: String,
+    /// A music library for Trueform phones (music.rs): the photo scanner never reads it.
+    pub music: bool,
 }
 
 impl Library {
@@ -115,18 +117,29 @@ pub fn human_bytes(b: u64) -> String {
 
 pub fn load(c: &Connection, id: i64) -> Result<Option<Library>> {
     Ok(c.query_row(
-        "SELECT id, name, path, writable, marker_id FROM libraries WHERE id = ?1",
+        "SELECT id, name, path, writable, marker_id, kind FROM libraries WHERE id = ?1",
         [id],
         row,
     )
     .optional()?)
 }
 
+/// Every library, photo and music ones.
 pub fn all(c: &Connection) -> Result<Vec<Library>> {
     let mut st =
-        c.prepare("SELECT id, name, path, writable, marker_id FROM libraries ORDER BY id")?;
+        c.prepare("SELECT id, name, path, writable, marker_id, kind FROM libraries ORDER BY id")?;
     let rows = st.query_map([], row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// The photo libraries: what the scanner, backups and the photo views use.
+pub fn photos(c: &Connection) -> Result<Vec<Library>> {
+    Ok(all(c)?.into_iter().filter(|l| !l.music).collect())
+}
+
+/// The music libraries (Settings → Music sync).
+pub fn music(c: &Connection) -> Result<Vec<Library>> {
+    Ok(all(c)?.into_iter().filter(|l| l.music).collect())
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
@@ -136,6 +149,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
         path: PathBuf::from(r.get::<_, String>(2)?),
         writable: r.get(3)?,
         marker_id: r.get(4)?,
+        music: r.get::<_, String>(5)? == "music",
     })
 }
 
