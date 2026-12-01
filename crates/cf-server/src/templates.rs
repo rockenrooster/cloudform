@@ -100,7 +100,7 @@ const MESSAGE: &str = r##"{% extends "base" %}
 const APP: &str = r##"{% extends "base" %}
 {% block body %}
 <div class="center"><div class="card">
-  <h1>Get the {{ server }} app</h1>
+  <h1>Get the Cloudform app</h1>
   {% if rel %}
   <p>Cloudform {{ rel.version_name }} for Android · {{ size }}</p>
   <a class="btn btn-primary" href="/app/cloudform-{{ rel.version_name }}.apk">Download the app</a>
@@ -244,7 +244,7 @@ pub fn app_page(server: &str, rel: Option<&AppRelease>) -> String {
     render(
         "app",
         context! {
-            title => format!("Get the {server} app"), server,
+            title => "Get the Cloudform app", server,
             rel => rel.map(|r| context! { version_name => r.version_name.clone() }),
             size => rel.map(|r| human_size(r.size)),
         },

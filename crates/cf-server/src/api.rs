@@ -131,7 +131,11 @@ async fn needs_setup(app: &Arc<App>) -> ApiResult<bool> {
 async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<ServerInfo>> {
     Ok(Json(ServerInfo {
         server_id: app.server_id.clone(),
-        name: app.settings().server_name,
+        name: if client.home {
+            app.settings().server_name
+        } else {
+            "Cloudform".into()
+        },
         version: VERSION.into(),
         api: API_VERSION,
         needs_setup: needs_setup(&app).await?,
