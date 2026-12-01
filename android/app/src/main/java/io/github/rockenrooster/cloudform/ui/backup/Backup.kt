@@ -63,6 +63,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -70,6 +71,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -393,22 +395,18 @@ fun PhoneScreen() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
     var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reload by remember { mutableIntStateOf(0) }
     val selection = remember { mutableStateMapOf<String, Boolean>() }
-    var busy by remember { mutableStateOf<String?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var confirm by remember { mutableStateOf<List<PhoneItem>?>(null) }
-    var pendingDelete by remember { mutableStateOf<List<PhoneItem>>(emptyList()) }
+    val freeUp = rememberFreeUp(onFreed = {
+        selection.clear()
+        reload++
+    })
 
     LaunchedEffect(reload) {
-        val list = withContext(Dispatchers.IO) { runCatching { PhoneMedia.phoneItems(ctx, g.settings.buckets) }.getOrDefault(emptyList()) }
-        val flags = withContext(Dispatchers.IO) {
-            runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.localId }) } }.getOrDefault(emptyList())
-        }
-        backedUp = list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
+        val (list, done) = loadPhoneItems(ctx, g.settings.buckets)
+        backedUp = done
         items = list
     }
     // A backup pass just ended: what's backed up may have changed.
@@ -422,48 +420,6 @@ fun PhoneScreen() {
     val selecting = selection.isNotEmpty()
     fun pickAll() = freeable.forEach { selection[it.localId] = true }
 
-    val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-        if (r.resultCode == Activity.RESULT_OK) {
-            message = "Freed ${formatBytes(pendingDelete.sumOf { it.size })} on this phone. Your PC keeps its copies."
-            selection.clear()
-            reload++
-        } else {
-            message = "Nothing was deleted."
-        }
-    }
-
-    fun verifyAndDelete(chosen: List<PhoneItem>) {
-        busy = "Checking with your PC that it still has these…"
-        message = null
-        scope.launch {
-            try {
-                val verified = g.core.verifyForFreeUp(chosen.map { it.localId }).toSet()
-                val ok = chosen.filter { it.localId in verified }
-                val kept = chosen.size - ok.size
-                if (ok.isEmpty()) {
-                    message = "Your PC couldn't confirm these files yet, so nothing was deleted."
-                } else {
-                    pendingDelete = ok
-                    if (kept > 0) message = "${plural(kept, "file")} couldn't be confirmed on your PC, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
-                    val request = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
-                    deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                }
-            } catch (e: FfiException) {
-                g.session.check(e)
-                message = e.plain()
-            } finally {
-                busy = null
-            }
-        }
-    }
-
-    fun open(item: PhoneItem) {
-        val view = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { ctx.startActivity(view) }.onFailure { Toast.makeText(ctx, "No app on this phone can open it.", Toast.LENGTH_SHORT).show() }
-    }
-
     BackHandler(selecting) { selection.clear() }
     Scaffold(
         topBar = {
@@ -471,79 +427,176 @@ fun PhoneScreen() {
                 TopAppBar(
                     title = { Text("On this phone") },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                    actions = { TextButton(enabled = freeable.isNotEmpty() && busy == null, onClick = ::pickAll) { Text("Free up space") } },
+                    actions = { TextButton(enabled = freeable.isNotEmpty() && freeUp.busy == null, onClick = ::pickAll) { Text("Free up space") } },
                 )
             } else {
-                TopAppBar(
-                    title = { Text("${grouped(picked.size.toLong())} selected") },
-                    navigationIcon = { IconButton(onClick = { selection.clear() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                    actions = {
-                        val all = picked.size >= freeable.size
-                        TextButton(onClick = { if (all) selection.clear() else pickAll() }) { Text(if (all) "Select none" else "Select all") }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                )
+                PickingBar(picked.size, all = picked.size >= freeable.size, onClear = { selection.clear() }, onAll = ::pickAll)
             }
         },
         bottomBar = {
             if (selecting) {
-                Surface(tonalElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(Tokens.Space.md)) {
-                        Text(
-                            "Deletes only the phone copies your PC confirms it still has. Android asks once to confirm.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(
-                            enabled = picked.isNotEmpty() && busy == null,
-                            onClick = { confirm = picked },
-                            modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.sm),
-                        ) { Text("Free up ${formatBytes(picked.sumOf { it.size })}") }
-                    }
+                PickingActions {
+                    Button(
+                        enabled = picked.isNotEmpty() && freeUp.busy == null,
+                        onClick = { freeUp.ask(picked) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Free up ${formatBytes(picked.sumOf { it.size })}") }
                 }
             }
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
-            busy?.let { Notice(it, modifier = Modifier.padding(Tokens.Space.md)) }
-            message?.let { Notice(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
+            freeUp.Notices()
             when {
                 items == null -> Loading()
                 g.settings.buckets.isEmpty() -> StateMessage(Icons.Outlined.Folder, "No phone folders chosen", "Choose which folders back up first.", action = "Choose folders") { nav.navigate("phone-folders") }
                 list.isEmpty() -> StateMessage(Icons.Outlined.PhoneAndroid, "Nothing here", "The folders you chose have no photos or videos.")
                 else -> {
-                    Text(
+                    Summary(
                         listOfNotNull(
                             plural(list.size, "photo or video", "photos and videos"),
                             "${grouped(freeable.size.toLong())} backed up",
                             freeable.takeIf { it.isNotEmpty() }?.let { "${formatBytes(it.sumOf { i -> i.size })} can be freed" },
                         ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
                     )
-                    PhoneGrid(list, layout, backedUp, selection, onOpen = ::open)
+                    PhoneGrid(
+                        list, layout, backedUp, selection,
+                        canPick = { it.localId in backedUp },
+                        cantPick = "Not backed up yet, so it stays on this phone.",
+                        onOpen = { openOnPhone(ctx, it) },
+                    )
                 }
             }
         }
     }
+}
 
-    confirm?.let { chosen ->
+/** The phone's items in [buckets] (newest first) and which of them are on the PC. */
+internal suspend fun loadPhoneItems(ctx: Context, buckets: Set<String>): Pair<List<PhoneItem>, Set<String>> = withContext(Dispatchers.IO) {
+    val g = ctx.graph
+    val list = runCatching { PhoneMedia.phoneItems(ctx, buckets) }.getOrDefault(emptyList())
+    val flags = runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.localId }) } }.getOrDefault(emptyList())
+    list to list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
+}
+
+/** Opens a phone photo or video in the phone's own viewer. */
+internal fun openOnPhone(ctx: Context, item: PhoneItem) {
+    val view = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { ctx.startActivity(view) }.onFailure { Toast.makeText(ctx, "No app on this phone can open it.", Toast.LENGTH_SHORT).show() }
+}
+
+/** A quiet line of totals over a phone grid. It stays while picking, so the grid never jumps. */
+@Composable
+internal fun Summary(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
+    )
+}
+
+/** The top bar while phone photos are picked: how many, clear, and select all (or none). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PickingBar(count: Int, all: Boolean, onClear: () -> Unit, onAll: () -> Unit) {
+    TopAppBar(
+        title = { Text("${grouped(count.toLong())} selected") },
+        navigationIcon = { IconButton(onClick = onClear) { Icon(Icons.Filled.Close, "Clear selection") } },
+        actions = { TextButton(onClick = { if (all) onClear() else onAll() }) { Text(if (all) "Select none" else "Select all") } },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    )
+}
+
+/** The bar under picked phone photos: what freeing does, then the buttons. */
+@Composable
+internal fun PickingActions(content: @Composable () -> Unit) {
+    Surface(tonalElevation = 3.dp) {
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(Tokens.Space.md),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
+        ) { content() }
+    }
+}
+
+/**
+ * Freeing phone space: confirm, let the PC check it still has each file, then Android's own delete
+ * prompt. Only copies the PC confirms are removed; the PC keeps everything.
+ */
+@Stable
+internal class FreeUp {
+    var busy by mutableStateOf<String?>(null)
+    var message by mutableStateOf<String?>(null)
+    var asking by mutableStateOf<List<PhoneItem>?>(null)
+
+    fun ask(chosen: List<PhoneItem>) {
+        asking = chosen
+    }
+
+    @Composable
+    fun Notices() {
+        busy?.let { Notice(it, modifier = Modifier.padding(Tokens.Space.md)) }
+        message?.let { Notice(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
+    }
+}
+
+@Composable
+internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
+    val ctx = LocalContext.current
+    val g = ctx.graph
+    val scope = rememberCoroutineScope()
+    val f = remember { FreeUp() }
+    val freed by rememberUpdatedState(onFreed)
+    var pending by remember { mutableStateOf<List<PhoneItem>>(emptyList()) }
+    val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            f.message = "Freed ${formatBytes(pending.sumOf { it.size })} on this phone. Your PC keeps its copies."
+            freed()
+        } else {
+            f.message = "Nothing was deleted."
+        }
+    }
+    f.asking?.let { chosen ->
         DangerConfirm(
             title = "Free up ${formatBytes(chosen.sumOf { it.size })}?",
             text = "Deletes ${plural(chosen.size, "file")} from this phone. Your PC checks each one first: " +
                 "only copies it confirms are removed here, and your PC keeps everything.",
             confirm = "Check and free up",
             onConfirm = {
-                confirm = null
-                verifyAndDelete(chosen)
+                f.asking = null
+                f.busy = "Checking with your PC that it still has these…"
+                f.message = null
+                scope.launch {
+                    try {
+                        val verified = g.core.verifyForFreeUp(chosen.map { it.localId }).toSet()
+                        val ok = chosen.filter { it.localId in verified }
+                        val kept = chosen.size - ok.size
+                        if (ok.isEmpty()) {
+                            f.message = "Your PC couldn't confirm these files yet, so nothing was deleted."
+                        } else {
+                            pending = ok
+                            if (kept > 0) f.message = "${plural(kept, "file")} couldn't be confirmed on your PC, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
+                            val request = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
+                            deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                        }
+                    } catch (e: FfiException) {
+                        g.session.check(e)
+                        f.message = e.plain()
+                    } finally {
+                        f.busy = null
+                    }
+                }
             },
-            onDismiss = { confirm = null },
+            onDismiss = { f.asking = null },
         )
     }
+    return f
 }
 
 /** Month sections over the phone's items (newest first, as [PhoneMedia.phoneItems] sorts them). */
-private fun phoneLayout(items: List<PhoneItem>): TimelineLayout {
+internal fun phoneLayout(items: List<PhoneItem>): TimelineLayout {
     val zone = ZoneId.systemDefault()
     val months = ArrayList<MonthCount>()
     var key = ""
@@ -561,13 +614,18 @@ private fun phoneLayout(items: List<PhoneItem>): TimelineLayout {
     return TimelineLayout(months)
 }
 
-/** The phone's grid: only backed-up items can be picked (the rest are dimmed while picking). */
+/**
+ * A grid of phone photos with backed-up marks and the gallery's gestures. Only [canPick] ones can be
+ * picked (the rest are dimmed while picking; tapping one says [cantPick]).
+ */
 @Composable
-private fun PhoneGrid(
+internal fun PhoneGrid(
     list: List<PhoneItem>,
     layout: TimelineLayout,
     backedUp: Set<String>,
     selection: MutableMap<String, Boolean>,
+    canPick: (PhoneItem) -> Boolean,
+    cantPick: String,
     onOpen: (PhoneItem) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -578,6 +636,7 @@ private fun PhoneGrid(
     var width by remember { mutableIntStateOf(1080) }
     val px = cellPx(width, columns)
     val selecting = selection.isNotEmpty()
+    val pick by rememberUpdatedState(canPick)
     Box(Modifier.fillMaxSize().clipToBounds()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
@@ -588,7 +647,7 @@ private fun PhoneGrid(
             modifier = Modifier.fillMaxSize().onSizeChanged { width = it.width }
                 .pinchColumns(pinch)
                 .dragSelect(state, selection, haptics, layout to backedUp) { i ->
-                    if (layout.isHeader(i)) null else list.getOrNull(layout.itemOfEntry(i))?.localId?.takeIf { it in backedUp }
+                    if (layout.isHeader(i)) null else list.getOrNull(layout.itemOfEntry(i))?.takeIf(pick)?.localId
                 }
                 .pinchScale(pinch),
         ) {
@@ -601,25 +660,25 @@ private fun PhoneGrid(
                 val m = layout.monthOfEntry(entry)
                 if (layout.starts[m] == entry) {
                     val end = if (m + 1 < layout.starts.size) layout.itemStarts[m + 1] else layout.totalItems
-                    val month = list.subList(layout.itemStarts[m], end).filter { it.localId in backedUp }
+                    val month = list.subList(layout.itemStarts[m], end).filter(canPick)
                     val all = month.isNotEmpty() && month.all { selection.containsKey(it.localId) }
                     SectionHeader(layout.labels[m], picked = if (selecting && month.isNotEmpty()) all else null) {
                         if (all) month.forEach { selection.remove(it.localId) } else month.forEach { selection[it.localId] = true }
                     }
                 } else {
                     val item = list[layout.itemOfEntry(entry)]
-                    val done = item.localId in backedUp
+                    val ok = canPick(item)
                     PhoneCell(
-                        item, done, px, selecting,
+                        item, item.localId in backedUp, px, selecting, ok,
                         selected = selection.containsKey(item.localId),
                         onClick = {
                             when {
                                 !selecting -> onOpen(item)
-                                done -> if (selection.remove(item.localId) == null) selection[item.localId] = true
-                                else -> Toast.makeText(ctx, "Not backed up yet, so it stays on this phone.", Toast.LENGTH_SHORT).show()
+                                ok -> if (selection.remove(item.localId) == null) selection[item.localId] = true
+                                else -> Toast.makeText(ctx, cantPick, Toast.LENGTH_SHORT).show()
                             }
                         },
-                        onLongClick = if (done) ({ selection[item.localId] = true }) else null,
+                        onLongClick = if (ok) ({ selection[item.localId] = true }) else null,
                     )
                 }
             }
@@ -635,6 +694,7 @@ private fun PhoneCell(
     done: Boolean,
     px: Int,
     selecting: Boolean,
+    canPick: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
@@ -646,8 +706,8 @@ private fun PhoneCell(
             .combinedClickable(interactionSource = null, indication = PhotoPress, hapticFeedbackEnabled = false, onLongClick = onLongClick, onClick = onClick)
             .semantics {
                 contentDescription = (if (item.isVideo) "Video" else "Photo") + ", " + formatDay(item.takenAt, null) +
-                    if (done) ", backed up" else ", not backed up yet"
-                if (selecting && done) this.selected = selected
+                    if (done) ", backed up" else ", not backed up"
+                if (selecting && canPick) this.selected = selected
             },
     ) {
         AsyncImage(LocalThumb(item.uri, px), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -659,13 +719,13 @@ private fun PhoneCell(
                 tint = Color.White,
             )
         }
-        if (selecting && !done) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))) // can't be picked
+        if (selecting && !canPick) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
         Icon(
             if (done) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
             null,
             Modifier.align(Alignment.BottomEnd).padding(Tokens.Space.xs).size(20.dp),
             tint = if (done) extra.success else Color.White,
         )
-        if (selecting && done) SelectionMark(selected, Modifier.align(Alignment.TopStart))
+        if (selecting && canPick) SelectionMark(selected, Modifier.align(Alignment.TopStart))
     }
 }

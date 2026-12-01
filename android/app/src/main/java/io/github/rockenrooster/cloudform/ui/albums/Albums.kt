@@ -119,9 +119,16 @@ fun AlbumsScreen(padding: PaddingValues) {
     }
     Scaffold(
         modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
-        topBar = { TopAppBar(title = { Text("Albums") }) },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = { nav.navigate("albums/new") }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New album") })
+        topBar = {
+            TopAppBar(
+                title = { Text("Albums") },
+                actions = {
+                    TextButton(onClick = { nav.navigate("albums/new") }) {
+                        Icon(Icons.Outlined.Add, null)
+                        Text(" New album")
+                    }
+                },
+            )
         },
     ) { pad ->
         when (val s = state) {
@@ -130,14 +137,14 @@ fun AlbumsScreen(padding: PaddingValues) {
             is Load.Ready -> if (s.value.isEmpty()) {
                 StateMessage(
                     Icons.Outlined.PhotoAlbum, "No albums yet",
-                    "Make one here, in the web app, or by creating a subfolder in a year folder on your PC.",
+                    "Make one with New album above, in the web app, or by creating a subfolder in a year folder on your PC.",
                     Modifier.padding(pad),
                 )
             } else {
                 PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(160.dp),
-                        contentPadding = PaddingValues(Tokens.Space.md, Tokens.Space.sm, Tokens.Space.md, 96.dp),
+                        contentPadding = PaddingValues(Tokens.Space.md, Tokens.Space.sm, Tokens.Space.md, Tokens.Space.xl),
                         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg),
                         modifier = Modifier.fillMaxSize(),

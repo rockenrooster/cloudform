@@ -25,9 +25,28 @@ import java.io.FileNotFoundException
 /** A phone folder (MediaStore bucket). */
 data class Bucket(val id: String, val name: String, val path: String, val count: Int, val cover: Uri?)
 
-/** A photo or video on this phone. `localId` is its content URI, the id the core knows it by. */
-data class PhoneItem(val uri: Uri, val isVideo: Boolean, val takenAt: Long, val size: Long, val name: String) {
+/**
+ * A photo or video on this phone. `localId` is its content URI, the id the core knows it by.
+ * [takenAt] is for showing (date taken, else last changed); [dateTaken] is MediaStore's own.
+ */
+data class PhoneItem(
+    val uri: Uri,
+    val isVideo: Boolean,
+    val takenAt: Long,
+    val size: Long,
+    val name: String,
+    val mime: String? = null,
+    val modifiedAt: Long = 0,
+    val dateTaken: Long? = null,
+    val sourceDir: String? = null,
+) {
     val localId: String get() = uri.toString()
+
+    /** For the backup queue, the same as a scan would queue it (its folder picks its place on the PC). */
+    fun toLocal() = LocalMedia(
+        localId = localId, name = name.ifEmpty { "unnamed" }, size = size.toULong(), modifiedAt = modifiedAt,
+        takenAt = dateTaken, mime = mime, sourceDir = sourceDir,
+    )
 }
 
 enum class MediaAccess { Full, Partial, None }
@@ -77,7 +96,8 @@ object PhoneMedia {
                 while (c.moveToNext()) {
                     val bucket = c.getString(2) ?: continue
                     val acc = map.getOrPut(bucket) {
-                        Acc(c.getString(3) ?: "Unnamed", (c.getString(4) ?: "").trimEnd('/'), 0, itemUri(volume, c.getLong(0), c.getInt(1)))
+                        val path = (c.getString(4) ?: "").trimEnd('/')
+                        Acc(c.getString(3) ?: path.substringAfterLast('/').ifEmpty { "Phone storage" }, path, 0, itemUri(volume, c.getLong(0), c.getInt(1)))
                     }
                     acc.count++
                 }
@@ -159,18 +179,26 @@ object PhoneMedia {
         for (volume in MediaStore.getExternalVolumeNames(ctx)) {
             ctx.contentResolver.query(
                 MediaStore.Files.getContentUri(volume),
-                arrayOf(FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DATE_TAKEN, FileColumns.DATE_MODIFIED, FileColumns.SIZE, FileColumns.DISPLAY_NAME),
+                arrayOf(
+                    FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DATE_TAKEN, FileColumns.DATE_MODIFIED, FileColumns.SIZE,
+                    FileColumns.DISPLAY_NAME, FileColumns.MIME_TYPE, FileColumns.RELATIVE_PATH,
+                ),
                 "$COLLECTION_TYPES AND ${FileColumns.BUCKET_ID} IN (${buckets.joinToString(",") { "?" }})",
                 buckets.toTypedArray(), null,
             )?.use { c ->
                 while (c.moveToNext()) {
                     val type = c.getInt(1)
+                    val taken = c.getLong(2).takeIf { it > 0 }
                     out += PhoneItem(
                         uri = itemUri(volume, c.getLong(0), type),
                         isVideo = type == FileColumns.MEDIA_TYPE_VIDEO,
-                        takenAt = c.getLong(2).takeIf { it > 0 } ?: (c.getLong(3) * 1000),
+                        takenAt = taken ?: (c.getLong(3) * 1000),
                         size = c.getLong(4),
                         name = c.getString(5) ?: "",
+                        mime = c.getString(6),
+                        modifiedAt = c.getLong(3) * 1000,
+                        dateTaken = taken,
+                        sourceDir = c.getString(7)?.trimEnd('/'),
                     )
                 }
             }

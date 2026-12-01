@@ -45,6 +45,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
+import io.github.rockenrooster.cloudform.R
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -213,6 +222,17 @@ fun formatDuration(ms: Long): String {
 fun describe(item: MediaItem): String {
     val kind = if (item.isVideo) "Video" + (item.durationMs?.let { ", ${formatDuration(it.toLong())}" } ?: "") else "Photo"
     return "$kind, ${formatDay(item.takenAt, item.tz)}" + if (item.favorite) ", favorite" else ""
+}
+
+/** Cloudform's mark: the launcher icon's own layers (its visible part is the middle 72 of 108 units). */
+@Composable
+fun AppMark(size: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(size * 0.27f)).background(colorResource(R.color.ic_launcher_background)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(size * 1.5f))
+    }
 }
 
 /** Fills the parent width; used for full-width buttons. */

@@ -97,6 +97,7 @@ import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.AppMark
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -188,10 +189,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg, Alignment.CenterVertically),
     ) {
-        // The launcher icon's own layers; its visible part is the middle 72 of 108 units.
-        Box(Modifier.size(104.dp).clip(RoundedCornerShape(28.dp)).background(colorResource(R.color.ic_launcher_background)), Alignment.Center) {
-            Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(156.dp))
-        }
+        AppMark(104.dp)
         Text("Cloudform", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
         Text(
             "Back up this phone to your own PC, and browse your whole library here.",

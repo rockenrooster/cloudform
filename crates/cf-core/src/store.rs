@@ -518,6 +518,19 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// "On this day": items taken on `month_day` ("MM-DD", in the photos' local time) in a year
+    /// before `before_year`, newest first.
+    pub fn on_this_day(&self, month_day: &str, before_year: i32) -> Result<Vec<ItemSummary>> {
+        let local = "(taken_at + COALESCE(tz, 0) * 60000) / 1000, 'unixepoch'";
+        let conn = self.c();
+        let mut st = conn.prepare(&format!(
+            "SELECT {COLS} FROM items WHERE strftime('%m-%d', {local}) = ?1
+             AND CAST(strftime('%Y', {local}) AS INTEGER) < ?2 ORDER BY taken_at DESC, uid"
+        ))?;
+        let rows = st.query_map(params![month_day, before_year], row_to_item)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn item(&self, uid: &str) -> Result<Option<ItemSummary>> {
         Ok(self
             .c()
@@ -660,6 +673,45 @@ mod tests {
         assert_eq!(s.queue_stats().unwrap().failed, 1);
         s.retry_failed().unwrap();
         assert_eq!(s.next_batch(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn on_this_day_matches_the_local_date_in_earlier_years() {
+        let s = Store::open_in_memory().unwrap();
+        let mk = |uid: &str, t: i64, tz: i32| ItemSummary {
+            uid: uid.into(),
+            library_id: 1,
+            path: format!("{uid}.jpg"),
+            kind: MediaKind::Image,
+            taken_at: t,
+            tz: Some(tz),
+            width: 1,
+            height: 1,
+            size: 1,
+            duration_ms: None,
+            thumbhash: None,
+            thumb_v: 1,
+            mime: "image/jpeg".into(),
+            origin_device: None,
+            favorite: false,
+        };
+        s.apply_changes(&ChangesResponse {
+            cache_id: "c1".into(),
+            reset: true,
+            items: vec![
+                mk("a", 1_732_960_800_000, 0),  // 2024-11-30 10:00
+                mk("b", 1_764_541_800_000, 60), // 2025-11-30 23:30 local (22:30 UTC)
+                mk("c", 1_764_545_400_000, 60), // 2025-12-01 00:30 local: the next day there
+                mk("d", 1_796_025_600_000, 0),  // 2026-11-30: this year
+                mk("e", 1_764_417_600_000, 0),  // 2025-11-29
+            ],
+            deleted: vec![],
+            next: 5,
+            more: false,
+        })
+        .unwrap();
+        let uids: Vec<String> = s.on_this_day("11-30", 2026).unwrap().into_iter().map(|i| i.uid).collect();
+        assert_eq!(uids, vec!["b", "a"]);
     }
 
     #[test]

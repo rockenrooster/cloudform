@@ -279,12 +279,14 @@ fun yearMarks(total: Int, years: Sequence<Pair<Int, Int>>): List<Pair<String, Fl
     return spaced
 }
 
-/** The scrubber over month sections. */
+/** The scrubber over month sections ([headerCount] rows, like the memories, come first). */
 @Composable
-fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier) = Scrubber(
-    state, layout.totalEntries, layout,
-    marks = { yearMarks(layout.totalEntries, layout.starts.indices.asSequence().map { layout.starts[it] to layout.year(it) }) },
-    labelAt = { layout.labels.getOrNull(layout.monthOfEntry(it)) ?: "" },
+fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier, headerCount: Int = 0) = Scrubber(
+    state, layout.totalEntries + headerCount, layout to headerCount,
+    marks = {
+        yearMarks(layout.totalEntries + headerCount, layout.starts.indices.asSequence().map { (layout.starts[it] + headerCount) to layout.year(it) })
+    },
+    labelAt = { layout.labels.getOrNull(layout.monthOfEntry(max(0, it - headerCount))) ?: "" },
     modifier = modifier,
 )
 

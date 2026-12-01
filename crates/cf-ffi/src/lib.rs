@@ -222,6 +222,9 @@ pub struct DeviceState {
     pub admin: bool,
     /// The server's other addresses (store them for the next `set_session`).
     pub alt_urls: Vec<String>,
+    /// Where this phone's backups go on the PC, under its backup folder: a template like
+    /// `{year}` or `{year}/{source}` (source: the phone folder's name).
+    pub backup_template: String,
 }
 
 /// Cloudform on the PC, as an admin's phone sees it.
@@ -669,6 +672,7 @@ impl CloudformCore {
             backup_blocked_reason: s.backup_blocked_reason,
             admin: s.admin,
             alt_urls: s.alt_urls,
+            backup_template: s.device.dest_template,
         })
     }
 
@@ -772,6 +776,18 @@ impl CloudformCore {
     }
 
     /// A page of the timeline, newest first.
+    /// "On this day": photos and videos taken on this month and day in earlier years, newest
+    /// first, from the listing copy (works offline).
+    pub fn on_this_day(&self, month: u32, day: u32, before_year: i32) -> R<Vec<MediaItem>> {
+        Ok(self
+            .core
+            .store
+            .on_this_day(&format!("{month:02}-{day:02}"), before_year)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
     pub fn items(&self, filter: ListFilter, offset: u64, limit: u32) -> R<Vec<MediaItem>> {
         Ok(self
             .core

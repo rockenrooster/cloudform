@@ -67,10 +67,18 @@ import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.BackupStatusScreen
 import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
+import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
 import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
 import io.github.rockenrooster.cloudform.ui.folders.FoldersScreen
+import io.github.rockenrooster.cloudform.ui.gallery.MemoriesLane
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
+import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerRequest
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
 import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
@@ -186,6 +194,10 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                     composable("backup") { BackupStatusScreen() }
                     composable("phone-folders") { PhoneFoldersScreen() }
                     composable("phone") { PhoneScreen() }
+                    composable(
+                        "phone-folder/{id}?name={name}",
+                        arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
+                    ) { e -> PhoneFolderScreen(e.arguments?.getString("id").orEmpty(), e.arguments?.getString("name").orEmpty()) }
                     composable("battery") { BatteryScreen() }
                     composable("settings") { SettingsScreen() }
                     composable("trash") { TrashScreen() }
@@ -205,6 +217,7 @@ private fun PhotosScreen(padding: PaddingValues) {
     val vm: TimelineViewModel = viewModel()
     val server = g.session.serverUrl ?: return
     val backup = rememberBackupHeadline()
+    val viewer = LocalViewer.current
     val extra = LocalExtraColors.current
     // Back on Photos (app reopened, or back from another screen): pick up what changed on the PC.
     LifecycleStartEffect(vm) {
@@ -216,7 +229,12 @@ private fun PhotosScreen(padding: PaddingValues) {
         topBar = {
             if (vm.selection.isEmpty()) {
                 TopAppBar(
-                    title = { Text("Photos") },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                            AppMark(30.dp)
+                            Text("Photos")
+                        }
+                    },
                     actions = {
                         IconButton(onClick = { nav.navigate("backup") }) {
                             Icon(
@@ -253,11 +271,21 @@ private fun PhotosScreen(padding: PaddingValues) {
                     }
                 !vm.source.loaded -> Loading()
                 else -> Box(Modifier.fillMaxSize()) {
+                    val memories = vm.memories
                     TimelineGrid(
                         vm.source, vm.selection, server,
                         modifier = Modifier.testTag("timeline"),
                         contentPadding = PaddingValues(bottom = Tokens.Space.xl),
-                    )
+                        headerCount = if (memories.isEmpty()) 0 else 1,
+                    ) {
+                        if (memories.isNotEmpty()) {
+                            fullWidth("memories") {
+                                MemoriesLane(memories, server) { m ->
+                                    viewer.open(ViewerRequest(m.items.size, m.items::getOrNull, 384) { null }, 0, null)
+                                }
+                            }
+                        }
+                    }
                     if (err != null) {
                         Banner(err, extra.warning, Modifier.padding(Tokens.Space.md)) { vm.sync() }
                     }

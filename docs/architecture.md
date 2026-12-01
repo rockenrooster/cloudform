@@ -196,6 +196,12 @@ so every path is guarded:
   before the phone's own copies go to the phone's trash. Settings → Trash on the phone lists what
   the account deleted and puts it back. Free up space removes only phone copies the PC has just
   re-verified.
+- Folders on the phone lists the PC's libraries and the phone's own folders (MediaStore buckets),
+  backed up or not. A phone folder can start or stop backing up, or picked photos in it can back
+  up on their own (queued like a scan would queue them, with their folder as `source`, so a
+  `{year}/{source}` template keeps each phone folder apart on the PC).
+- Memories ("1 year ago", "2 years ago", ...) come from the listing copy: items whose local date
+  is today's month and day in an earlier year, one card per year.
 
 ## Immich albums
 

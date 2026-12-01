@@ -2,6 +2,8 @@ package io.github.rockenrooster.cloudform.ui.gallery
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import java.time.LocalDate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -189,6 +191,10 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var syncError by mutableStateOf<String?>(null)
         private set
+    /** "On this day" in earlier years, nearest year first (empty when there's none, or while picking). */
+    var memories by mutableStateOf<List<Memory>>(emptyList())
+        private set
+
     /** Selected uids (a map used as an observable set). */
     val selection = mutableStateMapOf<String, Boolean>()
 
@@ -197,14 +203,33 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             source.reload()
+            loadMemories()
             sync()
         }
-        viewModelScope.launch { g.listingChanged.drop(1).collect { source.reload() } }
+        viewModelScope.launch {
+            g.listingChanged.drop(1).collect {
+                source.reload()
+                loadMemories()
+            }
+        }
     }
 
     /** A sync unless one finished in the last half minute (screens call this whenever they show). */
     fun refresh() {
+        if (memoriesDay != LocalDate.now()) viewModelScope.launch { loadMemories() } // a new day: new memories
         if (SystemClock.elapsedRealtime() - syncedAt > 30_000) sync()
+    }
+
+    private var memoriesDay: LocalDate? = null
+
+    private suspend fun loadMemories() {
+        if (source.filter != ListFilter(null, false, null, null)) return // only the main timeline has them
+        val today = LocalDate.now()
+        val items = withContext(Dispatchers.IO) {
+            runCatching { g.core.onThisDay(today.monthValue.toUInt(), today.dayOfMonth.toUInt(), today.year) }.getOrDefault(emptyList())
+        }
+        memoriesDay = today
+        memories = memoriesOf(items, today)
     }
 
     fun sync() {
@@ -236,6 +261,9 @@ fun TimelineGrid(
     modifier: Modifier = Modifier,
     pickMode: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /** Rows above the months (the memories); [headerCount] says how many. */
+    headerCount: Int = 0,
+    header: LazyGridScope.() -> Unit = {},
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val settings = ctx.graph.settings
@@ -257,7 +285,7 @@ fun TimelineGrid(
     LaunchedEffect(state, layout) {
         snapshotFlow { state.firstVisibleItemIndex }.collectLatest { first ->
             val visible = max(1, state.layoutInfo.visibleItemsInfo.size)
-            val from = layout.itemOfEntry(max(0, first - visible))
+            val from = layout.itemOfEntry(max(0, first - headerCount - visible))
             source.prefetch(from, from + visible * (2 + prefetchScreens))
         }
     }
@@ -280,9 +308,13 @@ fun TimelineGrid(
                 .onSizeChanged { width = it.width }
                 .onGloballyPositioned { coords = it }
                 .pinchColumns(pinch)
-                .dragSelect(state, selection, haptics, layout) { i -> if (layout.isHeader(i)) null else source.item(layout.itemOfEntry(i))?.uid }
+                .dragSelect(state, selection, haptics, layout to headerCount) { i ->
+                    val e = i - headerCount
+                    if (e < 0 || layout.isHeader(e)) null else source.item(layout.itemOfEntry(e))?.uid
+                }
                 .pinchScale(pinch),
         ) {
+            header()
             items(
                 count = layout.totalEntries,
                 key = layout::key,
@@ -321,15 +353,19 @@ fun TimelineGrid(
                                     count = layout.totalItems,
                                     itemAt = source::item,
                                     thumbPx = px,
-                                    reveal = { i -> state.reveal(layout.entryOfItem(i), coords, columns) },
+                                    reveal = { i -> state.reveal(layout.entryOfItem(i) + headerCount, coords, columns) },
                                 )
-                                viewer.open(request, offset, state.cellRect(entry, coords))
+                                viewer.open(request, offset, state.cellRect(entry + headerCount, coords))
                             }
                         },
                     )
                 }
             }
         }
-        Scrubber(state, layout, Modifier.align(Alignment.TopEnd).padding(contentPadding))
+        Scrubber(state, layout, Modifier.align(Alignment.TopEnd).padding(contentPadding), headerCount)
+    }
+    // Rows that appear above an untouched grid (memories load after the months) show, not scroll off.
+    LaunchedEffect(headerCount) {
+        if (headerCount > 0 && state.firstVisibleItemIndex <= headerCount && state.firstVisibleItemScrollOffset == 0) state.scrollToItem(0)
     }
 }
