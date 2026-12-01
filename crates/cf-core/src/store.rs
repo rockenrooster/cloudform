@@ -710,7 +710,12 @@ mod tests {
             more: false,
         })
         .unwrap();
-        let uids: Vec<String> = s.on_this_day("11-30", 2026).unwrap().into_iter().map(|i| i.uid).collect();
+        let uids: Vec<String> = s
+            .on_this_day("11-30", 2026)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.uid)
+            .collect();
         assert_eq!(uids, vec!["b", "a"]);
     }
 
