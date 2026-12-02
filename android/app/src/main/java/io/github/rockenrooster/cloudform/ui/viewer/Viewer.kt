@@ -89,6 +89,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.media3.common.ErrorMessageProvider
 import androidx.media3.common.MediaItem as ExoItem
@@ -346,7 +347,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
-                            .navigationBarsPadding().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
+                            .navigationBarsPadding().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         // Four equal buttons; on a wide screen they stay a hand's width, centered.
@@ -390,7 +391,11 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
-/** One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed. */
+/**
+ * One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
+ * Kept low (40 dp drawn, 48 dp to touch): under a portrait phone video the tiles sit in the black
+ * band below the picture, their tops on its edge, instead of straddling it.
+ */
 @Composable
 private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
@@ -401,11 +406,11 @@ private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () 
         interactionSource = press,
         shape = MaterialTheme.shapes.medium,
         colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), contentColor = Color.White),
-        contentPadding = PaddingValues(Tokens.Space.xs),
+        contentPadding = PaddingValues(horizontal = Tokens.Space.xs, vertical = 3.dp),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null)
-            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Icon(icon, null, Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
         }
     }
 }
