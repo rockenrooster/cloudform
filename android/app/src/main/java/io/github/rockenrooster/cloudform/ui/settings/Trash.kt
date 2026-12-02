@@ -52,15 +52,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem as ExoItem
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
 import io.github.rockenrooster.cloudform.data.plain
@@ -283,15 +282,6 @@ private fun TrashVideo(url: String, token: String?) {
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
-    AndroidView(
-        factory = { c ->
-            PlayerView(c).apply {
-                this.player = player
-                setShowNextButton(false)
-                setShowPreviousButton(false)
-                setErrorMessageProvider(VideoProblem)
-            }
-        },
-        modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(top = 56.dp, bottom = 72.dp),
-    )
+    // Centered on the screen; only the time bar is lifted, clear of the Restore row below it.
+    VideoSurface(player, controlsBottom = 72.dp)
 }

@@ -64,7 +64,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -74,10 +73,9 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.describe
@@ -332,18 +330,7 @@ private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted
     Box(Modifier.fillMaxSize()) {
         Backdrop(item, server)
         AsyncImage(thumbRequest(ctx, server, item, 384), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-        AndroidView(
-            factory = { c ->
-                PlayerView(c).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT) // the thumbnail shows until the first frame
-                    this.player = player
-                    contentDescription = describe(item)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        VideoSurface(player, controls = false, description = describe(item))
     }
 }
 

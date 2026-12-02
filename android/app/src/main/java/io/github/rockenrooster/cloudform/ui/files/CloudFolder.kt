@@ -107,7 +107,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
@@ -117,9 +116,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.Folder
 import io.github.rockenrooster.cloudform.data.Cloud
@@ -835,7 +834,7 @@ private fun CloudViewer(server: String, lib: Long, files: List<Pair<CloudEntry, 
                             }
                         }
                         DisposableEffect(player) { onDispose { player.release() } }
-                        AndroidView(factory = { c -> PlayerView(c).apply { this.player = player; setShowNextButton(false); setShowPreviousButton(false) } }, modifier = Modifier.fillMaxSize())
+                        VideoSurface(player, description = e.name)
                     } else {
                         AsyncImage(
                             ImageRequest.Builder(ctx).data(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size)).build(),

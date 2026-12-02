@@ -3,7 +3,6 @@ package io.github.rockenrooster.cloudform.ui.viewer
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.view.View
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -80,7 +79,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.media3.common.ErrorMessageProvider
 import androidx.media3.common.MediaItem as ExoItem
@@ -88,7 +86,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.core.FfiException
@@ -453,20 +450,8 @@ private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: 
             }
         }
         DisposableEffect(player) { onDispose { player.release() } }
-        AndroidView(
-            factory = { c ->
-                PlayerView(c).apply {
-                    this.player = player
-                    setShowNextButton(false)
-                    setShowPreviousButton(false)
-                    setErrorMessageProvider(VideoProblem)
-                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> onChrome(v == View.VISIBLE) })
-                    contentDescription = describe(item)
-                }
-            },
-            // Keep the player's time bar clear of the viewer's action row.
-            modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 96.dp),
-        )
+        // Centered like its thumbnail; only the time bar is lifted, clear of the viewer's action row.
+        VideoSurface(player, controlsBottom = 96.dp, description = describe(item), onControls = onChrome)
     }
 }
 
