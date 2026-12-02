@@ -637,8 +637,12 @@ async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()>
 /// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
 /// Rows move in place, so a photo keeps its albums and heart on every kind of drive.
 pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Result<()> {
+    if lib.music() {
+        return Ok(()); // music.rs watches its own libraries
+    }
     if !lib.photos() {
-        return Ok(()); // music.rs watches its own libraries; Files libraries aren't indexed
+        // Files libraries aren't indexed, but who added what still follows the move.
+        return repath(app, lib.id, from, to).await;
     }
     move_rows(app, lib.id, from, to).await?;
     let p = library::safe_join(&lib.path, to).map_err(|e| anyhow::anyhow!("{e}"))?;

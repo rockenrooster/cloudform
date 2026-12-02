@@ -346,6 +346,7 @@ async fn rename(
     if rel.is_empty() {
         return Err(AppError::bad("Pick a file or folder."));
     }
+    phone_owns(&app, &caller, &lib, std::slice::from_ref(&rel), "rename").await?;
     let from = safe_join(&lib.path, &rel)?;
     let parent_rel = rel
         .rsplit_once('/')
@@ -384,6 +385,8 @@ async fn move_files(
     if !dest.is_dir() {
         return Err(AppError::bad("Pick a folder to move into."));
     }
+    let rels: Vec<String> = r.paths.iter().map(|p| norm_rel(p)).collect();
+    phone_owns(&app, &caller, &lib, &rels, "move").await?;
     for p in &r.paths {
         let rel = norm_rel(p);
         if rel.is_empty() || dest_rel == rel || dest_rel.starts_with(&format!("{rel}/")) {
@@ -506,6 +509,23 @@ async fn delete_files(
         trash_ids,
         refused: vec![],
     }))
+}
+
+/// A phone renames and moves only what its account added (admins' phones too), like it deletes:
+/// a lost phone can't rearrange shared folders. Browsers can do it all.
+async fn phone_owns(
+    app: &Arc<App>,
+    caller: &crate::auth::Caller,
+    lib: &Library,
+    rels: &[String],
+    what: &str,
+) -> ApiResult<()> {
+    if !caller.is_device() || not_theirs(app, caller, lib, rels).await?.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::forbidden(format!(
+        "From a phone you can {what} only what you added. Do the others in Cloudform in a browser."
+    )))
 }
 
 /// Which of `rels` this caller may not delete. Admins may delete anything; everyone else only

@@ -282,6 +282,25 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
     }
 
+    /**
+     * A phone renames and moves only what this account added (like it deletes): checks first, so a
+     * dialog never opens just to be refused.
+     */
+    fun ifOwned(list: List<CloudEntry>, what: String, then: () -> Unit) {
+        scope.launch {
+            try {
+                val refused = Cloud.refused(g, libraryId, list.map(pathOf))
+                when {
+                    refused.isEmpty() -> then()
+                    refused.size == list.size -> say("From a phone you can $what only what you added. Do the others in Cloudform in a browser.")
+                    else -> say("${plural(refused.size, "of these isn't", "of these aren't")} yours: from a phone you can $what only what you added. Pick just yours, or use a browser.")
+                }
+            } catch (e: Exception) {
+                say(e.plain())
+            }
+        }
+    }
+
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val files = uris.mapNotNull { u ->
@@ -324,8 +343,8 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                             shareLink(ctx, e.name, url)
                         }
                     },
-                    onRename = { naming = sel.values.first() },
-                    onMove = { moving = sel.values.toList() },
+                    onRename = { sel.values.first().let { e -> ifOwned(listOf(e), "rename") { naming = e } } },
+                    onMove = { sel.values.toList().let { list -> ifOwned(list, "move") { moving = list } } },
                     onDelete = {
                         val list = sel.values.toList()
                         scope.launch {

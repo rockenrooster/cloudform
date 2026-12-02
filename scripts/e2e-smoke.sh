@@ -411,6 +411,18 @@ printf phone | curl -sf "${P[@]}" -H "content-type: application/octet-stream" -X
 curl -sf "${P[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "assert d['path']=='Docs/from-phone.txt', d" || fail "a phone's upload lands"
 curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":$FLIB,\"paths\":[\"Docs/from-phone.txt\",\"Docs/notes.txt\"],\"dry_run\":true}" \
   | J "assert d['refused']==['Docs/notes.txt'], d" || fail "an admin's phone deletes only what the account added"
+# Renames and moves too: what the account added, yes; anything else waits for a browser.
+PMV() { curl -s -o "$WORK/pmv.json" -w "%{http_code}" "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/$1" -d "$2"; }
+[[ $(PMV rename "{\"library_id\":$FLIB,\"path\":\"Docs/notes.txt\",\"new_name\":\"mine.txt\"}") == 403 ]] || fail "a phone must not rename what the account didn't add"
+[[ $(PMV move "{\"library_id\":$FLIB,\"paths\":[\"Docs/notes.txt\"],\"dest\":\"Docs/Taxes\"}") == 403 ]] || fail "a phone must not move what the account didn't add"
+[[ $(PMV move "{\"library_id\":$FLIB,\"paths\":[\"Docs/from-phone.txt\",\"Docs/notes.txt\"],\"dest\":\"Docs/Taxes\"}") == 403 && -f "$FL/Docs/from-phone.txt" ]] \
+  || fail "a mixed pick must move nothing"
+[[ $(PMV rename "{\"library_id\":$FLIB,\"path\":\"Docs/from-phone.txt\",\"new_name\":\"phone-note.txt\"}") == 204 ]] || fail "a phone renames what it added"
+[[ $(PMV move "{\"library_id\":$FLIB,\"paths\":[\"Docs/phone-note.txt\"],\"dest\":\"Docs/Taxes\"}") == 204 ]] || fail "a phone moves what it added"
+[[ $(PMV move "{\"library_id\":$FLIB,\"paths\":[\"Docs/Taxes/phone-note.txt\"],\"dest\":\"Docs\"}") == 204 && -f "$FL/Docs/phone-note.txt" ]] || fail "and back"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":$FLIB,\"path\":\"Docs/notes.txt\",\"new_name\":\"notes2.txt\"}") == 204 ]] \
+  && [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":$FLIB,\"path\":\"Docs/notes2.txt\",\"new_name\":\"notes.txt\"}") == 204 ]] \
+  || fail "a browser renames anything"
 curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"file\",\"library_id\":$FLIB,\"path\":\"Docs/notes.txt\"}}" >/dev/null || fail "a phone shares a file"
 FTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Docs\"}}" | J "assert d['count']==4, d; print(d['token'])" | tr -d '\r') \
   || fail "share a Files folder"

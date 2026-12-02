@@ -177,8 +177,9 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 ## Files (browser sessions and phones)
 
 Every route below works with a browser session or a phone's token. On a phone even an admin's
-account deletes only what it added (`dry_run` lists the rest in `refused`); the rest waits for a
-browser, so a lost phone can't empty a shared folder.
+account deletes, renames and moves only what it added (403 otherwise; a delete's `dry_run` lists the
+rest in `refused`); the rest waits for a browser, so a lost phone can't empty or rearrange a shared
+folder. Who added a file follows it through renames and moves.
 
 | Method | Path | Body → Response |
 | --- | --- | --- |

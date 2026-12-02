@@ -125,7 +125,8 @@ own index, so they show at once and offline, in the gallery grid and viewer; a F
 by the PC and shown in a simple swipe viewer that streams videos), then other files. Opening a file
 downloads it to the app's cache and hands it to the phone's own apps; selections save to
 Downloads/Cloudform, go to other apps, get a link, or are renamed, moved and deleted (to the PC's
-Trash, with undo; only what this account added). Uploads (picked files, or "Share → Cloudform" from
+Trash, with undo). A phone renames, moves and deletes only what its account added, admins' phones
+too, so a lost phone can't empty or rearrange a shared folder; browsers can do it all. Uploads (picked files, or "Share → Cloudform" from
 any app, whose files are first copied into the app because another app's permission doesn't last)
 go through a queue kept on disk (`FileUploads`): one file at a time in 8 MiB chunks, resuming from
 the PC's offset, as a user-initiated data transfer on Android 14+ so leaving the app doesn't stop it.
