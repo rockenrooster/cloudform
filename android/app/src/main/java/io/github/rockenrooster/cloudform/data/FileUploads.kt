@@ -261,7 +261,7 @@ object FileUploads {
 
     fun createChannel(ctx: Context) {
         ctx.getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Files going to your PC", NotificationManager.IMPORTANCE_LOW))
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Files going to Cloud", NotificationManager.IMPORTANCE_LOW))
     }
 
     fun notification(ctx: Context, finished: Boolean = false): Notification {
@@ -277,12 +277,12 @@ object FileUploads {
             val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
             val total = active.sumOf { it.size } + 1
             val sent = active.sumOf { it.sent }
-            b.setContentTitle("Sending ${active.size} file${if (active.size == 1) "" else "s"} to your PC")
+            b.setContentTitle("Sending ${active.size} file${if (active.size == 1) "" else "s"} to Cloud")
                 .setContentText(cur.name)
                 .setProgress(1000, (sent * 1000 / total).toInt(), false)
                 .setOngoing(true)
         } else {
-            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to your PC" else "Sent $done file${if (done == 1) "" else "s"} to your PC")
+            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to Cloud" else "Sent $done file${if (done == 1) "" else "s"} to Cloud")
                 .setContentText(if (failed > 0) "Tap to try them again." else "They're in Files.")
                 .setAutoCancel(true)
         }

@@ -170,13 +170,13 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                                         menu = false
                                         PhoneFolders.setBackup(ctx, treeUri, null, "", "")
                                         picked = PhoneFolders.all(ctx).firstOrNull { it.uri == treeUri }
-                                        Toast.makeText(ctx, "“$name” doesn't back up any more. What's on your PC stays.", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(ctx, "“$name” doesn't back up any more. What's in Cloud stays.", Toast.LENGTH_LONG).show()
                                     })
                                 }
                                 DropdownMenuItem(text = { Text("Remove from Files") }, leadingIcon = { Icon(Icons.Outlined.FolderOff, null) }, onClick = {
                                     menu = false
                                     PhoneFolders.remove(ctx, treeUri)
-                                    Toast.makeText(ctx, "“$name” is off the list. Nothing on this phone or your PC changed.", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(ctx, "“$name” is off the list. Nothing on this phone or in Cloud changed.", Toast.LENGTH_LONG).show()
                                     nav.popBackStack()
                                 })
                             }
@@ -233,7 +233,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                 CloudPicker("Upload to Cloud", plural(sel.size, "file"), "Send here", onCancel = { choosing = null }) { lib, at ->
                     val files = sel.values.map { Triple(PhoneFolders.docUri(tree, it.id), it.name, it.size) }
                     FileUploads.add(ctx, lib.id, at, files)
-                    Toast.makeText(ctx, "Sending ${plural(files.size, "file")} to your PC. You can leave the app.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, "Sending ${plural(files.size, "file")} to Cloud. You can leave the app.", Toast.LENGTH_LONG).show()
                     sel.clear()
                     choosing = null
                 }

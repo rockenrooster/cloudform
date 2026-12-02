@@ -59,7 +59,7 @@
             android:name=".ShareActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:label="Send to your PC"
+            android:label="Cloudform"
             android:taskAffinity=""
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

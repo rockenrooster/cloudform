@@ -403,7 +403,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 val note: @Composable () -> Unit = {
                     if (error != null && listing == null) {
                         Text(
-                            "Can't reach your PC: showing the photos this phone knows. Other files show when it's back.",
+                            "Offline: showing the photos this phone knows. Other files show when Cloud is back.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
@@ -497,7 +497,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     deleting?.let { list ->
         DangerConfirm(
             title = if (list.size == 1) "Move “${list[0].name}” to the Trash?" else "Move ${plural(list.size, "item")} to the Trash?",
-            text = "They go to the Trash folder on your PC. You can undo this right after, or restore them from the Trash." +
+            text = "They go to the Trash. You can undo this right after, or restore them from the Trash for a while." +
                 (if (list.any { it.isDir }) " Folders go with everything inside them." else "") +
                 (if (list.size < sel.size) " The others stay: from a phone you delete only what you added." else ""),
             confirm = "Move to Trash",

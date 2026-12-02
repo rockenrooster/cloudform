@@ -158,7 +158,7 @@ private fun CloudSide() {
                 if (active > 0 || failed > 0) {
                     item(key = "uploads") {
                         Banner(
-                            if (active > 0) "Sending ${plural(active, "file")} to your PC…" else "${plural(failed, "file")} didn't go to your PC. Tap to see.",
+                            if (active > 0) "Sending ${plural(active, "file")} to Cloud…" else "${plural(failed, "file")} didn't go to Cloud. Tap to see.",
                             if (failed > 0 && active == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         ) { nav.navigate("uploads") }
                     }
@@ -256,7 +256,7 @@ fun UploadsScreen() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Sending to your PC") },
+                title = { Text("Sending to Cloud") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (items.any { it.state == FileUploads.State.Done || it.state == FileUploads.State.Failed }) {
@@ -267,7 +267,7 @@ fun UploadsScreen() {
         },
     ) { pad ->
         if (items.isEmpty()) {
-            StateMessage(Icons.Outlined.CloudUpload, "Nothing is being sent", "Files you upload from this phone show here until they're on your PC.", Modifier.padding(pad))
+            StateMessage(Icons.Outlined.CloudUpload, "Nothing is being sent", "Files you upload from this phone show here until they're in Cloud.", Modifier.padding(pad))
         } else {
             LazyColumn(Modifier.padding(pad).fillMaxSize()) {
                 items(items.asReversed(), key = { it.id }) { u ->
@@ -288,7 +288,7 @@ fun UploadsScreen() {
                             Column {
                                 Text(
                                     when (u.state) {
-                                        FileUploads.State.Done -> "On your PC · ${formatBytes(u.size)}"
+                                        FileUploads.State.Done -> "In Cloud · ${formatBytes(u.size)}"
                                         FileUploads.State.Failed -> u.error ?: "Didn't send"
                                         FileUploads.State.Sending -> "${formatBytes(u.sent)} of ${formatBytes(u.size)}"
                                         FileUploads.State.Queued -> "Waiting · ${formatBytes(u.size)}"

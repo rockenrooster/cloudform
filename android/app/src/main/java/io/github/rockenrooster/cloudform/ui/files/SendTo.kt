@@ -142,7 +142,7 @@ fun CloudPicker(
                 busy?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
                 val list = dirs
                 when {
-                    err != null -> StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, action = "Try again") { retry++ }
+                    err != null -> StateMessage(Icons.Outlined.CloudOff, "Cloud is out of reach", err, action = "Try again") { retry++ }
                     list == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         if (list.isEmpty()) item {
@@ -171,7 +171,7 @@ fun SendToScreen(uris: List<Uri>, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf<Float?>(null) }
-    CloudPicker("Send to your PC", plural(uris.size, "file"), "Send here", copying, onCancel = onDone) { lib, at ->
+    CloudPicker("Send to Cloud", plural(uris.size, "file"), "Send here", copying, onCancel = onDone) { lib, at ->
         scope.launch {
             copying = 0f
             val files = withContext(Dispatchers.IO) {
