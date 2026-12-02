@@ -1,34 +1,39 @@
-//! Tray icon for whoever is signed in to the PC: green while Cloudform answers, grey while it
-//! doesn't. Click to open the web app; right-click for Pair a phone, Health, Updates and Hide.
+//! Tray icon for whoever is signed in to the PC: Cloudform's mark, in colour while Cloudform
+//! answers, grey while it doesn't. Click to open the web app; right-click for Pair a phone, Health, Updates and Hide.
 //! Built into `cloudform-tray.exe` (a windowless program); setup starts it at every sign-in.
 
 use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HICON, ICONINFO,
-    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
+    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
+    ICONINFO, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
     TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
     WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_STATUS: u32 = WM_APP + 2;
+const WM_RELAUNCH: u32 = WM_APP + 3;
 const ID_OPEN: usize = 1;
 const ID_HEALTH: usize = 2;
 const ID_QUIT: usize = 3;
@@ -40,6 +45,14 @@ static PORT: OnceLock<u16> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 /// When the web app was last opened (ms): a double-click is two clicks, but one browser tab.
 static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
+/// An update replaced this program: start the new one on the way out.
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// A program file's size and time, to notice an update swapping in a new one.
+fn stamp(p: &Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -62,28 +75,88 @@ fn running(port: u16) -> bool {
         && buf.contains("\"ok\"")
 }
 
-/// A 16×16 dot: Cloudform's green when running, grey when not.
-fn dot(up: bool) -> HICON {
-    let (r, g, b) = if up {
-        (0x3b, 0xb2, 0x73)
-    } else {
-        (0x8a, 0x8f, 0x98)
-    };
-    let mut px = [0u8; 16 * 16 * 4];
-    for y in 0..16 {
-        for x in 0..16 {
-            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
-            if dx * dx + dy * dy <= 6.5 * 6.5 {
-                let i = (y * 16 + x) * 4;
-                px[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+/// Cloudform's mark: a sun over two hills on a dark-blue tile, in the 64-unit square of the app
+/// icon (web/static/favicon.svg). Colours as RGB.
+const TILE: [f32; 3] = [19.0, 48.0, 79.0];
+const SUN: [f32; 3] = [255.0, 194.0, 75.0];
+const HILL_BACK: [f32; 3] = [140.0, 194.0, 255.0];
+const HILL_FRONT: [f32; 3] = [59.0, 130.0, 214.0];
+
+fn inside_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
+    (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r
+}
+
+/// The tile: 64 units square with corners of 16.
+fn inside_tile(x: f32, y: f32) -> bool {
+    let (qx, qy) = ((x - 32.0).abs() - 16.0, (y - 32.0).abs() - 16.0);
+    (0.0..=64.0).contains(&x)
+        && (0.0..=64.0).contains(&y)
+        && (qx <= 0.0 || qy <= 0.0 || qx * qx + qy * qy <= 16.0 * 16.0)
+}
+
+/// The mark as `n`×`n` BGRA pixels (straight alpha), 4×4 samples a pixel for smooth edges; `up`
+/// false greys it.
+fn mark_pixels(n: usize, up: bool) -> Vec<u8> {
+    const SS: usize = 4;
+    let unit = 64.0 / n as f32;
+    let mut out = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (mut sum, mut hits) = ([0f32; 3], 0usize);
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let ux = (x as f32 + (sx as f32 + 0.5) / SS as f32) * unit;
+                    let uy = (y as f32 + (sy as f32 + 0.5) / SS as f32) * unit;
+                    if !inside_tile(ux, uy) {
+                        continue;
+                    }
+                    let mut c = TILE;
+                    if inside_circle(ux, uy, 40.0, 25.0, 10.0) {
+                        c = SUN;
+                    }
+                    for (cx, cy, hill) in [(19.0, 63.0, HILL_BACK), (50.0, 67.0, HILL_FRONT)] {
+                        if inside_circle(ux, uy, cx, cy, 26.0) {
+                            for i in 0..3 {
+                                c[i] = c[i] * 0.05 + hill[i] * 0.95;
+                            }
+                        }
+                    }
+                    for i in 0..3 {
+                        sum[i] += c[i];
+                    }
+                    hits += 1;
+                }
             }
+            if hits == 0 {
+                continue;
+            }
+            let mut c = sum.map(|v| v / hits as f32);
+            if !up {
+                let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                c = [grey; 3];
+            }
+            let i = (y * n + x) * 4;
+            out[i..i + 4].copy_from_slice(&[
+                c[2].round() as u8,
+                c[1].round() as u8,
+                c[0].round() as u8,
+                (hits * 255 / (SS * SS)) as u8,
+            ]);
         }
     }
-    let mask = [0u8; 16 * 2];
+    out
+}
+
+/// The mark at the tray's own size (16 px at 100% scaling, 24 at 150%, 32 at 200%), so it's sharp.
+fn mark(up: bool) -> HICON {
+    // SAFETY: a plain metrics query.
+    let n = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as usize;
+    let px = mark_pixels(n, up);
+    let mask = vec![0u8; n.div_ceil(16) * 2 * n]; // 1 bit a pixel, rows padded to whole words
     // SAFETY: the pixel buffers outlive the calls; the bitmaps are freed after the icon copies them.
     unsafe {
-        let color = CreateBitmap(16, 16, 1, 32, px.as_ptr().cast());
-        let mono = CreateBitmap(16, 16, 1, 1, mask.as_ptr().cast());
+        let color = CreateBitmap(n as i32, n as i32, 1, 32, px.as_ptr().cast());
+        let mono = CreateBitmap(n as i32, n as i32, 1, 1, mask.as_ptr().cast());
         let info = ICONINFO {
             fIcon: 1,
             xHotspot: 0,
@@ -115,7 +188,7 @@ fn set_icon(hwnd: HWND, up: bool, msg: u32) {
         nid.uID = 1;
         nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = dot(up);
+        nid.hIcon = mark(up);
         for (i, c) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = c;
         }
@@ -211,6 +284,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             set_icon(hwnd, wp != 0, NIM_MODIFY);
             0
         }
+        WM_RELAUNCH => {
+            RELAUNCH.store(true, Ordering::Relaxed);
+            remove_icon(hwnd);
+            // SAFETY: ends this thread's message loop; `run` starts the new program after it.
+            unsafe { PostQuitMessage(0) };
+            0
+        }
         WM_COMMAND => {
             match wp & 0xFFFF {
                 ID_OPEN => open("/"),
@@ -257,12 +337,17 @@ pub fn close_running() {
 /// shortcut). A second copy for the same user only does that, then exits.
 pub fn run(port: u16, open_now: bool) -> Result<()> {
     let _ = PORT.set(port);
+    // Sizes in real pixels: a sharp icon (and menu) on scaled displays, not a stretched 16 px one.
+    // SAFETY: called once, before any window exists.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     if open_now {
         open("/");
     }
     let name = wide("Local\\CloudformTray");
     // SAFETY: a named mutex held for the life of the process (single instance per user).
-    let _guard = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let guard = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Ok(());
     }
@@ -298,15 +383,31 @@ pub fn run(port: u16, open_now: bool) -> Result<()> {
         bail!("couldn't create the tray window");
     }
     set_icon(hwnd, running(port), NIM_ADD);
+    // An update swaps in a new program file while this one runs (supervisor::refresh_root_exe).
+    // Once it has settled (the same at two checks in a row, so the copy is done), this copy starts
+    // the new one and steps aside: changes show at once, not at the next sign-in.
+    let exe = std::env::current_exe().ok();
+    let started = exe.as_deref().and_then(stamp);
     // Check every 30 seconds off the UI thread; the window gets the result as a message.
     let target = hwnd as usize;
+    let watched = exe.clone();
     std::thread::spawn(move || {
+        let mut seen = None;
         loop {
             std::thread::sleep(Duration::from_secs(30));
             let up = running(port) as usize;
             // SAFETY: posting to a window owned by the UI thread is thread-safe.
             if unsafe { PostMessageW(target as HWND, WM_STATUS, up, 0) } == 0 {
                 return;
+            }
+            let now = watched.as_deref().and_then(stamp);
+            if started.is_some() && now.is_some() && now != started {
+                if now == seen {
+                    // SAFETY: as above.
+                    unsafe { PostMessageW(target as HWND, WM_RELAUNCH, 0, 0) };
+                    return;
+                }
+                seen = now;
             }
         }
     });
@@ -319,11 +420,59 @@ pub fn run(port: u16, open_now: bool) -> Result<()> {
         }
     }
     remove_icon(hwnd);
+    if RELAUNCH.load(Ordering::Relaxed)
+        && let Some(exe) = exe
+    {
+        // Let go of the one-copy-per-user lock first, so the new program can take it.
+        // SAFETY: the handle came from CreateMutexW above and isn't used after this.
+        unsafe { CloseHandle(guard) };
+        let _ = std::process::Command::new(exe)
+            .args(["--port", &port.to_string()])
+            .spawn();
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stamp_changes_when_the_file_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("cloudform-tray.exe");
+        std::fs::write(&p, b"old program").unwrap();
+        let before = super::stamp(&p);
+        assert!(before.is_some());
+        std::fs::write(&p, b"the new, longer program").unwrap();
+        assert_ne!(super::stamp(&p), before);
+        assert_eq!(super::stamp(&d.path().join("missing.exe")), None);
+    }
+
+    #[test]
+    fn mark_is_the_sun_over_hills_with_round_corners() {
+        let n = 32;
+        let px = |p: &[u8], x: usize, y: usize| -> [u8; 4] {
+            p[(y * n + x) * 4..][..4].try_into().unwrap()
+        };
+        let on = super::mark_pixels(n, true);
+        // The sun (centre 40,25 of 64): yellow, solid. Stored as BGRA.
+        assert_eq!(px(&on, 20, 12), [75, 194, 255, 255]);
+        // The tile between the sun and the corner: dark blue.
+        assert_eq!(px(&on, 6, 10), [79, 48, 19, 255]);
+        // The front hill near the bottom right.
+        let h = px(&on, 26, 30);
+        assert!(h[3] == 255 && h[0] > h[1] && h[1] > h[2], "{h:?}");
+        // Round corners: the very corner is clear, and the curve's edge is smooth (part covered).
+        assert_eq!(px(&on, 0, 0)[3], 0);
+        let edge = px(&on, 2, 2)[3];
+        assert!(edge > 0 && edge < 255, "{edge}");
+        // Grey while Cloudform doesn't answer: same shape and coverage, no colour.
+        let off = super::mark_pixels(n, false);
+        for (a, b) in on.chunks(4).zip(off.chunks(4)) {
+            assert_eq!(a[3], b[3]);
+            assert!(b[0] == b[1] && b[1] == b[2]);
+        }
+    }
+
     use super::*;
     use std::io::{Read, Write};
 

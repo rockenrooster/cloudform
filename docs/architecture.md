@@ -8,7 +8,7 @@ The library is plain NTFS folders; Cloudform keeps only a rebuildable cache and 
 | Path | What |
 | --- | --- |
 | `crates/cf-proto` | API types shared by server, phone core and CLI (`docs/api.md` has the routes) |
-| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service; `cloudform-tray.exe`: tray icon (Win32, GUI subsystem: no console) |
+| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service; `cloudform-tray.exe`: tray icon (Win32, GUI subsystem: no console; Cloudform's mark, grey while the server doesn't answer) |
 | `crates/cf-media` | Media pipeline used inside the isolated worker process: decode, resize, encode, thumbhash, metadata, GPS stripping |
 | `crates/cf-core` | Phone engine: API client, BLAKE3 hashing, resumable uploads, local listing copy (rusqlite) |
 | `crates/cf-ffi` | UniFFI bindings over cf-core for Android |
@@ -260,8 +260,9 @@ and deletes only these files.
 Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
 exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a
 healthy `/health` reporting the new version → keeps it (and copies its `cloudform.exe` and
-`cloudform-tray.exe` to the install folder, used from their next start), or kills it, restores the
-snapshot and restarts the previous version (and never retries that version).
+`cloudform-tray.exe` to the install folder: the supervisor's from its next start, while a running tray
+icon notices its program changed, waits until the copy has settled, and restarts into it), or kills it,
+restores the snapshot and restarts the previous version (and never retries that version).
 
 Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
 `USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).
