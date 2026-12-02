@@ -1087,16 +1087,40 @@ pub struct TrashEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShareTarget {
-    Items { uids: Vec<Uid> },
-    Album { album_id: String },
-    Folder { library_id: i64, dir: String },
-    File { library_id: i64, path: String },
+    Items {
+        uids: Vec<Uid>,
+    },
+    Album {
+        album_id: String,
+    },
+    Folder {
+        library_id: i64,
+        dir: String,
+    },
+    File {
+        library_id: i64,
+        path: String,
+    },
+    /// An upload link: anyone with it sends files into this folder, never seeing what's there.
+    Drop {
+        library_id: i64,
+        dir: String,
+    },
 }
 
 /// `POST /api/v1/shares`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareCreate {
     pub target: ShareTarget,
+    /// Upload links: a few words for the people sending files.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Upload links: the most it takes in all, in bytes (none: no limit beyond the drive's room).
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    /// Upload links: each sender's files go in a folder named after them.
+    #[serde(default)]
+    pub per_person: bool,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -1122,6 +1146,14 @@ pub struct SharePatch {
     pub expires_at: Option<i64>,
     pub allow_download: Option<bool>,
     pub show_location: Option<bool>,
+    /// Upload links. `Some("")` removes the note.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Upload links. `Some(0)` removes the limit.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub per_person: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1142,6 +1174,32 @@ pub struct ShareInfo {
     pub count: u64,
     pub cover: Option<Uid>,
     pub cover_thumb_v: Option<u32>,
+    /// Upload links: the note for senders.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Upload links: the most they take in all, in bytes.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub per_person: bool,
+    /// Upload links: what has come in so far.
+    #[serde(default)]
+    pub received_files: u64,
+    #[serde(default)]
+    pub received_bytes: u64,
+    #[serde(default)]
+    pub last_received_at: Option<i64>,
+}
+
+/// `GET /api/v1/shares/{id}/uploads`: one file that came in through an upload link.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareUpload {
+    /// The name the sender gave.
+    pub sender: String,
+    /// Where it landed, relative to the library.
+    pub path: String,
+    pub size: u64,
+    pub at: i64,
 }
 
 // ---------------------------------------------------------------------------

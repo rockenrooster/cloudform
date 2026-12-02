@@ -4,10 +4,10 @@ use std::io::Write;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use cf_proto::*;
@@ -20,7 +20,7 @@ use crate::cache::{self, ItemFile};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, safe_join};
-use crate::{albums, library_api, media, net, templates};
+use crate::{albums, ingest, library_api, media, net, templates};
 
 type S = State<Arc<App>>;
 
@@ -28,6 +28,7 @@ pub fn api_routes() -> Router<Arc<App>> {
     Router::new()
         .route("/shares", get(list).post(create))
         .route("/shares/{id}", patch(update).delete(revoke))
+        .route("/shares/{id}/uploads", get(uploads_log))
 }
 
 pub fn public_routes() -> Router<Arc<App>> {
@@ -41,6 +42,12 @@ pub fn public_routes() -> Router<Arc<App>> {
         .route("/s/{token}/f", get(s_folder_file))
         .route("/s/{token}/ft", get(s_folder_picture))
         .route("/s/{token}/zip", get(s_zip))
+        .route("/s/{token}/u", post(drop_start))
+        .route(
+            "/s/{token}/u/{id}",
+            put(drop_chunk).layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
+        )
+        .route("/s/{token}/u/{id}/commit", post(drop_commit))
         .route("/_cf/{asset}", get(asset))
 }
 
@@ -59,6 +66,13 @@ struct Share {
     revoked: bool,
     views: u64,
     downloads: u64,
+    /// Upload links.
+    note: Option<String>,
+    max_bytes: Option<u64>,
+    per_person: bool,
+    received_files: u64,
+    received_bytes: u64,
+    last_received_at: Option<i64>,
 }
 
 fn row_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
@@ -77,10 +91,17 @@ fn row_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
         revoked: r.get::<_, Option<i64>>(10)?.is_some(),
         views: r.get::<_, i64>(11)? as u64,
         downloads: r.get::<_, i64>(12)? as u64,
+        note: r.get(13)?,
+        max_bytes: r.get::<_, Option<i64>>(14)?.map(|b| b as u64),
+        per_person: r.get(15)?,
+        received_files: r.get::<_, i64>(16)? as u64,
+        received_bytes: r.get::<_, i64>(17)? as u64,
+        last_received_at: r.get(18)?,
     })
 }
 
-const SHARE_COLS: &str = "id, token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, revoked_at, views, downloads";
+const SHARE_COLS: &str = "id, token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, revoked_at, views, downloads,
+    note, max_bytes, per_person, received_files, received_bytes, last_received_at";
 
 /// The owner's view of the library: a share never shows more than its owner could see.
 async fn owner_caller(app: &Arc<App>, owner_id: i64) -> ApiResult<Option<Caller>> {
@@ -146,7 +167,7 @@ async fn share_items(app: &Arc<App>, s: &Share, owner: &Caller) -> ApiResult<Vec
                 })
                 .await?)
         }
-        ShareTarget::File { .. } => Ok(vec![]),
+        ShareTarget::File { .. } | ShareTarget::Drop { .. } => Ok(vec![]),
     }
 }
 
@@ -198,7 +219,7 @@ async fn item_in_share(
             let d = library::norm_rel(dir);
             f.library_id == *library_id && (d.is_empty() || f.path.starts_with(&format!("{d}/")))
         }
-        ShareTarget::File { .. } => false,
+        ShareTarget::File { .. } | ShareTarget::Drop { .. } => false,
     };
     if !ok {
         return Err(AppError::not_found("That isn't part of this share."));
@@ -218,6 +239,8 @@ async fn share_info(
             let items = share_items(app, s, &owner).await.unwrap_or_default();
             let c = if matches!(s.target, ShareTarget::File { .. }) {
                 1
+            } else if matches!(s.target, ShareTarget::Drop { .. }) {
+                s.received_files
             } else if let Some((lib, dir)) = files_folder(app, s).await? {
                 // A Files folder: what's in it at the top.
                 safe_join(&lib.path, &dir)
@@ -260,6 +283,12 @@ async fn share_info(
         count,
         cover,
         cover_thumb_v: cover_v,
+        note: s.note.clone(),
+        max_bytes: s.max_bytes,
+        per_person: s.per_person,
+        received_files: s.received_files,
+        received_bytes: s.received_bytes,
+        last_received_at: s.last_received_at,
     })
 }
 
@@ -302,6 +331,12 @@ fn default_title(t: &ShareTarget) -> String {
             .unwrap_or("A folder")
             .to_string(),
         ShareTarget::File { path, .. } => path.rsplit('/').next().unwrap_or("A file").to_string(),
+        ShareTarget::Drop { dir, .. } => dir
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("Files for {d}"))
+            .unwrap_or_else(|| "Send files".into()),
     }
 }
 
@@ -348,9 +383,6 @@ async fn create(
             safe_join(&lib.path, dir)?;
         }
         ShareTarget::File { library_id, path } => {
-            if caller.is_device() {
-                return Err(AppError::forbidden("Share files from the web app."));
-            }
             caller.check_lib(*library_id)?;
             let lib_id = *library_id;
             let lib = app
@@ -360,6 +392,23 @@ async fn create(
                 .ok_or_else(|| AppError::not_found("No such library."))?;
             if !safe_join(&lib.path, path)?.is_file() {
                 return Err(AppError::not_found("That file doesn't exist."));
+            }
+        }
+        ShareTarget::Drop { library_id, dir } => {
+            caller.check_lib(*library_id)?;
+            let lib_id = *library_id;
+            let lib = app
+                .state
+                .read(move |c| library::load(c, lib_id))
+                .await?
+                .ok_or_else(|| AppError::not_found("No such library."))?;
+            if !lib.writable {
+                return Err(AppError::bad(
+                    "That folder is read-only, so nothing can be sent into it.",
+                ));
+            }
+            if !safe_join(&lib.path, dir)?.is_dir() {
+                return Err(AppError::not_found("That folder doesn't exist."));
             }
         }
     }
@@ -374,6 +423,8 @@ async fn create(
     let token = random_token(16); // 128 bits
     let target =
         serde_json::to_string(&req.target).map_err(|e| AppError::internal(e.to_string()))?;
+    let note = clean_note(req.note.as_deref());
+    let max_bytes = req.max_bytes.filter(|b| *b > 0).map(|b| b as i64);
     let owner = caller.user.id;
     let (t2, ti2) = (token.clone(), title.clone());
     let id = app
@@ -381,9 +432,9 @@ async fn create(
         .write(move |c| {
             let tx = c.transaction()?;
             tx.execute(
-                "INSERT INTO shares(token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![t2, owner, target, ti2, pw, req.expires_at, req.allow_download, req.show_location, now_ms()],
+                "INSERT INTO shares(token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, note, max_bytes, per_person)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![t2, owner, target, ti2, pw, req.expires_at, req.allow_download, req.show_location, now_ms(), note, max_bytes, req.per_person],
             )?;
             let id = tx.last_insert_rowid();
             for u in &uids {
@@ -488,6 +539,24 @@ async fn update(
                 c.execute(
                     "UPDATE shares SET show_location = ?2 WHERE id = ?1",
                     params![id, l],
+                )?;
+            }
+            if let Some(n) = &p.note {
+                c.execute(
+                    "UPDATE shares SET note = ?2 WHERE id = ?1",
+                    params![id, clean_note(Some(n))],
+                )?;
+            }
+            if let Some(m) = p.max_bytes {
+                c.execute(
+                    "UPDATE shares SET max_bytes = ?2 WHERE id = ?1",
+                    params![id, (m > 0).then_some(m as i64)],
+                )?;
+            }
+            if let Some(pp) = p.per_person {
+                c.execute(
+                    "UPDATE shares SET per_person = ?2 WHERE id = ?1",
+                    params![id, pp],
                 )?;
             }
             Ok(())
@@ -839,6 +908,34 @@ async fn page(
         }
         Gate::Closed(r) => return Ok(r),
     };
+    if let ShareTarget::Drop { .. } = &s.target {
+        if !client.home && !client.https {
+            return Ok(message(
+                StatusCode::FORBIDDEN,
+                "Use the https:// link",
+                "This page came over plain HTTP, so files sent from it wouldn't be private. Open the link starting with https:// instead.",
+            ));
+        }
+        let sid = s.id;
+        app.state
+            .write(move |c| {
+                Ok(c.execute("UPDATE shares SET views = views + 1 WHERE id = ?1", [sid])?)
+            })
+            .await?;
+        let server = app.settings().server_name;
+        let left = s.max_bytes.map(|m| m.saturating_sub(s.received_bytes));
+        return Ok(private_headers(
+            Html(templates::drop_page(&templates::DropPage {
+                title: &s.title,
+                token: &s.token,
+                note: s.note.as_deref(),
+                left,
+                per_person: s.per_person,
+                server: &server,
+            }))
+            .into_response(),
+        ));
+    }
     let sid = s.id;
     if q.p.is_empty() {
         app.state
@@ -1202,6 +1299,9 @@ pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str)
                     ShareTarget::File { library_id, path } if *library_id == lib_id => {
                         moved_path(path, &from, &to).map(|p| *path = p)
                     }
+                    ShareTarget::Drop { library_id, dir } if *library_id == lib_id => {
+                        moved_path(dir, &from, &to).map(|d| *dir = d)
+                    }
                     _ => None,
                 };
                 if changed.is_some() {
@@ -1301,11 +1401,342 @@ fn write_zip(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Upload links: anyone with the link sends files into its folder, never seeing what's there.
+// ---------------------------------------------------------------------------
+
+/// Files a sender's address, and a link, may start in one hour.
+const DROP_FILES_PER_ADDRESS_HOUR: u32 = 1_000;
+const DROP_FILES_PER_LINK_HOUR: u32 = 3_000;
+/// The most files one link takes in all.
+const DROP_MAX_FILES: u64 = 20_000;
+
+/// Starts counted in the current clock hour, by key.
+// ponytail: fixed hourly windows in memory (a restart forgets them); a sliding window if it matters.
+static DROP_STARTS: std::sync::Mutex<Option<(i64, std::collections::HashMap<String, u32>)>> =
+    std::sync::Mutex::new(None);
+
+/// Counts one more start for every key, unless one of them is at its limit.
+fn drop_allowed(keys: &[(&str, u32)]) -> bool {
+    let hour = now_ms() / 3_600_000;
+    let mut g = DROP_STARTS.lock().unwrap_or_else(|p| p.into_inner());
+    let (h, counts) = g.get_or_insert_with(|| (hour, Default::default()));
+    if *h != hour {
+        *h = hour;
+        counts.clear();
+    }
+    if keys
+        .iter()
+        .any(|(k, max)| counts.get(*k).copied().unwrap_or(0) >= *max)
+    {
+        return false;
+    }
+    for (k, _) in keys {
+        *counts.entry(k.to_string()).or_default() += 1;
+    }
+    true
+}
+
+/// A note for senders: trimmed, at most 500 characters; empty is none.
+fn clean_note(n: Option<&str>) -> Option<String> {
+    n.map(|n| n.trim().chars().take(500).collect::<String>())
+        .filter(|n| !n.is_empty())
+}
+
+/// The name a sender gives: at most 60 characters, no control characters.
+fn clean_sender(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// An open upload link for a sender's request: the link, its owner, the library and the folder.
+async fn drop_open(
+    app: &Arc<App>,
+    token: &str,
+    headers: &HeaderMap,
+    client: &net::Client,
+) -> ApiResult<(Share, Caller, library::Library, String)> {
+    // Another site's page can't add this header; the link's own page always does.
+    if headers.get("x-cloudform").is_none() {
+        return Err(AppError::forbidden("Send files from the link's page."));
+    }
+    if !client.home && !client.https {
+        return Err(AppError::forbidden(
+            "Open the link starting with https:// to send files.",
+        ));
+    }
+    let (s, owner) = open(app, token, headers).await?;
+    let ShareTarget::Drop { library_id, dir } = &s.target else {
+        return Err(AppError::not_found("Not an upload link."));
+    };
+    owner.check_lib(*library_id)?;
+    let lib_id = *library_id;
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .ok_or_else(|| AppError::not_found("This link's folder is gone."))?;
+    let dir = library::norm_rel(dir);
+    if !safe_join(&lib.path, &dir)?.is_dir() {
+        return Err(AppError::not_found(
+            "This link's folder isn't there anymore. Ask for a new link.",
+        ));
+    }
+    Ok((s, owner, lib, dir))
+}
+
+#[derive(Deserialize)]
+struct DropStart {
+    name: String,
+    size: u64,
+    #[serde(default)]
+    sender: String,
+}
+
+async fn drop_start(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(r): Json<DropStart>,
+) -> ApiResult<Json<UploadState>> {
+    let (s, owner, lib, dir) = drop_open(&app, &token, &headers, &client).await?;
+    let sender = clean_sender(&r.sender);
+    if sender.is_empty() {
+        return Err(AppError::bad("Add your name first."));
+    }
+    if r.name.trim().is_empty() {
+        return Err(AppError::bad("That file has no name."));
+    }
+    if s.received_files >= DROP_MAX_FILES {
+        return Err(AppError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            codes::DISK_FULL,
+            "This link has taken all the files it can. Ask whoever sent it for a new one.",
+        ));
+    }
+    // What's still arriving counts against the limit too.
+    let sid = s.id;
+    let arriving: i64 = app
+        .state
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM uploads WHERE share_id = ?1 AND committed_at IS NULL",
+                [sid],
+                |r| r.get(0),
+            )?)
+        })
+        .await?;
+    if let Some(max) = s.max_bytes
+        && s.received_bytes + arriving as u64 + r.size > max
+    {
+        let left = max.saturating_sub(s.received_bytes + arriving as u64);
+        return Err(AppError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            codes::DISK_FULL,
+            format!(
+                "This link has room for {} more, and this file is {}. Ask whoever sent it for more room.",
+                templates::human_size(left),
+                templates::human_size(r.size)
+            ),
+        ));
+    }
+    let (by_address, by_link) = (format!("drop-ip:{}", client.ip), format!("drop-link:{sid}"));
+    if !drop_allowed(&[
+        (&by_address, DROP_FILES_PER_ADDRESS_HOUR),
+        (&by_link, DROP_FILES_PER_LINK_HOUR),
+    ]) {
+        return Err(AppError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            codes::RATE_LIMITED,
+            "That's a lot of files at once. Send the rest in an hour.",
+        ));
+    }
+    let dest = if s.per_person {
+        let me = library::sanitize_name(&sender);
+        if dir.is_empty() {
+            me
+        } else {
+            format!("{dir}/{me}")
+        }
+    } else {
+        dir
+    };
+    Ok(Json(
+        ingest::start_drop(
+            &app,
+            &owner,
+            sid,
+            &sender,
+            FileUploadStart {
+                library_id: lib.id,
+                dir: dest,
+                name: r.name,
+                size: r.size,
+            },
+        )
+        .await?,
+    ))
+}
+
+async fn drop_chunk(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    Path((token, id)): Path<(String, String)>,
+    Query(q): Query<library_api::OffsetQ>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> ApiResult<Json<UploadState>> {
+    let (s, owner, _, _) = drop_open(&app, &token, &headers, &client).await?;
+    Ok(Json(
+        ingest::chunk(&app, &owner, &id, &format!("drop:{}", s.id), q.offset, body).await?,
+    ))
+}
+
+async fn drop_commit(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    Path((token, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (s, owner, lib, _) = drop_open(&app, &token, &headers, &client).await?;
+    let d = ingest::commit_drop(&app, &owner, s.id, &id).await?;
+    if d.fresh {
+        received(&app, &s, &lib, &d, &client).await;
+    }
+    // Only the name: senders never learn the folders around theirs.
+    let name = d.path.rsplit('/').next().unwrap_or_default();
+    Ok(Json(serde_json::json!({ "name": name })))
+}
+
+/// Notes a file that came in: the link's log and counts, the owner's alert (one a batch: it grows
+/// until they dismiss it) and the audit log.
+async fn received(
+    app: &Arc<App>,
+    s: &Share,
+    lib: &library::Library,
+    d: &ingest::Dropped,
+    client: &net::Client,
+) {
+    let (sid, sender, path, size, ip) = (
+        s.id,
+        d.sender.clone(),
+        d.path.clone(),
+        d.size as i64,
+        client.ip.to_string(),
+    );
+    let key = format!("drop:{sid}");
+    let (k2, owner_id) = (key.clone(), s.owner_id);
+    let batch = app
+        .state
+        .write(move |c| {
+            let now = now_ms();
+            c.execute(
+                "INSERT INTO share_uploads(share_id, sender, ip, rel_path, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![sid, sender, ip, path, size, now],
+            )?;
+            c.execute(
+                "UPDATE shares SET received_files = received_files + 1, received_bytes = received_bytes + ?2, last_received_at = ?3 WHERE id = ?1",
+                params![sid, size, now],
+            )?;
+            // A dismissed alert makes way for the next batch's. The batch starts with this file:
+            // its alert is opened here, stamped the same moment, so the count includes it.
+            c.execute(
+                "UPDATE alerts SET resolved_at = ?2 WHERE key = ?1 AND resolved_at IS NULL AND dismissed_at IS NOT NULL",
+                params![k2, now],
+            )?;
+            c.execute(
+                "INSERT INTO alerts(key, user_id, level, title, detail, created_at)
+                 SELECT ?1, ?3, 'ok', 'Files arrived', '', ?2
+                 WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE key = ?1 AND resolved_at IS NULL)",
+                params![k2, now, owner_id],
+            )?;
+            let since: i64 = c.query_row(
+                "SELECT created_at FROM alerts WHERE key = ?1 AND resolved_at IS NULL",
+                [&k2],
+                |r| r.get(0),
+            )?;
+            let mut st = c.prepare(
+                "SELECT sender, COUNT(*), SUM(size) FROM share_uploads WHERE share_id = ?1 AND created_at >= ?2 GROUP BY sender ORDER BY MIN(created_at)",
+            )?;
+            let rows = st.query_map(params![sid, since], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await;
+    match batch {
+        Ok(rows) => {
+            let n: i64 = rows.iter().map(|r| r.1).sum();
+            let bytes: i64 = rows.iter().map(|r| r.2).sum();
+            let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+            let who = match names.as_slice() {
+                [] => "Someone".to_string(),
+                [one] => one.to_string(),
+                [a, b] => format!("{a} and {b}"),
+                [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
+            };
+            app.raise_alert(
+                &key,
+                Some(s.owner_id),
+                Level::Ok,
+                &format!("Files arrived: {}", s.title),
+                &format!(
+                    "{who} sent {n} file{} ({}) through your upload link.",
+                    if n == 1 { "" } else { "s" },
+                    templates::human_size(bytes as u64)
+                ),
+            )
+            .await;
+        }
+        Err(e) => tracing::warn!("upload link {sid}: noting a file: {e:#}"),
+    }
+    app.audit(
+        Some(s.owner_id),
+        client.ip,
+        "upload_link",
+        format!("{}: {} from {}", lib.name, d.path, d.sender),
+    )
+    .await;
+}
+
+/// The files that came in through one of your upload links, newest first.
+async fn uploads_log(
+    State(app): S,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<ShareUpload>>> {
+    own_share(&app, &caller, id).await?;
+    Ok(Json(
+        app.state
+            .read(move |c| {
+                let mut st = c.prepare(
+                    "SELECT sender, rel_path, size, created_at FROM share_uploads WHERE share_id = ?1 ORDER BY created_at DESC LIMIT 1000",
+                )?;
+                let rows = st.query_map([id], |r| {
+                    Ok(ShareUpload {
+                        sender: r.get(0)?,
+                        path: r.get(1)?,
+                        size: r.get::<_, i64>(2)? as u64,
+                        at: r.get(3)?,
+                    })
+                })?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await?,
+    ))
+}
+
 async fn asset(Path(asset): Path<String>) -> Response {
     let (body, ct): (&'static str, &'static str) = match asset.as_str() {
         "share.css" => (templates::SHARE_CSS, "text/css; charset=utf-8"),
         "share.js" => (templates::SHARE_JS, "text/javascript; charset=utf-8"),
         "tokens.css" => (templates::TOKENS_CSS, "text/css; charset=utf-8"),
+        "drop.js" => (templates::DROP_JS, "text/javascript; charset=utf-8"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (

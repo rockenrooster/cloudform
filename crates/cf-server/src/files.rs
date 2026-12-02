@@ -1,4 +1,4 @@
-//! Files view (any file, browser sessions only) and the per-drive trash.
+//! Files: any file in a library, from a browser or a paired phone, and the per-drive trash.
 
 use std::sync::Arc;
 
@@ -69,7 +69,7 @@ struct ListQ {
 
 async fn list(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Query(q): Query<ListQ>,
 ) -> ApiResult<Json<FileListing>> {
     let lib = lib_for(&app, &caller, q.library_id).await?;
@@ -131,7 +131,7 @@ async fn list(
 
 async fn download(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Query(q): Query<ListQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -156,7 +156,7 @@ struct ThumbQ {
 
 /// A picture of a photo or video anywhere in a library: Files libraries aren't scanned, so their
 /// photos have no gallery thumbnails.
-async fn thumb(State(app): S, Web(caller): Web, Query(q): Query<ThumbQ>) -> ApiResult<Response> {
+async fn thumb(State(app): S, caller: Caller, Query(q): Query<ThumbQ>) -> ApiResult<Response> {
     let lib = lib_for(&app, &caller, q.library_id).await?;
     file_picture(&app, &lib, &norm_rel(&q.path), q.size.unwrap_or(360)).await
 }
@@ -221,7 +221,7 @@ struct ZipQ {
 }
 
 /// A folder, or some of what's in it, as one zip (subfolders included).
-async fn zip(State(app): S, Web(caller): Web, Query(q): Query<ZipQ>) -> ApiResult<Response> {
+async fn zip(State(app): S, caller: Caller, Query(q): Query<ZipQ>) -> ApiResult<Response> {
     let lib = lib_for(&app, &caller, q.library_id).await?;
     let dir = norm_rel(&q.path);
     let names: Vec<String> = q
@@ -314,7 +314,7 @@ async fn writable(app: &Arc<App>, caller: &crate::auth::Caller, id: i64) -> ApiR
 
 async fn mkdir(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Json(r): Json<MkdirRequest>,
 ) -> ApiResult<StatusCode> {
     let lib = writable(&app, &caller, r.library_id).await?;
@@ -332,7 +332,7 @@ async fn mkdir(
 
 async fn rename(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Json(r): Json<RenameRequest>,
 ) -> ApiResult<StatusCode> {
     let lib = writable(&app, &caller, r.library_id).await?;
@@ -369,7 +369,7 @@ async fn rename(
 
 async fn move_files(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Json(r): Json<MoveRequest>,
 ) -> ApiResult<StatusCode> {
     let lib = writable(&app, &caller, r.library_id).await?;
@@ -461,7 +461,7 @@ pub(crate) async fn trash_one(
 
 async fn delete_files(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Json(r): Json<DeleteRequest>,
 ) -> ApiResult<Json<DeleteResult>> {
     let lib = writable(&app, &caller, r.library_id).await?;
@@ -477,9 +477,11 @@ async fn delete_files(
         }));
     }
     if !refused.is_empty() {
-        return Err(AppError::forbidden(
-            "You can delete only photos and files you added. An admin can delete the others.",
-        ));
+        return Err(AppError::forbidden(if caller.is_device() {
+            "From a phone you can delete only what you added. Delete the others in Cloudform in a browser."
+        } else {
+            "You can delete only photos and files you added. An admin can delete the others."
+        }));
     }
     let mut trash_ids = vec![];
     for rel in rels {
@@ -509,7 +511,9 @@ async fn not_theirs(
     lib: &Library,
     rels: &[String],
 ) -> ApiResult<Vec<String>> {
-    if caller.user.is_admin {
+    // A lost phone mustn't be able to empty a shared folder: on a phone, admins too delete only
+    // what their account added; everything else waits for a browser.
+    if caller.user.is_admin && !caller.is_device() {
         return Ok(vec![]);
     }
     let mut refused = vec![];
@@ -670,7 +674,7 @@ async fn phone_trash(
 
 async fn upload_start(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Json(r): Json<FileUploadStart>,
 ) -> ApiResult<Json<UploadState>> {
     Ok(Json(ingest::start_file(&app, &caller, r).await?))
@@ -678,7 +682,7 @@ async fn upload_start(
 
 async fn upload_chunk(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Path(id): Path<String>,
     Query(q): Query<crate::library_api::OffsetQ>,
     body: bytes::Bytes,
@@ -690,7 +694,7 @@ async fn upload_chunk(
 
 async fn upload_commit(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<FileUploadDone>> {
     Ok(Json(ingest::commit_file(&app, &caller, &id).await?))

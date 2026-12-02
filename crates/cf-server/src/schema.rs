@@ -331,6 +331,30 @@ CREATE TABLE setup_links (
 );
 CREATE INDEX setup_links_user ON setup_links(user_id);
 "#,
+    r#"
+-- Upload links (a share whose target is a folder to drop files into, shares.rs): a note for
+-- senders, an optional limit, a folder per sender, and what has come in.
+ALTER TABLE shares ADD COLUMN note TEXT;
+ALTER TABLE shares ADD COLUMN max_bytes INTEGER;
+ALTER TABLE shares ADD COLUMN per_person INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE shares ADD COLUMN received_files INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE shares ADD COLUMN received_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE shares ADD COLUMN last_received_at INTEGER;
+-- An upload arriving through a link (kind 'drop'); user_id is the link's owner, sender the name
+-- the sender gave.
+ALTER TABLE uploads ADD COLUMN share_id INTEGER;
+ALTER TABLE uploads ADD COLUMN sender TEXT;
+CREATE TABLE share_uploads (
+  id INTEGER PRIMARY KEY,
+  share_id INTEGER NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+  sender TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX share_uploads_share ON share_uploads(share_id, created_at);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

@@ -31,9 +31,8 @@
 
 	let dismissed = $state<number[]>([]);
 	const rank = { error: 0, warn: 1, ok: 2 };
-	const alert = $derived(
-		(data.alerts ?? []).filter((a) => a.level !== 'ok' && !dismissed.includes(a.id)).sort((a, b) => rank[a.level] - rank[b.level])[0]
-	);
+	// Good news ("Files arrived") shows too, calmly, after anything that needs fixing.
+	const alert = $derived((data.alerts ?? []).filter((a) => !dismissed.includes(a.id)).sort((a, b) => rank[a.level] - rank[b.level])[0]);
 
 	async function dismiss(a: Alert) {
 		dismissed = [...dismissed, a.id];
@@ -84,12 +83,14 @@
 	<main id="main" tabindex="-1" class="content">
 		{#if alert}
 			<div class="alert {alert.level}" role="alert">
-				<Icon name={alert.level === 'error' ? 'alert-circle' : 'alert'} class="mt-0.5 shrink-0" />
+				<Icon name={alert.level === 'error' ? 'alert-circle' : alert.level === 'ok' ? 'inbox' : 'alert'} class="mt-0.5 shrink-0" />
 				<div class="min-w-0 flex-1">
 					<p class="font-semibold">{alert.title}</p>
 					<p class="text-label opacity-90">{alert.detail}</p>
 				</div>
-				{#if data.me.user.is_admin}<a class="btn btn-sm" href="/settings/health">Health</a>{/if}
+				{#if alert.key.startsWith('drop:')}
+					<a class="btn btn-sm" href="/shares?received={alert.key.slice(5)}">See them</a>
+				{:else if data.me.user.is_admin}<a class="btn btn-sm" href="/settings/health">Health</a>{/if}
 				<button type="button" class="icon-btn h-8 w-8" aria-label="Dismiss alert" onclick={() => dismiss(alert)}>
 					<Icon name="x" size={16} />
 				</button>
@@ -317,5 +318,9 @@
 	.alert.error {
 		background: color-mix(in srgb, var(--c-danger) 14%, var(--c-surface));
 		border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+	}
+	.alert.ok {
+		background: color-mix(in srgb, var(--c-primary) 12%, var(--c-surface));
+		border-color: color-mix(in srgb, var(--c-primary) 40%, transparent);
 	}
 </style>

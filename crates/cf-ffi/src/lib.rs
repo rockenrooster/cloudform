@@ -441,6 +441,8 @@ pub struct Library {
     pub writable: bool,
     pub online: bool,
     pub item_count: u64,
+    /// `photos` (scanned into Photos) or `files` (any files, browsed in Files only).
+    pub kind: String,
 }
 
 #[derive(uniffi::Record)]
@@ -863,6 +865,7 @@ impl CloudformCore {
                         writable: l.writable,
                         online: l.online,
                         item_count: l.item_count,
+                        kind: if l.kind.is_empty() { "photos".into() } else { l.kind },
                     })
                     .collect()
             })
@@ -1067,6 +1070,9 @@ impl CloudformCore {
                 expires_at,
                 allow_download: true,
                 show_location: false,
+                note: None,
+                max_bytes: None,
+                per_person: false,
             })
             .await?;
         Ok(ShareLink {

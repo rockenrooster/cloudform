@@ -64,12 +64,15 @@ struct Upload {
     committed: bool,
     result_path: Option<String>,
     result_status: Option<String>,
+    /// Uploads through an upload link: the link, and the name its sender gave.
+    share_id: Option<i64>,
+    sender: Option<String>,
 }
 
 fn load_upload(c: &rusqlite::Connection, id: &str) -> anyhow::Result<Option<Upload>> {
     Ok(c.query_row(
         "SELECT id, kind, device_id, user_id, library_id, hash, size, name, dir, taken_at, modified_at, local_id,
-                source_dir, tmp_name, committed_at IS NOT NULL, result_path, result_status
+                source_dir, tmp_name, committed_at IS NOT NULL, result_path, result_status, share_id, sender
          FROM uploads WHERE id = ?1",
         [id],
         |r| {
@@ -91,6 +94,8 @@ fn load_upload(c: &rusqlite::Connection, id: &str) -> anyhow::Result<Option<Uplo
                 committed: r.get(14)?,
                 result_path: r.get(15)?,
                 result_status: r.get(16)?,
+                share_id: r.get(17)?,
+                sender: r.get(18)?,
             })
         },
     )
@@ -570,6 +575,135 @@ pub async fn start_file(
     })
 }
 
+/// A file arriving through upload link `share_id` (owned by `owner`) into `dir`.
+pub async fn start_drop(
+    app: &Arc<App>,
+    owner: &Caller,
+    share_id: i64,
+    sender: &str,
+    f: FileUploadStart,
+) -> ApiResult<UploadState> {
+    let (library_id, size) = (f.library_id, f.size);
+    owner.check_lib(library_id)?;
+    if size > MAX_FILE {
+        return Err(AppError::bad("That file is too big."));
+    }
+    let lib = load_lib(app, library_id).await?;
+    lib.check_writable(size, app.settings().backup.free_space_floor_gb)?;
+    let dir = norm_rel(&f.dir);
+    safe_join(&lib.path, &dir)?;
+    let name = sanitize_name(&f.name);
+    let id = random_hex(16);
+    let ext = library::split_ext(&name).1.to_ascii_lowercase();
+    let tmp_name = format!("{id}{ext}");
+    std::fs::create_dir_all(lib.tmp_dir())?;
+    std::fs::File::create(tmp_path(&lib, &tmp_name))?;
+    let (id2, user_id, sender) = (id.clone(), owner.user.id, sender.to_string());
+    app.state
+        .write(move |c| {
+            let now = now_ms();
+            c.execute(
+                "INSERT INTO uploads(id, kind, user_id, library_id, size, name, dir, tmp_name, created_at, updated_at, share_id, sender)
+                 VALUES (?1, 'drop', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
+                params![id2, user_id, library_id, size as i64, name, dir, tmp_name, now, share_id, sender],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(UploadState {
+        upload_id: id,
+        offset: 0,
+        chunk_size: MAX_CHUNK,
+    })
+}
+
+/// A finished upload-link file, where it landed.
+pub struct Dropped {
+    pub path: String,
+    pub sender: String,
+    pub size: u64,
+    /// False when this commit was a repeat (the reply to the first one got lost).
+    pub fresh: bool,
+}
+
+/// Puts an upload-link file in its folder, under a free name (nothing is overwritten), marked as
+/// from the internet; the link's owner counts as the one who added it.
+pub async fn commit_drop(
+    app: &Arc<App>,
+    owner: &Caller,
+    share_id: i64,
+    id: &str,
+) -> ApiResult<Dropped> {
+    let u = own_upload(app, owner, id, &format!("drop:{share_id}")).await?;
+    let sender = u.sender.clone().unwrap_or_default();
+    if u.committed {
+        return Ok(Dropped {
+            path: u.result_path.unwrap_or_default(),
+            sender,
+            size: u.size,
+            fresh: false,
+        });
+    }
+    let lib = load_lib(app, u.library_id).await?;
+    lib.check_writable(0, 0)?;
+    let tmp = tmp_path(&lib, &u.tmp_name);
+    let len = file_len(&tmp);
+    if len != u.size {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            codes::OFFSET_MISMATCH,
+            "The upload isn't finished yet.",
+        )
+        .with_detail(serde_json::json!({ "offset": len })));
+    }
+    let hash = full_hash(&u.id, &tmp, u.size).await?;
+    let dir = u.dir.clone().unwrap_or_default();
+    let (_, rel) = place(app, &lib, &tmp, &dir, &u.name, None, None, u.size).await?;
+    if let Ok(p) = safe_join(&lib.path, &rel) {
+        mark_from_internet(&p);
+    }
+    let (id2, rel2, lib_id, user) = (u.id.clone(), rel.clone(), lib.id, owner.user.id);
+    app.state
+        .write(move |c| {
+            let now = now_ms();
+            c.execute(
+                "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = 'committed', updated_at = ?2 WHERE id = ?1",
+                params![id2, now, rel2],
+            )?;
+            c.execute(
+                "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
+                params![lib_id, rel2, user],
+            )?;
+            Ok(())
+        })
+        .await?;
+    take_hasher(&u.id);
+    let _ = cache_hash(app, lib.id, &rel, &hash).await;
+    crate::scanner::index_new(app, lib.id, &rel, None);
+    Ok(Dropped {
+        path: rel,
+        sender,
+        size: u.size,
+        fresh: true,
+    })
+}
+
+/// Windows' "downloaded from the internet" mark on a file a stranger sent: Explorer warns before
+/// running it, and Office opens it in Protected View. Best effort: a drive without alternate data
+/// streams just doesn't get it.
+fn mark_from_internet(p: &Path) {
+    #[cfg(windows)]
+    {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(":Zone.Identifier");
+        if let Err(e) = std::fs::write(&s, b"[ZoneTransfer]\r\nZoneId=3\r\n") {
+            tracing::debug!("no internet mark on {}: {e}", p.display());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = p;
+}
+
 async fn load_lib(app: &Arc<App>, id: i64) -> ApiResult<Library> {
     app.state
         .read(move |c| library::load(c, id))
@@ -586,6 +720,12 @@ async fn own_upload(app: &Arc<App>, caller: &Caller, id: &str, kind: &str) -> Ap
         .ok_or_else(|| AppError::not_found("Unknown upload. Start again."))?;
     let mine = match kind {
         "backup" => u.kind == "backup" && u.device_id.is_some() && u.device_id == caller.device_id,
+        // An upload link's: `drop:<share id>`, sent for the link's owner.
+        k if k.starts_with("drop:") => {
+            u.kind == "drop"
+                && u.user_id == caller.user.id
+                && u.share_id.map(|s| format!("drop:{s}")).as_deref() == Some(k)
+        }
         _ => u.kind == "file" && u.user_id == caller.user.id,
     };
     if !mine {

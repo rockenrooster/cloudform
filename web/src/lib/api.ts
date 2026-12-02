@@ -216,6 +216,7 @@ export const api = {
 	createShare: (b: T.ShareCreate) => post<T.ShareInfo>('/shares', b),
 	patchShare: (id: number, b: T.SharePatch) => patch<T.ShareInfo>(`/shares/${id}`, b),
 	revokeShare: (id: number) => del(`/shares/${id}`),
+	shareUploads: (id: number) => get<T.ShareUpload[]>(`/shares/${id}/uploads`),
 
 	appLatest: () => get<T.AppRelease>('/app/latest')
 };

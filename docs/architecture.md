@@ -115,6 +115,21 @@ safe (`media::served_type`): pictures but not SVG, video, audio, PDF, and text k
 sandboxed; HTML and everything else downloads. A folder link from a Files library opens as a file list
 with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform.
 
+## Upload links
+
+"Request files" on a writable folder makes an upload link (a share with a `drop` target, shares.rs):
+anyone with it sends files into that folder from a browser and never sees what's there, not even what
+others sent. The page asks the sender's name, and sends each file in resumable chunks through the same
+upload machinery as phones and browsers (`ingest::start_drop` / `commit_drop`, uploads of kind
+`drop`), retrying on bad connections from the server's offset. A file lands in the folder (or in a
+folder named after its sender) under a free name, never over another, with Windows' "downloaded from
+the internet" mark so Explorer and Office warn before opening it; it counts as the link owner's, so
+they may delete it, and a photo sent into a photo library shows in Photos. The owner sees a log and
+counts in Shared links and gets one alert a batch. Safety: HTTPS from outside, the page's own header,
+an optional password, an expiry (7 days by default in the web app), a size limit (10 GB by default)
+that counts files still arriving, the drive's free-space floor, and hourly limits per address and per
+link.
+
 ## Who sees what
 
 A library in no group is seen by admins and by the accounts it's ticked for (Settings → Users). A

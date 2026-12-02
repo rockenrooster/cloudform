@@ -203,6 +203,18 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | POST | `/api/v1/shares` | S | `ShareCreate` → `ShareInfo` |
 | PATCH | `/api/v1/shares/{id}` | S | `SharePatch` → `ShareInfo` |
 | DELETE | `/api/v1/shares/{id}` | S | → 204 (revoke) |
+| GET | `/api/v1/shares/{id}/uploads` | S | → `ShareUpload[]` (an upload link's log: who sent what, newest first) |
+
+An upload link is a share whose target is `{"type":"drop","library_id","dir"}` (a writable folder),
+with `note`, `max_bytes` and `per_person` (a folder per sender). `ShareInfo` counts what came in
+(`received_files`, `received_bytes`, `last_received_at`). Its page `/s/{token}` asks the sender's
+name and sends files with `POST /s/{token}/u` (`{name, size, sender}` → `UploadState`),
+`PUT /s/{token}/u/{id}?offset=` (raw bytes, up to 8 MiB a chunk) and `POST /s/{token}/u/{id}/commit`
+(→ `{name}`: the name it got; never anything about the folder). They need `x-cloudform: 1`, and from
+outside the home network HTTPS. Limits: the link's `max_bytes` (counting files still arriving), 20,000
+files a link, 1,000 starts an hour per address and 3,000 per link. Files never overwrite (a clash gets
+a suffix), get Windows' downloaded-from-the-internet mark, count as the link owner's, and raise one
+`drop:<id>` alert (level `ok`) per batch for the owner.
 
 Public share pages are rendered by the server (no SvelteKit): `/s/{token}` (page with Open Graph tags),
 `/s/{token}/unlock` (POST form: password), `/s/{token}/t/{uid}` thumb, `/s/{token}/p/{uid}?size=` preview,

@@ -24,6 +24,7 @@
 	import Thumb from '#lib/components/Thumb.svelte';
 	import Gallery from '#lib/components/Gallery.svelte';
 	import FileViewer, { type ViewFile } from '#lib/components/FileViewer.svelte';
+	import RequestFiles from '#lib/components/RequestFiles.svelte';
 	import Icon, { type IconName } from '#lib/components/Icon.svelte';
 
 	let { data } = $props();
@@ -116,6 +117,7 @@
 	let shareTarget = $state<ShareTarget>({ type: 'file', library_id: 0, path: '' });
 	let shareTitle = $state<string | undefined>();
 	let menuOpen = $state(false);
+	let requestOpen = $state(false);
 	let drag = $state(0);
 
 	async function act(fn: () => Promise<unknown>, done: string) {
@@ -369,6 +371,16 @@
 					<button type="button" role="menuitem" onclick={() => share({ type: 'folder', library_id: L.library_id, dir: L.path }, segments.at(-1) ?? lib?.name)}>
 						<Icon name="share" size={18} />Share this folder
 					</button>
+					{#if L.writable}
+						<button
+							type="button"
+							role="menuitem"
+							onclick={() => {
+								menuOpen = false;
+								requestOpen = true;
+							}}><Icon name="inbox" size={18} />Request files</button
+						>
+					{/if}
 					<button
 						type="button"
 						role="menuitem"
@@ -613,6 +625,7 @@
 		onpick={(dest) => act(() => api.move({ library_id: L.library_id, paths: moving, dest }), `Moved ${plural(moving.length, 'item')}`)}
 	/>
 	<ShareSheet bind:open={shareOpen} target={shareTarget} title={shareTitle} />
+	<RequestFiles bind:open={requestOpen} libraryId={L.library_id} dir={L.path} folderName={segments.at(-1) ?? lib?.name} />
 	<FileViewer bind:this={viewer} libraryId={L.library_id} files={viewable} />
 {/if}
 

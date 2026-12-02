@@ -402,7 +402,17 @@ python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist())
   || fail "the zip holds every file and none of Cloudform's own"
 curl -sf "${C[@]}" -o "$WORK/files2.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=Docs&names=Taxes%0Anotes.txt" || fail "zip a pick"
 python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Taxes/2025.csv','notes.txt'], n" "$WORK/files2.zip" || fail "a picked zip"
-FTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Docs\"}}" | J "assert d['count']==3, d; print(d['token'])" | tr -d '\r') \
+# Phones use Files too. Even an admin's phone deletes only what that account added: a lost phone
+# can't empty a shared folder.
+P=(-H "Authorization: Bearer $PTOKEN")
+curl -sf "${P[@]}" "$S/api/v1/files?library_id=$FLIB&path=Docs" | J "assert 'notes.txt' in [e['name'] for e in d['entries']], d" || fail "a phone lists a Files folder"
+UP=$(curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d "{\"library_id\":$FLIB,\"dir\":\"Docs\",\"name\":\"from-phone.txt\",\"size\":5}" | J "print(d['upload_id'])" | tr -d '\r') || fail "a phone starts an upload"
+printf phone | curl -sf "${P[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @- "$S/api/v1/files/uploads/$UP?offset=0" >/dev/null || fail "a phone sends it"
+curl -sf "${P[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "assert d['path']=='Docs/from-phone.txt', d" || fail "a phone's upload lands"
+curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":$FLIB,\"paths\":[\"Docs/from-phone.txt\",\"Docs/notes.txt\"],\"dry_run\":true}" \
+  | J "assert d['refused']==['Docs/notes.txt'], d" || fail "an admin's phone deletes only what the account added"
+curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"file\",\"library_id\":$FLIB,\"path\":\"Docs/notes.txt\"}}" >/dev/null || fail "a phone shares a file"
+FTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Docs\"}}" | J "assert d['count']==4, d; print(d['token'])" | tr -d '\r') \
   || fail "share a Files folder"
 curl -sf "$S/s/$FTOK" | grep -q 'notes.txt' || fail "a shared Files folder lists its files"
 curl -sf "$S/s/$FTOK?p=Taxes" | grep -q '2025.csv' || fail "a shared Files folder opens its subfolders"
@@ -413,6 +423,61 @@ curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/files?library_id=$FLIB") == 404 ]] || fail "a Files library nobody gave kid must stay hidden"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/admin/libraries/$FLIB") == 204 ]] && [[ -f "$FL/Papers/notes.txt" ]]   || fail "removing a Files library leaves its files where they are"
 pass "Files libraries: never in Photos or backups; pictures, safe opening, zips, folder links that follow renames"
+
+# Upload links: anyone with the link sends files into the folder, never seeing it. A name is asked;
+# nothing is overwritten; the link's limit holds; from outside only over HTTPS; the owner gets the
+# files (theirs to delete), a log and an alert; photos sent into a photo library show in Photos.
+mkdir -p "$WORK/lib/Media/Wedding"
+printf 'already here' >"$WORK/lib/Media/Wedding/IMG_DROP.txt"
+DROP=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" \
+  -d '{"target":{"type":"drop","library_id":1,"dir":"Wedding"},"note":"Your photos, please","max_bytes":200000,"per_person":false}') || fail "make an upload link"
+DTOK=$(echo "$DROP" | J "assert d['title']=='Files for Wedding' and d['max_bytes']==200000, d; print(d['token'])" | tr -d '\r')
+DSID=$(echo "$DROP" | J "print(d['id'])" | tr -d '\r')
+curl -sf "$S/s/$DTOK" | grep -q 'Your photos, please' || fail "the upload page shows the note"
+curl -sf "$S/s/$DTOK" | grep -q 'IMG_DROP' && fail "the upload page must not show what's in the folder"
+DSEND() { # name, file, sender
+  local st id
+  st=$(curl -s -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d "{\"name\":\"$1\",\"size\":$(stat -c %s "$2"),\"sender\":\"$3\"}")
+  id=$(echo "$st" | J "print(d['upload_id'])" | tr -d '\r') || { echo "$st"; return 1; }
+  curl -sf -H "x-cloudform: 1" -H "content-type: application/octet-stream" -X PUT --data-binary @"$2" "$S/s/$DTOK/u/$id?offset=0" >/dev/null || return 1
+  curl -sf -H "x-cloudform: 1" -X POST "$S/s/$DTOK/u/$id/commit" | J "print(d['name'])" | tr -d '\r'
+}
+printf 'from anna' >"$WORK/drop-note.txt"
+[[ $(DSEND IMG_DROP.txt "$WORK/drop-note.txt" "Anna") == "IMG_DROP (2).txt" ]] || fail "a sent file must never overwrite one that's there"
+[[ $(cat "$WORK/lib/Media/Wedding/IMG_DROP.txt") == "already here" ]] || fail "the file that was there must be untouched"
+cp "$WORK/phone/DCIM/Camera/IMG_20240716_160600.jpg" "$WORK/drop-photo.jpg"
+python -c "import sys; d=open(sys.argv[1],'rb').read(); open(sys.argv[1],'wb').write(d+b'wedding')" "$WORK/drop-photo.jpg"
+[[ $(DSEND DROP_wedding.jpg "$WORK/drop-photo.jpg" "Ben") == "DROP_wedding.jpg" ]] || fail "send a photo"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"x.txt","size":3,"sender":"Eve"}') == 403 ]] \
+  || fail "sending needs the page's header (no posts from other sites)"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"x.txt","size":3,"sender":" "}') == 400 ]] \
+  || fail "a sender must give a name"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"big.bin","size":900000,"sender":"Eve"}') == 413 ]] \
+  || fail "the link's limit must hold"
+# Behind a trusted proxy (an earlier check stopped trusting it), so the forwarded address counts.
+TRUST() { curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['trusted_proxies']=$1; print(json.dumps(d))" >"$WORK/settings.json"
+  curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings.json" >/dev/null || fail "trust the proxy: $1"; }
+TRUST "['127.0.0.1']"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-forwarded-for: 203.0.113.9" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"x.txt","size":3,"sender":"Eve"}') == 403 ]] \
+  || fail "from outside, files must only be sent over HTTPS"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"x.txt","size":3,"sender":"Eve"}') == 200 ]] \
+  || fail "from outside over HTTPS, files can be sent"
+TRUST "[]"
+curl -sf "${C[@]}" "$S/api/v1/shares/$DSID/uploads" | J "assert [(u['sender'], u['path']) for u in d]==[('Ben','Wedding/DROP_wedding.jpg'),('Anna','Wedding/IMG_DROP (2).txt')], d" \
+  || fail "the owner sees who sent what"
+curl -sf "${C[@]}" "$S/api/v1/shares" | J "s=[x for x in d if x['id']==$DSID][0]; assert s['received_files']==2 and s['count']==2, s" || fail "the link counts what came in"
+curl -sf "${C[@]}" "$S/api/v1/alerts" | J "a=[x for x in d if x['key']=='drop:$DSID'][0]; assert 'Anna and Ben sent 2 files' in a['detail'], a" || fail "the owner gets one alert for the batch"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["Wedding/IMG_DROP (2).txt"],"dry_run":true}' \
+  | J "assert d['refused']==[], d" || fail "what came in through a link is its owner's to delete"
+sleep 3
+curl -sf "${C[@]}" "$S/api/v1/search?q=DROP_wedding" | J "assert len(d['items'])==1, d" || fail "a photo sent into a photo library shows in Photos"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/shares/$DSID" -d '{"per_person":true,"max_bytes":0}' | J "assert d['per_person'] and d['max_bytes'] is None, d" \
+  || fail "change an upload link"
+[[ $(DSEND notes.txt "$WORK/drop-note.txt" "Cara") == notes.txt && -f "$WORK/lib/Media/Wedding/Cara/notes.txt" ]] || fail "a folder per person"
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/shares/$DSID" >/dev/null || fail "stop the upload link"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d '{"name":"x.txt","size":3,"sender":"Eve"}') == 404 ]] \
+  || fail "a stopped upload link takes nothing"
+pass "upload links: a name, no overwrites, a limit, HTTPS from outside, a log and an alert for the owner"
 
 # Groups: a group's folders are seen only by its members, admins included; members' phones back up
 # into the group's folder. Admins still manage every library in Settings.

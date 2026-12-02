@@ -8,6 +8,7 @@ use minijinja::{Environment, context};
 pub const SHARE_CSS: &str = include_str!("../assets/share.css");
 pub const SHARE_JS: &str = include_str!("../assets/share.js");
 pub const TOKENS_CSS: &str = include_str!("../assets/tokens.css");
+pub const DROP_JS: &str = include_str!("../assets/drop.js");
 
 const BASE: &str = r##"<!doctype html>
 <html lang="en">
@@ -20,8 +21,8 @@ const BASE: &str = r##"<!doctype html>
 <title>{{ title }}</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 {% block head %}{% endblock %}
-<link rel="stylesheet" href="/_cf/tokens.css">
-<link rel="stylesheet" href="/_cf/share.css">
+<link rel="stylesheet" href="/_cf/tokens.css?v={{ v }}">
+<link rel="stylesheet" href="/_cf/share.css?v={{ v }}">
 </head>
 <body>
 {% block body %}{% endblock %}
@@ -67,7 +68,7 @@ const SHARE: &str = r##"{% extends "base" %}
 </div>
 <p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
 <script id="items" type="application/json">{{ items_json }}</script>
-<script src="/_cf/share.js" defer></script>
+<script src="/_cf/share.js?v={{ v }}" defer></script>
 {% endblock %}"##;
 
 const FILE: &str = r##"{% extends "base" %}
@@ -106,6 +107,34 @@ const FOLDER: &str = r##"{% extends "base" %}
 {% endfor %}
 </ul>
 <p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+{% endblock %}"##;
+
+const DROP: &str = r##"{% extends "base" %}
+{% block body %}
+<header class="top narrow">
+  <div>
+    <h1>{{ title }}</h1>
+    <div class="meta">Send files to {{ server }}{% if left %} · room for {{ left }}{% endif %}</div>
+  </div>
+</header>
+<main class="drop">
+  {% if note %}<p class="drop-note">{{ note }}</p>{% endif %}
+  <label class="drop-name">
+    <span>Your name</span>
+    <input id="sender" class="field" maxlength="60" autocomplete="name" placeholder="So they know who sent these">
+  </label>
+  <div id="zone" class="zone" role="button" tabindex="0" aria-describedby="zone-hint">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg>
+    <strong>Drop files here or choose them</strong>
+    <span id="zone-hint" class="meta">{% if per_person %}They go in a folder with your name.{% else %}They go straight to the folder this link is for.{% endif %} You won't see anyone else's files.</span>
+    <input id="pick" type="file" multiple hidden>
+  </div>
+  <p id="error" class="error" role="alert" hidden></p>
+  <ul id="sent" class="files" aria-label="Your files" aria-live="polite"></ul>
+</main>
+<p class="foot">Sent privately with Cloudform. Only whoever made this link sees the files.</p>
+<script id="cfg" type="application/json">{{ cfg_json }}</script>
+<script src="/_cf/drop.js?v={{ v }}" defer></script>
 {% endblock %}"##;
 
 const PASSWORD: &str = r##"{% extends "base" %}
@@ -149,11 +178,21 @@ fn env() -> &'static Environment<'static> {
         let mut e = Environment::new();
         // Names end in .html so autoescaping applies.
         e.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+        // The pages' own CSS and scripts, by content: an update's changes reach every browser at
+        // once instead of after their cached copies expire.
+        let v = blake3::hash(
+            [SHARE_CSS, SHARE_JS, TOKENS_CSS, DROP_JS]
+                .concat()
+                .as_bytes(),
+        )
+        .to_hex();
+        e.add_global("v", v[..10].to_string());
         for (n, t) in [
             ("base", BASE),
             ("share", SHARE),
             ("file", FILE),
             ("folder", FOLDER),
+            ("drop", DROP),
             ("password", PASSWORD),
             ("message", MESSAGE),
             ("app", APP),
@@ -311,6 +350,32 @@ pub fn folder_page(p: FolderPage<'_>) -> String {
         context! {
             title => p.heading, heading => p.heading, crumbs => p.crumbs, entries => p.entries,
             summary, files, allow_download => p.allow_download, zip => p.zip, server => p.server,
+        },
+    )
+}
+
+pub struct DropPage<'a> {
+    pub title: &'a str,
+    pub token: &'a str,
+    pub note: Option<&'a str>,
+    /// Room left, in bytes, when the link has a limit.
+    pub left: Option<u64>,
+    pub per_person: bool,
+    pub server: &'a str,
+}
+
+/// An upload link's page: a name, a drop zone and the sender's own files as they go.
+pub fn drop_page(p: &DropPage<'_>) -> String {
+    let cfg = serde_json::json!({ "token": p.token, "left": p.left })
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+    render(
+        "drop",
+        context! {
+            title => p.title, note => p.note, per_person => p.per_person, server => p.server,
+            left => p.left.map(human_size), cfg_json => minijinja::Value::from_safe_string(cfg),
         },
     )
 }

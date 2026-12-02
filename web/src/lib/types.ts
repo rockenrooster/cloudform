@@ -730,7 +730,9 @@ export type ShareTarget =
 	| { type: 'items'; uids: Uid[] }
 	| { type: 'album'; album_id: string }
 	| { type: 'folder'; library_id: number; dir: string }
-	| { type: 'file'; library_id: number; path: string };
+	| { type: 'file'; library_id: number; path: string }
+	/** An upload link: anyone with it sends files into this folder, never seeing what's there. */
+	| { type: 'drop'; library_id: number; dir: string };
 
 export interface ShareCreate {
 	target: ShareTarget;
@@ -739,6 +741,12 @@ export interface ShareCreate {
 	expires_at?: number | null;
 	allow_download?: boolean;
 	show_location?: boolean;
+	/** Upload links: a few words for the people sending files. */
+	note?: string | null;
+	/** Upload links: the most they take in all, in bytes. */
+	max_bytes?: number | null;
+	/** Upload links: each sender's files go in a folder named after them. */
+	per_person?: boolean;
 }
 
 /** `password: ""` removes the password; `expires_at: 0` removes the expiry. */
@@ -748,6 +756,11 @@ export interface SharePatch {
 	expires_at?: number | null;
 	allow_download?: boolean | null;
 	show_location?: boolean | null;
+	/** Upload links. `""` removes the note. */
+	note?: string | null;
+	/** Upload links. `0` removes the limit. */
+	max_bytes?: number | null;
+	per_person?: boolean | null;
 }
 
 export interface ShareInfo {
@@ -767,6 +780,22 @@ export interface ShareInfo {
 	count: number;
 	cover: Uid | null;
 	cover_thumb_v: number | null;
+	/** Upload links. */
+	note?: string | null;
+	max_bytes?: number | null;
+	per_person?: boolean;
+	received_files?: number;
+	received_bytes?: number;
+	last_received_at?: number | null;
+}
+
+/** One file that came in through an upload link. */
+export interface ShareUpload {
+	sender: string;
+	/** Where it landed, relative to the library. */
+	path: string;
+	size: number;
+	at: number;
 }
 
 // ---- Settings (admin) -----------------------------------------------------
