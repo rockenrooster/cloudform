@@ -11,21 +11,27 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +45,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -339,9 +347,11 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
-                            .navigationBarsPadding().padding(vertical = Tokens.Space.xs),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .navigationBarsPadding().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
+                        horizontalArrangement = Arrangement.Center,
                     ) {
+                        // Four equal buttons; on a wide screen they stay a hand's width, centered.
+                        Row(Modifier.widthIn(max = 560.dp), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                         ChromeAction(Icons.Outlined.Share, "Share") { sheet = "share" }
                         ChromeAction(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
                             val uid = current.uid
@@ -358,6 +368,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                         }
                         ChromeAction(Icons.Outlined.LibraryAdd, "Add to album") { sheet = "album" }
                         ChromeAction(Icons.Outlined.Info, "Info") { sheet = "info" }
+                        }
                     }
                 }
             }
@@ -380,12 +391,26 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
+/** One of the viewer's actions: outlined so it reads as a button, and plainly lit while pressed. */
 @Composable
-private fun ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
+private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.weight(1f),
+        interactionSource = press,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = if (pressed) 1f else 0.4f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (pressed) Color.White.copy(alpha = 0.25f) else Color.Transparent,
+            contentColor = Color.White,
+        ),
+        contentPadding = PaddingValues(Tokens.Space.xs),
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, tint = Color.White)
-            Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+            Icon(icon, null)
+            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
 }
