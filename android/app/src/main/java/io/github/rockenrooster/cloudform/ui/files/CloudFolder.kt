@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Link
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -205,6 +207,12 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     val items = local?.items.orEmpty()
     val media = if (photoLib) emptyList() else entries.filter { !it.isDir && isPicture(it.name) }
     val others = entries.filter { !it.isDir && (if (photoLib) it.uid == null else !isPicture(it.name)) }
+    // Mostly documents: a list. Mostly photos (or only folders): a grid. Either can be flipped.
+    val viewKey = "$libraryId/$dir"
+    var flipped by remember(viewKey) { mutableStateOf(flippedViews[viewKey]) }
+    val asList = listing != null && (flipped ?: (others.size > (if (photoLib) items.size else media.size)))
+    // What the swipe viewer shows: a Files library's photos, or any library's when shown as a list.
+    val viewable = if (asList) entries.filter { !it.isDir && isPicture(it.name) } else media
 
     val sel = remember { mutableStateMapOf<String, CloudEntry>() }
     val mediaSel = remember { mutableStateMapOf<String, Boolean>() }
@@ -264,8 +272,8 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
             nav.navigate(folderRoute(libraryId, pathOf(e)))
             return
         }
-        if (!photoLib && isPicture(e.name)) {
-            viewing = media.indexOf(e).coerceAtLeast(0)
+        if ((asList || !photoLib) && isPicture(e.name)) {
+            viewing = viewable.indexOf(e).coerceAtLeast(0)
             return
         }
         scope.launch {
@@ -360,6 +368,17 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                                     act("“$title” is in Albums now") { g.core.linkFolder(libraryId, dir) }
                                 })
                             }
+                            if (listing != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (asList) "Show as a grid" else "Show as a list") },
+                                    leadingIcon = { Icon(if (asList) Icons.Outlined.GridView else Icons.Outlined.ViewList, null) },
+                                    onClick = {
+                                        menu = false
+                                        flipped = !asList
+                                        flippedViews[viewKey] = !asList
+                                    },
+                                )
+                            }
                             DropdownMenuItem(text = { Text("Refresh") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = {
                                 menu = false
                                 reload++
@@ -404,7 +423,12 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                         onLongClick = { toggle(sel, e) },
                     )
                 }
-                if (photoLib) {
+                if (asList) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+                        item(key = "note") { note() }
+                        items(entries, key = { (if (it.isDir) "d:" else "f:") + it.name }) { e -> rowFor(e) }
+                    }
+                } else if (photoLib) {
                     PhotoGrid(
                         items, server, selection = mediaSel, contentPadding = pad,
                         header = {
@@ -507,9 +531,12 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
     }
     viewing?.let { start ->
-        CloudViewer(server, libraryId, media.map { it to pathOf(it) }, start, token = g.session.token) { viewing = null }
+        CloudViewer(server, libraryId, viewable.map { it to pathOf(it) }, start, token = g.session.token) { viewing = null }
     }
 }
+
+/** Folders shown the other way round (grid or list), remembered while the app runs. */
+private val flippedViews = mutableMapOf<String, Boolean>()
 
 private fun toggle(sel: MutableMap<String, CloudEntry>, e: CloudEntry) {
     if (sel.remove(e.name) == null) sel[e.name] = e
