@@ -241,7 +241,7 @@ async fn share_info(
                 1
             } else if matches!(s.target, ShareTarget::Drop { .. }) {
                 s.received_files
-            } else if let Some((lib, dir)) = files_folder(app, s).await? {
+            } else if let Some((lib, dir)) = files_folder(app, s, &owner).await? {
                 // A Files folder: what's in it at the top.
                 safe_join(&lib.path, &dir)
                     .ok()
@@ -605,12 +605,10 @@ fn private_headers(mut r: Response) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data: blob:; media-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
-    );
+    // A file shown in the tab keeps its own, sandboxing policy; pages get the share pages' one.
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    ));
     r
 }
 
@@ -713,16 +711,32 @@ struct InQ {
     size: Option<u32>,
 }
 
-/// A Folder link into a Files library: browsed as files (photo libraries show a gallery).
-async fn files_folder(app: &Arc<App>, s: &Share) -> ApiResult<Option<(library::Library, String)>> {
+/// A Folder link into a Files library: browsed as files (photo libraries show a gallery). Like
+/// every link, it never shows more than its owner can see now.
+async fn files_folder(
+    app: &Arc<App>,
+    s: &Share,
+    owner: &Caller,
+) -> ApiResult<Option<(library::Library, String)>> {
     let ShareTarget::Folder { library_id, dir } = &s.target else {
         return Ok(None);
     };
     let lib_id = *library_id;
     let lib = app.state.read(move |c| library::load(c, lib_id)).await?;
-    Ok(lib
-        .filter(|l| l.kind == library::Kind::Files)
-        .map(|l| (l, library::norm_rel(dir))))
+    let Some(lib) = lib.filter(|l| l.kind == library::Kind::Files) else {
+        return Ok(None);
+    };
+    owner.check_lib(lib_id)?;
+    Ok(Some((lib, library::norm_rel(dir))))
+}
+
+/// A place a link's visitor asks for that really is in the library: a junction or link inside the
+/// shared folder mustn't lead anywhere else on the PC.
+fn stays_inside(lib: &library::Library, p: &std::path::Path) -> ApiResult<()> {
+    match (std::fs::canonicalize(&lib.path), std::fs::canonicalize(p)) {
+        (Ok(root), Ok(real)) if real.starts_with(&root) => Ok(()),
+        _ => Err(AppError::not_found("That isn't in this link.")),
+    }
 }
 
 /// `sub` (inside the shared folder `dir`) as a path in the library.
@@ -748,6 +762,7 @@ async fn folder_listing(
 ) -> ApiResult<Response> {
     let sub = library::norm_rel(sub);
     let here = safe_join(&lib.path, &inside(dir, &sub))?;
+    stays_inside(lib, &here)?;
     let rd = std::fs::read_dir(&here)
         .map_err(|_| AppError::not_found("That folder isn't in this link anymore."))?;
     let at_root = dir.is_empty() && sub.is_empty();
@@ -756,6 +771,9 @@ async fn folder_listing(
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             if at_root && name.eq_ignore_ascii_case(library::INTERNAL) {
+                return None;
+            }
+            if e.file_type().ok()?.is_symlink() {
                 return None;
             }
             let md = e.metadata().ok()?;
@@ -842,8 +860,8 @@ async fn s_folder_file(
     Query(q): Query<InQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let (s, _) = open(&app, &token, &headers).await?;
-    let Some((lib, dir)) = files_folder(&app, &s).await? else {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    let Some((lib, dir)) = files_folder(&app, &s, &owner).await? else {
         return Err(AppError::not_found("Not a folder link."));
     };
     if !s.allow_download {
@@ -859,6 +877,7 @@ async fn s_folder_file(
     if !p.is_file() {
         return Err(AppError::not_found("That file isn't in this link anymore."));
     }
+    stays_inside(&lib, &p)?;
     if !headers.contains_key(header::RANGE) {
         let sid = s.id;
         app.state
@@ -883,12 +902,13 @@ async fn s_folder_picture(
     Query(q): Query<InQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let (s, _) = open(&app, &token, &headers).await?;
-    let Some((lib, dir)) = files_folder(&app, &s).await? else {
+    let (s, owner) = open(&app, &token, &headers).await?;
+    let Some((lib, dir)) = files_folder(&app, &s, &owner).await? else {
         return Err(AppError::not_found("Not a folder link."));
     };
-    let r =
-        crate::files::file_picture(&app, &lib, &inside(&dir, &q.p), q.size.unwrap_or(360)).await?;
+    let rel = inside(&dir, &q.p);
+    stays_inside(&lib, &safe_join(&lib.path, &rel)?)?;
+    let r = crate::files::file_picture(&app, &lib, &rel, q.size.unwrap_or(360)).await?;
     Ok(private_headers(r))
 }
 
@@ -944,7 +964,7 @@ async fn page(
             })
             .await?;
     }
-    if let Some((lib, dir)) = files_folder(&app, &s).await? {
+    if let Some((lib, dir)) = files_folder(&app, &s, &owner).await? {
         return folder_listing(&app, &s, &lib, &dir, &q.p).await;
     }
     let base = net::base_url(&app, &headers, &client);
@@ -1191,8 +1211,9 @@ async fn s_zip(
             "Downloads are turned off for this link.",
         ));
     }
-    if let Some((lib, dir)) = files_folder(&app, &s).await? {
+    if let Some((lib, dir)) = files_folder(&app, &s, &owner).await? {
         let here = inside(&dir, &q.p);
+        stays_inside(&lib, &safe_join(&lib.path, &here)?)?;
         let title = here
             .rsplit('/')
             .next()
@@ -1519,14 +1540,15 @@ async fn drop_start(
             "This link has taken all the files it can. Ask whoever sent it for a new one.",
         ));
     }
-    // What's still arriving counts against the limit too.
+    // What's still arriving counts against the limit too; uploads that stopped an hour ago don't,
+    // so starting files and never sending them can't keep others out.
     let sid = s.id;
     let arriving: i64 = app
         .state
         .read(move |c| {
             Ok(c.query_row(
-                "SELECT COALESCE(SUM(size), 0) FROM uploads WHERE share_id = ?1 AND committed_at IS NULL",
-                [sid],
+                "SELECT COALESCE(SUM(size), 0) FROM uploads WHERE share_id = ?1 AND committed_at IS NULL AND updated_at > ?2",
+                params![sid, now_ms() - 3_600_000],
                 |r| r.get(0),
             )?)
         })

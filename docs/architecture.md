@@ -113,7 +113,9 @@ Files library pictures are drawn on request (`/files/thumb`, cached under the ca
 trimmed hourly to a quarter of the preview space). Opening a file shows it in the tab only when that's
 safe (`media::served_type`): pictures but not SVG, video, audio, PDF, and text kinds as plain text,
 sandboxed; HTML and everything else downloads. A folder link from a Files library opens as a file list
-with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform.
+with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform. Like
+every link it stops showing anything once its owner can't see the folder, and it leaves out links and
+junctions, so nothing in a shared folder can lead a visitor elsewhere on the PC (zips skip them too).
 
 ## Files on the phone
 
@@ -147,8 +149,8 @@ the internet" mark so Explorer and Office warn before opening it; it counts as t
 they may delete it, and a photo sent into a photo library shows in Photos. The owner sees a log and
 counts in Shared links and gets one alert a batch. Safety: HTTPS from outside, the page's own header,
 an optional password, an expiry (7 days by default in the web app), a size limit (10 GB by default)
-that counts files still arriving, the drive's free-space floor, and hourly limits per address and per
-link.
+that counts files still arriving (uploads that stopped an hour ago stop holding room), the drive's
+free-space floor, and hourly limits per address and per link.
 
 ## Who sees what
 

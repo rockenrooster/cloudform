@@ -418,6 +418,22 @@ curl -sf "$S/s/$FTOK" | grep -q 'notes.txt' || fail "a shared Files folder lists
 curl -sf "$S/s/$FTOK?p=Taxes" | grep -q '2025.csv' || fail "a shared Files folder opens its subfolders"
 [[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "a shared Files folder gives its files"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=../Trip/FILES_ONLY_beach.jpg") == 400 ]] || fail "a shared folder must not give what's outside it"
+# A junction inside the shared folder can't lead a visitor (or a zip) anywhere else on the PC.
+powershell -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -w "$FL/Docs/escape")' -Target '$(cygpath -w "$WORK/lib/Media")' | Out-Null" \
+  || fail "make a junction"
+curl -sf "$S/s/$FTOK" | grep -q '>escape<' && fail "a junction must not be listed on a shared page"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=escape/2025/IMG_20250608_110100.jpg") == 404 ]] || fail "a junction must not lead outside the shared folder"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK?p=escape") == 404 ]] || fail "a junction must not open as a folder"
+curl -sf -o "$WORK/escape.zip" "$S/s/$FTOK/zip" || fail "zip the shared folder"
+python -c "import sys,zipfile; n=zipfile.ZipFile(sys.argv[1]).namelist(); assert not any(x.startswith('escape') for x in n), n" "$WORK/escape.zip" \
+  || fail "a zip must not take what a junction points at"
+cmd //c rmdir "$(cygpath -w "$FL/Docs/escape")" || fail "remove the junction"
+# A link never shows more than its owner can see: in a group the owner isn't in, the folder link stops.
+KG=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups" -d "{\"name\":\"Kid only\",\"member_ids\":[$KID],\"library_ids\":[$FLIB]}" | J "print(d['id'])" | tr -d '\r') \
+  || fail "make a group without the owner"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=notes.txt") == 404 ]] || fail "a folder link must stop once its owner can't see the folder"
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/admin/groups/$KG" >/dev/null || fail "remove the group"
+[[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "the folder link works again once its owner sees the folder"
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":$FLIB,\"path\":\"Docs\",\"new_name\":\"Papers\"}" >/dev/null || fail "rename the shared folder"
 [[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "the link should follow its renamed folder"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/files?library_id=$FLIB") == 404 ]] || fail "a Files library nobody gave kid must stay hidden"

@@ -45,6 +45,13 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         graph.session.restore()
         // Files left going up when the app last stopped carry on.
         if (graph.session.isPaired) FileUploads.start(this)
+        // Copies of PC files opened or sent to other apps: kept a day, then cleared.
+        graph.scope.launch(Dispatchers.IO) {
+            val day = System.currentTimeMillis() - 24 * 3600 * 1000L
+            listOf("open", "shared").forEach { d ->
+                cacheDir.resolve(d).walkBottomUp().forEach { f -> if (f.lastModified() < day) f.delete() }
+            }
+        }
         Scheduler.ensure(this)
         // An update downloaded while the app was open installs once it's left (never under the user).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

@@ -33,6 +33,8 @@
 	const F = $derived(data.folder);
 	const lib = $derived(L ? libs.find((l) => l.id === L.library_id) : undefined);
 	const photoLib = $derived(lib?.kind !== 'files');
+	// The gallery's own listing of this folder: when it couldn't load, photos show by name like a Files library's.
+	const useGallery = $derived(photoLib && !!F);
 	const segments = $derived(L?.path ? L.path.split('/') : []);
 	const here = (p: string) => (L ? `/files/${L.library_id}${p ? '/' + encPath(p) : ''}` : '/files');
 	const pathOf = (e: { name: string }) => joinPath(L!.path, e.name);
@@ -58,7 +60,7 @@
 	);
 	const dirs = $derived(entries.filter((e) => e.is_dir));
 	// Photo libraries: the photos and videos the gallery knows. Files libraries: every picture and video.
-	const media = $derived(entries.filter((e) => !e.is_dir && (photoLib ? !!e.uid : MEDIA.test(e.name))));
+	const media = $derived(entries.filter((e) => !e.is_dir && (useGallery ? !!e.uid : MEDIA.test(e.name))));
 	const others = $derived(entries.filter((e) => !e.is_dir && !media.includes(e)));
 	const items = $derived.by(() => {
 		const list = (F?.items ?? []).filter((i) => match(basename(i.path)));
@@ -69,7 +71,7 @@
 	});
 	const sections = $derived(items.length ? [{ key: L?.path || 'root', title: '', count: items.length, items }] : []);
 	const covers = $derived(new Map((F?.dirs ?? []).map((d) => [d.name, d])));
-	const mediaCount = $derived(photoLib ? items.length : media.length);
+	const mediaCount = $derived(useGallery ? items.length : media.length);
 
 	// Mostly documents: a list. Mostly photos (or only folders): a grid. Either can be flipped.
 	const viewKey = $derived(L ? `${L.library_id}/${L.path}` : '');
@@ -562,7 +564,7 @@
 
 			{#if mediaCount}
 				<h2 class="mt-6 mb-2 px-2 text-label font-semibold text-muted">Photos and videos</h2>
-				{#if photoLib}
+				{#if useGallery}
 					<Gallery bind:this={gallery} {sections} headers={false} label="Photos in {segments.at(-1) ?? lib?.name}" onselect={(n) => n && sel.clear()}>
 						{#snippet actions(chosen: ItemSummary[], clear: () => void)}
 							{#if L.writable}

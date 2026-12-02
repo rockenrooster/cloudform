@@ -195,7 +195,9 @@ pub(crate) async fn file_picture(
         if let Some(d) = out.parent() {
             std::fs::create_dir_all(d)?;
         }
-        if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await {
+        if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await
+            && !out.exists()
+        {
             if crate::crypto::is_locked_any(&e) {
                 return Ok(media::locked_image());
             }
@@ -287,6 +289,10 @@ pub(crate) fn zip_list(
                 format!("{dir}/{n}")
             },
         )?;
+        // A link or junction could lead anywhere on the PC: zips take only what's really here.
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            continue;
+        }
         if p.is_file() {
             out.push((p, n));
         } else if p.is_dir() {

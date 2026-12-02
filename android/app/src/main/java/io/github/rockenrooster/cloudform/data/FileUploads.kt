@@ -19,11 +19,13 @@ import androidx.core.app.NotificationCompat
 import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.work.Notifications
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -101,7 +103,7 @@ object FileUploads {
     }
 
     private fun update(ctx: Context, id: String, persist: Boolean = true, f: (Item) -> Item) {
-        _items.value = _items.value.map { if (it.id == id) f(it) else it }
+        _items.update { list -> list.map { if (it.id == id) f(it) else it } }
         if (persist) save(ctx)
     }
 
@@ -109,7 +111,7 @@ object FileUploads {
     fun add(ctx: Context, lib: Long, dir: String, files: List<Triple<Uri, String, Long>>, send: Boolean = true) {
         load(ctx)
         val now = System.nanoTime()
-        _items.value = _items.value + files.mapIndexed { i, (u, n, s) -> Item("$now-$i-${n.hashCode()}", u.toString(), n, s, lib, dir) }
+        _items.update { it + files.mapIndexed { i, (u, n, s) -> Item("$now-$i-${n.hashCode()}", u.toString(), n, s, lib, dir) } }
         save(ctx)
         if (send) start(ctx)
     }
@@ -123,13 +125,13 @@ object FileUploads {
     fun clearFinished(ctx: Context) {
         val gone = _items.value.filter { it.state == State.Done || it.state == State.Failed }
         gone.forEach { dropCopy(ctx, it) }
-        _items.value = _items.value - gone.toSet()
+        _items.update { it - gone.toSet() }
         save(ctx)
     }
 
     fun cancel(ctx: Context, id: String) {
         _items.value.firstOrNull { it.id == id }?.let { dropCopy(ctx, it) }
-        _items.value = _items.value.filterNot { it.id == id }
+        _items.update { list -> list.filterNot { it.id == id } }
         save(ctx)
     }
 
@@ -145,7 +147,10 @@ object FileUploads {
         if (Build.VERSION.SDK_INT >= 34 && scheduleJob(ctx)) return
         val g = ctx.applicationContext.graph
         if (runner?.isActive == true) return
-        runner = g.scope.launch { runAll(ctx.applicationContext) }
+        runner = g.scope.launch {
+            // ponytail: retries every 2 minutes while the app's process lives; the job above covers Android 14+.
+            while (!runAll(ctx.applicationContext)) delay(120_000)
+        }
     }
 
     @RequiresApi(34)
@@ -162,10 +167,14 @@ object FileUploads {
             .getOrDefault(false)
     }
 
-    /** Sends every queued file, one at a time. Returns once nothing is left to send. */
-    suspend fun runAll(ctx: Context) = lock.withLock {
+    /**
+     * Sends every queued file, one at a time. Returns false if the PC couldn't be reached (or had a
+     * hiccup) with files still waiting: they stay queued, with what the PC has, for the next try.
+     */
+    suspend fun runAll(ctx: Context): Boolean = lock.withLock {
         load(ctx)
         val g = ctx.graph
+        var reached = true
         while (true) {
             val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
             update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
@@ -174,15 +183,27 @@ object FileUploads {
                 val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
                 update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
                 dropCopy(ctx, next)
+            } catch (e: CancellationException) {
+                update(ctx, next.id) { it.copy(state = State.Queued) }
+                throw e
             } catch (e: CloudException) {
+                if (e.status >= 500 || e.status == 408 || e.status == 429) {
+                    // The PC is busy, full or restarting: try again later, from where it got to.
+                    update(ctx, next.id) { it.copy(state = State.Queued, error = e.message) }
+                    reached = false
+                    break
+                }
                 update(ctx, next.id) { it.copy(state = State.Failed, error = e.message) }
             } catch (e: Exception) {
-                // Lost connection and the like: worth another go later; keep what the PC has.
-                update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
+                // Lost connection and the like: back in the queue, keeping what the PC already has.
+                update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
+                reached = false
+                break
             }
         }
         g.listingChanged.value++
-        notify(ctx, finished = true)
+        notify(ctx, finished = reached)
+        reached
     }
 
     private fun send(ctx: Context, g: io.github.rockenrooster.cloudform.Graph, id: String, fresh: Boolean = false): String {
@@ -273,7 +294,10 @@ object FileUploads {
             .setSmallIcon(R.drawable.ic_stat_photo)
             .setContentIntent(Notifications.openApp(ctx, "uploads"))
             .setOnlyAlertOnce(true)
-        if (!finished && active.isNotEmpty()) {
+        if (!finished && active.isNotEmpty() && active.none { it.state == State.Sending }) {
+            b.setContentTitle("${active.size} file${if (active.size == 1) "" else "s"} waiting to go to Cloud")
+                .setContentText("They go as soon as your PC can be reached.")
+        } else if (!finished && active.isNotEmpty()) {
             val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
             val total = active.sumOf { it.size } + 1
             val sent = active.sumOf { it.sent }
@@ -304,11 +328,13 @@ class FileUploadJobService : JobService() {
         FileUploads.createChannel(this)
         setNotification(params, FileUploads.NOTIFICATION_ID, FileUploads.notification(this), JOB_END_NOTIFICATION_POLICY_DETACH)
         job = g.scope.launch {
+            var again = false
             try {
-                FileUploads.runAll(this@FileUploadJobService)
+                // Couldn't reach the PC: Android runs the job again once there's a network.
+                again = !FileUploads.runAll(this@FileUploadJobService)
                 delay(300)
             } finally {
-                jobFinished(params, false)
+                jobFinished(params, again)
             }
         }
         return true

@@ -37,11 +37,16 @@
 		}
 	}
 
-	// "See them" on a "Files arrived" alert opens that link's list.
+	// "See them" on a "Files arrived" alert opens that link's list, once (not again on every reload).
+	let shown = 0;
 	$effect(() => {
 		const id = Number(page.url.searchParams.get('received'));
-		const s = id ? data.shares.find((x) => x.id === id) : undefined;
-		if (s) untrack(() => showLog(s));
+		if (!id || id === shown) return;
+		const s = data.shares.find((x) => x.id === id);
+		if (s) {
+			shown = id;
+			untrack(() => showLog(s));
+		}
 	});
 	const ended = (s: ShareInfo) => s.revoked || (s.expires_at != null && s.expires_at < Date.now());
 	const active = $derived(data.shares.filter((s) => !ended(s)));

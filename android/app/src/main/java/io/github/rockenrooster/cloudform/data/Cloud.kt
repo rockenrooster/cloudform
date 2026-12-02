@@ -58,12 +58,16 @@ object Cloud {
         val req = Request.Builder().url(base(g) + path).method(method, body).build()
         g.http.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
-            if (!r.isSuccessful) {
-                val msg = runCatching { JSONObject(text).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
-                throw CloudException(msg ?: "The PC said no (${r.code}).", r.code)
-            }
+            if (!r.isSuccessful) throw refusal(r.code, text)
             return text
         }
+    }
+
+    /** The server's own words for a refusal; a signed-out phone is told so plainly. */
+    private fun refusal(code: Int, body: String): CloudException {
+        if (code == 401) return CloudException("This phone isn't signed in any more. Pair it again.", code)
+        val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
+        return CloudException(msg ?: "The PC said no ($code).", code)
     }
 
     private fun post(g: Graph, path: String, json: JSONObject) = call(g, "POST", path, json.toString().toRequestBody(JSON))

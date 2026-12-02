@@ -35,9 +35,10 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    /** What another app shared: content:// links only. A file:// link could name Cloudform's own private files. */
     private fun shared(i: Intent?): List<Uri> = when (i?.action) {
         Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java))
         Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         else -> emptyList()
-    }
+    }.filter { it.scheme == "content" && it.authority != "$packageName.files" }
 }
