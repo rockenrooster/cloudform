@@ -8,10 +8,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -21,11 +23,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,8 +48,6 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -86,7 +88,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -344,10 +348,26 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     val fav = favorites[current.uid] ?: current.favorite
                     // Under a video's time bar, as dark as the player's own bar: one panel, no lighter strip.
                     val rowColor by animateColorAsState(if (current.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f), label = "row")
+                    // The tiles are see-through, so a picture's bottom edge must not run across them. When
+                    // the black band under the picture is about their height, sit their tops right on its
+                    // edge: worked out from the picture and this phone's own navigation bar, not guessed.
+                    val density = LocalDensity.current
+                    val nav = WindowInsets.navigationBars.getBottom(density)
+                    val lift by animateDpAsState(
+                        with(density) {
+                            val rise = screen.height - fitRect(current, screen).bottom - nav - TileTop.toPx()
+                            when {
+                                rise > 32.dp.toPx() -> Tokens.Space.xs // the picture ends well above: tiles stay low
+                                rise < 0f -> 0.dp // no room under the picture: as low as they go
+                                else -> rise.toDp()
+                            }
+                        },
+                        label = "tiles",
+                    )
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
-                            .navigationBarsPadding().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
+                            .navigationBarsPadding().padding(start = Tokens.Space.md, top = Tokens.Space.xs, end = Tokens.Space.md, bottom = lift),
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         // Four equal buttons; on a wide screen they stay a hand's width, centered.
@@ -391,26 +411,30 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
+/** A tile's top above the bottom of its touch area: the area's lower 4 dp plus the 40 dp tile. */
+private val TileTop = 44.dp
+
 /**
  * One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
- * Kept low (40 dp drawn, 48 dp to touch): under a portrait phone video the tiles sit in the black
- * band below the picture, their tops on its edge, instead of straddling it.
+ * Fixed sizes (40 dp drawn, 48 dp to touch) so [TileTop] holds and the row can set the tiles' tops
+ * exactly on a picture's edge.
  */
 @Composable
 private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
-    Button(
-        onClick = onClick,
-        modifier = Modifier.weight(1f),
-        interactionSource = press,
-        shape = MaterialTheme.shapes.medium,
-        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), contentColor = Color.White),
-        contentPadding = PaddingValues(horizontal = Tokens.Space.xs, vertical = 3.dp),
+    Box(
+        Modifier.weight(1f).height(48.dp).clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, Modifier.size(20.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
+        Column(
+            Modifier.fillMaxWidth().height(40.dp)
+                .background(Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), MaterialTheme.shapes.medium),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = Color.White)
+            Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
         }
     }
 }
