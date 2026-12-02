@@ -325,8 +325,16 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
 
         AnimatedVisibility(visible = chrome && settled && !dragging, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize()) {
+                // Where black shows above or below the picture, the bars are solid black: part of that band,
+                // never a see-through strip across the picture's edge. Over a picture that reaches the
+                // screen's edge they stay see-through.
+                val pic = current?.let { fitRect(it, screen) }
+                val headerColor by animateColorAsState(
+                    if (pic != null && pic.top >= 1f) Color.Black else Color.Black.copy(alpha = 0.45f),
+                    label = "header",
+                )
                 Row(
-                    Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).statusBarsPadding()
+                    Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
                         .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -347,7 +355,14 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                 if (current != null) {
                     val fav = favorites[current.uid] ?: current.favorite
                     // Under a video's time bar, as dark as the player's own bar: one panel, no lighter strip.
-                    val rowColor by animateColorAsState(if (current.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f), label = "row")
+                    val rowColor by animateColorAsState(
+                        when {
+                            pic != null && pic.bottom <= screen.height - 1f -> Color.Black
+                            current.isVideo -> VideoBarColor
+                            else -> Color.Black.copy(alpha = 0.45f)
+                        },
+                        label = "row",
+                    )
                     // The tiles are see-through, so a picture's bottom edge must not run across them. When
                     // the black band under the picture is about their height, sit their tops right on its
                     // edge: worked out from the picture and this phone's own navigation bar, not guessed.
@@ -355,7 +370,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     val nav = WindowInsets.navigationBars.getBottom(density)
                     val lift by animateDpAsState(
                         with(density) {
-                            val rise = screen.height - fitRect(current, screen).bottom - nav - TileTop.toPx()
+                            val rise = screen.height - (pic?.bottom ?: screen.height) - nav - TileTop.toPx()
                             when {
                                 rise > 32.dp.toPx() -> Tokens.Space.xs // the picture ends well above: tiles stay low
                                 rise < 0f -> 0.dp // no room under the picture: as low as they go
@@ -367,7 +382,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
-                            .navigationBarsPadding().padding(start = Tokens.Space.md, top = Tokens.Space.xs, end = Tokens.Space.md, bottom = lift),
+                            .navigationBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = lift),
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         // Four equal buttons; on a wide screen they stay a hand's width, centered.
@@ -411,21 +426,21 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
-/** A tile's top above the bottom of its touch area: the area's lower 4 dp plus the 40 dp tile. */
+/** A tile's top above the bottom of its touch area: the 40 dp tile plus 4 dp under it. */
 private val TileTop = 44.dp
 
 /**
  * One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
- * Fixed sizes (40 dp drawn, 48 dp to touch) so [TileTop] holds and the row can set the tiles' tops
- * exactly on a picture's edge.
+ * Fixed sizes (a 40 dp tile at the top of a 44 dp touch area) so [TileTop] holds, the row starts
+ * right at the tiles' tops, and it can set them exactly on a picture's edge.
  */
 @Composable
 private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Box(
-        Modifier.weight(1f).height(48.dp).clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+        Modifier.weight(1f).height(TileTop).clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             Modifier.fillMaxWidth().height(40.dp)
