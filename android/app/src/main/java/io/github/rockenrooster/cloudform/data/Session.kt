@@ -66,6 +66,8 @@ class Settings(context: Context) {
     var prefetchMobile by int("prefetch_mobile", 1)
     var gridColumns by int("grid_columns", 4)
     var theme by string("theme", "dark") // dark | light | system
+    /** Files: which side was open last, `cloud` or `phone`. */
+    var filesSide by string("files_side", "cloud")
 
     // Updates
     var unknownSourcesExplained by bool("unknown_sources_explained", false)

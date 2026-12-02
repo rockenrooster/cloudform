@@ -17,6 +17,7 @@ import io.github.rockenrooster.cloudform.data.LocalThumbFetcher
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.work.BackupRunner
+import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.work.Notifications
 import io.github.rockenrooster.cloudform.work.Scheduler
 import io.github.rockenrooster.cloudform.work.Updater
@@ -40,7 +41,10 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         TlsInit.install(this)
         graph = Graph(this)
         Notifications.createChannels(this)
+        FileUploads.createChannel(this)
         graph.session.restore()
+        // Files left going up when the app last stopped carry on.
+        if (graph.session.isPaired) FileUploads.start(this)
         Scheduler.ensure(this)
         // An update downloaded while the app was open installs once it's left (never under the user).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

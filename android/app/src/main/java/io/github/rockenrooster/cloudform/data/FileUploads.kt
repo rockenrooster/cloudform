@@ -1,0 +1,321 @@
+package io.github.rockenrooster.cloudform.data
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import io.github.rockenrooster.cloudform.R
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.work.Notifications
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+
+/**
+ * Files going up to the PC from this phone: picked in Files, or shared to Cloudform from another app.
+ * Kept on disk so they carry on after the app closes, and each one resumes where the PC says it got to.
+ * On Android 14+ they run as a user-initiated transfer, so leaving the app doesn't stop them.
+ */
+object FileUploads {
+    enum class State { Queued, Sending, Done, Failed }
+
+    data class Item(
+        val id: String,
+        val uri: String,
+        val name: String,
+        val size: Long,
+        val lib: Long,
+        val dir: String,
+        val uploadId: String? = null,
+        val sent: Long = 0,
+        val state: State = State.Queued,
+        val error: String? = null,
+        /** Where it landed on the PC. */
+        val path: String? = null,
+    )
+
+    private const val TAG = "FileUploads"
+    private const val CHUNK = 8 * 1024 * 1024
+    private const val CHANNEL = "uploads"
+    const val NOTIFICATION_ID = 7
+    private const val JOB_ID = 4107
+
+    private val _items = MutableStateFlow<List<Item>>(emptyList())
+    val items: StateFlow<List<Item>> = _items
+    private val lock = Mutex()
+    private var runner: Job? = null
+    private var loaded = false
+
+    private fun file(ctx: Context) = File(ctx.filesDir, "file-uploads.json")
+
+    /** Copies of files shared from other apps wait here until they're sent. */
+    fun outbox(ctx: Context) = File(ctx.cacheDir, "outbox").apply { mkdirs() }
+
+    fun load(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        _items.value = runCatching {
+            val a = JSONArray(file(ctx).readText())
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                Item(
+                    o.getString("id"), o.getString("uri"), o.getString("name"), o.getLong("size"), o.getLong("lib"), o.getString("dir"),
+                    o.optString("upload_id").ifEmpty { null }, o.optLong("sent"), State.valueOf(o.optString("state", "Queued")),
+                    o.optString("error").ifEmpty { null }, o.optString("path").ifEmpty { null },
+                ).let { if (it.state == State.Sending) it.copy(state = State.Queued) else it }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun save(ctx: Context) {
+        val a = JSONArray()
+        _items.value.forEach {
+            a.put(
+                JSONObject().put("id", it.id).put("uri", it.uri).put("name", it.name).put("size", it.size).put("lib", it.lib).put("dir", it.dir)
+                    .put("upload_id", it.uploadId ?: "").put("sent", it.sent).put("state", it.state.name).put("error", it.error ?: "").put("path", it.path ?: ""),
+            )
+        }
+        runCatching { file(ctx).writeText(a.toString()) }
+    }
+
+    private fun update(ctx: Context, id: String, persist: Boolean = true, f: (Item) -> Item) {
+        _items.value = _items.value.map { if (it.id == id) f(it) else it }
+        if (persist) save(ctx)
+    }
+
+    /** Queues files ([uri], name, size) for [dir] in library [lib], and (unless told not to) starts sending. */
+    fun add(ctx: Context, lib: Long, dir: String, files: List<Triple<Uri, String, Long>>, send: Boolean = true) {
+        load(ctx)
+        val now = System.nanoTime()
+        _items.value = _items.value + files.mapIndexed { i, (u, n, s) -> Item("$now-$i-${n.hashCode()}", u.toString(), n, s, lib, dir) }
+        save(ctx)
+        if (send) start(ctx)
+    }
+
+    fun retry(ctx: Context, id: String) {
+        update(ctx, id) { it.copy(state = State.Queued, error = null) }
+        start(ctx)
+    }
+
+    /** Forgets finished ones (and failed ones the user let go). */
+    fun clearFinished(ctx: Context) {
+        val gone = _items.value.filter { it.state == State.Done || it.state == State.Failed }
+        gone.forEach { dropCopy(ctx, it) }
+        _items.value = _items.value - gone.toSet()
+        save(ctx)
+    }
+
+    fun cancel(ctx: Context, id: String) {
+        _items.value.firstOrNull { it.id == id }?.let { dropCopy(ctx, it) }
+        _items.value = _items.value.filterNot { it.id == id }
+        save(ctx)
+    }
+
+    private fun dropCopy(ctx: Context, it: Item) {
+        val u = Uri.parse(it.uri)
+        if (u.scheme == "file" && u.path?.startsWith(outbox(ctx).path) == true) File(u.path!!).delete()
+    }
+
+    /** Sends whatever is queued: as a user-initiated transfer on Android 14+, else while the app runs. */
+    fun start(ctx: Context) {
+        load(ctx)
+        if (_items.value.none { it.state == State.Queued }) return
+        if (Build.VERSION.SDK_INT >= 34 && scheduleJob(ctx)) return
+        val g = ctx.applicationContext.graph
+        if (runner?.isActive == true) return
+        runner = g.scope.launch { runAll(ctx.applicationContext) }
+    }
+
+    @RequiresApi(34)
+    private fun scheduleJob(ctx: Context): Boolean {
+        val net = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+        val bytes = _items.value.filter { it.state == State.Queued }.sumOf { it.size - it.sent }
+        val job = JobInfo.Builder(JOB_ID, ComponentName(ctx, FileUploadJobService::class.java))
+            .setUserInitiated(true)
+            .setRequiredNetwork(net)
+            .setEstimatedNetworkBytes(0, bytes)
+            .build()
+        return runCatching { ctx.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS }
+            .onFailure { Log.w(TAG, "couldn't schedule the upload job", it) }
+            .getOrDefault(false)
+    }
+
+    /** Sends every queued file, one at a time. Returns once nothing is left to send. */
+    suspend fun runAll(ctx: Context) = lock.withLock {
+        load(ctx)
+        val g = ctx.graph
+        while (true) {
+            val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
+            update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
+            notify(ctx)
+            try {
+                val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
+                update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
+                dropCopy(ctx, next)
+            } catch (e: CloudException) {
+                update(ctx, next.id) { it.copy(state = State.Failed, error = e.message) }
+            } catch (e: Exception) {
+                // Lost connection and the like: worth another go later; keep what the PC has.
+                update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
+            }
+        }
+        g.listingChanged.value++
+        notify(ctx, finished = true)
+    }
+
+    private fun send(ctx: Context, g: io.github.rockenrooster.cloudform.Graph, id: String, fresh: Boolean = false): String {
+        val item = _items.value.first { it.id == id }
+        var offset = if (fresh) 0L else item.sent
+        try {
+            val uploadId: String = (if (fresh) null else item.uploadId) ?: run {
+                val (u, o) = Cloud.uploadStart(g, item.lib, item.dir, item.name, item.size)
+                offset = o
+                update(ctx, id) { it.copy(uploadId = u, sent = o) }
+                u
+            }
+            while (true) {
+                var again = false
+                val input: InputStream = ctx.contentResolver.openInputStream(Uri.parse(item.uri))
+                    ?: throw CloudException("“${item.name}” can't be read any more.", 0)
+                input.use { s ->
+                    skipFully(s, offset)
+                    val buf = ByteArray(CHUNK)
+                    var lastNote = 0L
+                    while (offset < item.size) {
+                        val want = minOf(CHUNK.toLong(), item.size - offset).toInt()
+                        val n = readFully(s, buf, want)
+                        if (n <= 0) throw CloudException("“${item.name}” got shorter while it was sending.", 0)
+                        val at = Cloud.uploadChunk(g, uploadId, offset, buf, n)
+                        if (at != offset + n) {
+                            // The PC holds a different amount than we thought: go on from what it has.
+                            offset = at
+                            update(ctx, id) { it.copy(sent = at) }
+                            again = true
+                            return@use
+                        }
+                        offset = at
+                        update(ctx, id, persist = false) { it.copy(sent = at) }
+                        if (System.currentTimeMillis() - lastNote > 700) {
+                            lastNote = System.currentTimeMillis()
+                            save(ctx)
+                            notify(ctx)
+                        }
+                    }
+                }
+                if (!again) break
+            }
+            return Cloud.uploadCommit(g, uploadId)
+        } catch (e: CloudException) {
+            // The PC let go of an upload left too long: once, start it again from the beginning.
+            if (e.status == 404 && !fresh && item.uploadId != null) return send(ctx, g, id, fresh = true)
+            throw e
+        }
+    }
+
+    private fun skipFully(s: InputStream, n: Long) {
+        var left = n
+        val buf = ByteArray(64 * 1024)
+        while (left > 0) {
+            val k = s.skip(left)
+            if (k > 0) {
+                left -= k
+                continue
+            }
+            val r = s.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (r < 0) break
+            left -= r
+        }
+    }
+
+    private fun readFully(s: InputStream, buf: ByteArray, want: Int): Int {
+        var got = 0
+        while (got < want) {
+            val r = s.read(buf, got, want - got)
+            if (r < 0) break
+            got += r
+        }
+        return got
+    }
+
+    fun createChannel(ctx: Context) {
+        ctx.getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Files going to your PC", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun notification(ctx: Context, finished: Boolean = false): Notification {
+        val all = _items.value
+        val active = all.filter { it.state == State.Queued || it.state == State.Sending }
+        val done = all.count { it.state == State.Done }
+        val failed = all.count { it.state == State.Failed }
+        val b = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_photo)
+            .setContentIntent(Notifications.openApp(ctx, "uploads"))
+            .setOnlyAlertOnce(true)
+        if (!finished && active.isNotEmpty()) {
+            val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
+            val total = active.sumOf { it.size } + 1
+            val sent = active.sumOf { it.sent }
+            b.setContentTitle("Sending ${active.size} file${if (active.size == 1) "" else "s"} to your PC")
+                .setContentText(cur.name)
+                .setProgress(1000, (sent * 1000 / total).toInt(), false)
+                .setOngoing(true)
+        } else {
+            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to your PC" else "Sent $done file${if (done == 1) "" else "s"} to your PC")
+                .setContentText(if (failed > 0) "Tap to try them again." else "They're in Files.")
+                .setAutoCancel(true)
+        }
+        return b.build()
+    }
+
+    private fun notify(ctx: Context, finished: Boolean = false) {
+        runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished)) }
+    }
+}
+
+/** Android 14+: file uploads as a user-initiated data transfer, so they finish after the app closes. */
+@RequiresApi(34)
+class FileUploadJobService : JobService() {
+    private var job: Job? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        val g = graph
+        FileUploads.createChannel(this)
+        setNotification(params, FileUploads.NOTIFICATION_ID, FileUploads.notification(this), JOB_END_NOTIFICATION_POLICY_DETACH)
+        job = g.scope.launch {
+            try {
+                FileUploads.runAll(this@FileUploadJobService)
+                delay(300)
+            } finally {
+                jobFinished(params, false)
+            }
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        job?.cancel()
+        return params.stopReason != JobParameters.STOP_REASON_USER
+    }
+}

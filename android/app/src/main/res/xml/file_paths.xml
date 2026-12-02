@@ -2,4 +2,6 @@
 <paths>
     <!-- Originals downloaded for "Share to other apps". -->
     <cache-path name="shared" path="shared/" />
+    <!-- Files from the PC opened in another app on this phone. -->
+    <cache-path name="open" path="open/" />
 </paths>

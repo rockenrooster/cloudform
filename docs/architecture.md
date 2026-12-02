@@ -115,6 +115,26 @@ safe (`media::served_type`): pictures but not SVG, video, audio, PDF, and text k
 sandboxed; HTML and everything else downloads. A folder link from a Files library opens as a file list
 with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform.
 
+## Files on the phone
+
+The phone's Files tab (it replaced Folders) has a Cloud | This phone switch. Cloud lists every library
+the account sees; a folder shows subfolders, then photos and videos (a photo library's from the phone's
+own index, so they show at once and offline, in the gallery grid and viewer; a Files library's drawn
+by the PC and shown in a simple swipe viewer that streams videos), then other files. Opening a file
+downloads it to the app's cache and hands it to the phone's own apps; selections save to
+Downloads/Cloudform, go to other apps, get a link, or are renamed, moved and deleted (to the PC's
+Trash, with undo; only what this account added). Uploads (picked files, or "Share → Cloudform" from
+any app, whose files are first copied into the app because another app's permission doesn't last)
+go through a queue kept on disk (`FileUploads`): one file at a time in 8 MiB chunks, resuming from
+the PC's offset, as a user-initiated data transfer on Android 14+ so leaving the app doesn't stop it.
+
+This phone shows its photo folders (backup on or off, as before) and "Other files": folders picked
+once with Android's folder picker (each grant covers that folder only, so there is no all-files
+permission). Their files open in the phone's apps or upload to Cloud. "Keep backed up" sends a picked
+folder's new and changed files, one way, into a folder of the same name on the PC, on the backup
+schedule and network rules (each backup pass queues them, `PhoneFolders.queueChanges`); a changed
+file goes up as a new copy and nothing is ever deleted on either side.
+
 ## Upload links
 
 "Request files" on a writable folder makes an upload link (a share with a `drop` target, shares.rs):

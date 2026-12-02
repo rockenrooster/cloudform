@@ -174,7 +174,11 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | POST | `/api/v1/albums/{id}/convert` | W | `AlbumConvert` → `AlbumSummary` |
 | DELETE | `/api/v1/albums/{id}` | W (linked folders: S) | → 204 (folder albums: photos move back to the year folder; a linked folder only leaves Albums, by whoever added it or an admin). Linked folders and sub-albums can't be renamed, filled, converted or dissolved (400) |
 
-## Files view (web session)
+## Files (browser sessions and phones)
+
+Every route below works with a browser session or a phone's token. On a phone even an admin's
+account deletes only what it added (`dry_run` lists the rest in `refused`); the rest waits for a
+browser, so a lost phone can't empty a shared folder.
 
 | Method | Path | Body → Response |
 | --- | --- | --- |

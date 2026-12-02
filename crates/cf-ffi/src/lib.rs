@@ -865,7 +865,11 @@ impl CloudformCore {
                         writable: l.writable,
                         online: l.online,
                         item_count: l.item_count,
-                        kind: if l.kind.is_empty() { "photos".into() } else { l.kind },
+                        kind: if l.kind.is_empty() {
+                            "photos".into()
+                        } else {
+                            l.kind
+                        },
                     })
                     .collect()
             })

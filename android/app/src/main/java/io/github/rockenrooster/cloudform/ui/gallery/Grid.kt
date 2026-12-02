@@ -213,6 +213,9 @@ fun PhotoGrid(
     selection: MutableMap<String, Boolean>? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     header: LazyGridScope.() -> Unit = {},
+    /** Full-width items after the photos; [footerCount] says how many, so grid indexes stay right. */
+    footerCount: Int = 0,
+    footer: LazyGridScope.() -> Unit = {},
 ) {
     val viewer = LocalViewer.current
     val haptics = LocalHapticFeedback.current
@@ -224,7 +227,7 @@ fun PhotoGrid(
     val px = cellPx(width, columns)
     // Header items come first; count them so list index <-> grid index stays right.
     val total by remember(state) { derivedStateOf { state.layoutInfo.totalItemsCount } }
-    val headers = (total - items.size).coerceAtLeast(0)
+    val headers = (total - items.size - footerCount).coerceAtLeast(0)
     val sel = selection
     val selecting = sel != null && sel.isNotEmpty()
     Box(modifier.fillMaxSize().clipToBounds()) {
@@ -261,6 +264,7 @@ fun PhotoGrid(
                     },
                 )
             }
+            footer()
         }
         Scrubber(
             state, total, items,

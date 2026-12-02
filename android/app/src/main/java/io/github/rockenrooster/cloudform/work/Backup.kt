@@ -46,6 +46,8 @@ import io.github.rockenrooster.cloudform.core.QueueState
 import io.github.rockenrooster.cloudform.core.ServerAlert
 import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.MediaOpener
+import io.github.rockenrooster.cloudform.data.FileUploads
+import io.github.rockenrooster.cloudform.data.PhoneFolders
 import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.data.plain
@@ -125,6 +127,13 @@ class BackupRunner(private val g: Graph) {
         if (canSee && left == 0uL && (queue.value?.failed ?: 0uL) == 0uL && (status != null || result != null)) {
             s.lastBackupAt = System.currentTimeMillis()
             s.lastRunError = ""
+        }
+        // Picked phone folders kept backed up: their new and changed files, on the same schedule and rules.
+        if (status != null) {
+            runCatching {
+                PhoneFolders.queueChanges(g.app)
+                FileUploads.runAll(g.app)
+            }.onFailure { Log.w(TAG, "phone folders", it) }
         }
         val (message, problem) = describe(status, result, pending, left)
         outcome.value = Outcome(started, message, problem)

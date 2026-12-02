@@ -70,8 +70,10 @@ import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
-import io.github.rockenrooster.cloudform.ui.folders.FolderScreen
-import io.github.rockenrooster.cloudform.ui.folders.FoldersScreen
+import io.github.rockenrooster.cloudform.ui.files.CloudFolderScreen
+import io.github.rockenrooster.cloudform.ui.files.FilesScreen
+import io.github.rockenrooster.cloudform.ui.files.PhoneDocsScreen
+import io.github.rockenrooster.cloudform.ui.files.UploadsScreen
 import io.github.rockenrooster.cloudform.ui.gallery.MemoriesLane
 import io.github.rockenrooster.cloudform.ui.gallery.MemoryViewer
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
@@ -106,7 +108,7 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 private val tabs = listOf(
     Tab("photos", "Photos", Icons.Outlined.PhotoLibrary, Icons.Filled.PhotoLibrary),
     Tab("albums", "Albums", Icons.Outlined.PhotoAlbum, Icons.Filled.PhotoAlbum),
-    Tab("folders", "Folders", Icons.Outlined.Folder, Icons.Filled.Folder),
+    Tab("folders", "Files", Icons.Outlined.Folder, Icons.Filled.Folder),
     Tab("search", "Search", Icons.Outlined.Search, Icons.Filled.Search),
 )
 
@@ -181,7 +183,7 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                 ) {
                     composable("photos") { PhotosScreen(padding) }
                     composable("albums") { AlbumsScreen(padding) }
-                    composable("folders") { FoldersScreen(padding) }
+                    composable("folders") { FilesScreen(padding) }
                     composable("search") { SearchScreen(padding) }
                     composable("album/{id}") { e -> AlbumScreen(e.arguments?.getString("id").orEmpty()) }
                     composable("albums/new") { CreateAlbumScreen() }
@@ -191,7 +193,16 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                             navArgument("lib") { type = NavType.LongType },
                             navArgument("dir") { type = NavType.StringType; defaultValue = "" },
                         ),
-                    ) { e -> FolderScreen(e.arguments?.getLong("lib") ?: 0, e.arguments?.getString("dir").orEmpty()) }
+                    ) { e -> CloudFolderScreen(e.arguments?.getLong("lib") ?: 0, e.arguments?.getString("dir").orEmpty()) }
+                    composable("uploads") { UploadsScreen() }
+                    composable(
+                        "phone-docs?tree={tree}&doc={doc}&name={name}",
+                        arguments = listOf(
+                            navArgument("tree") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("doc") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                        ),
+                    ) { e -> PhoneDocsScreen(e.arguments?.getString("tree").orEmpty(), e.arguments?.getString("doc").orEmpty(), e.arguments?.getString("name").orEmpty()) }
                     composable("backup") { BackupStatusScreen() }
                     composable("phone-folders") { PhoneFoldersScreen() }
                     composable("phone") { PhoneScreen() }
