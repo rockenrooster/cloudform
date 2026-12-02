@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -333,8 +334,10 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                 }
                 if (current != null) {
                     val fav = favorites[current.uid] ?: current.favorite
+                    // Under a video's time bar, as dark as the player's own bar: one panel, no lighter strip.
+                    val rowColor by animateColorAsState(if (current.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f), label = "row")
                     Row(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f))
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
                             .navigationBarsPadding().padding(vertical = Tokens.Space.xs),
                         horizontalArrangement = Arrangement.SpaceEvenly,

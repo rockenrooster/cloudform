@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
@@ -17,6 +18,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import io.github.rockenrooster.cloudform.R
+
+/**
+ * The player's own bar behind the time and settings (Media3's exo_bottom_bar_background). A row of
+ * buttons right under it takes this color too, so the two read as one panel, not a lighter strip of
+ * video between them.
+ */
+val VideoBarColor = Color(0xB0000000)
 
 /**
  * A video filling its box, centered exactly like its thumbnail: the controls never push the frame

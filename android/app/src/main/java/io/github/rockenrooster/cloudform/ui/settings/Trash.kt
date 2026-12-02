@@ -60,6 +60,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
+import io.github.rockenrooster.cloudform.ui.viewer.VideoBarColor
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
@@ -72,7 +73,6 @@ import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
-import io.github.rockenrooster.cloudform.ui.viewer.VideoProblem
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.launch
 import me.saket.telephoto.zoomable.ZoomSpec
@@ -254,7 +254,8 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
                 Text(t.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             }
             Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f))
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(if (t.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f)) // one panel with the time bar
                     .onSizeChanged { row = it.height }
                     .navigationBarsPadding().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
                 verticalAlignment = Alignment.CenterVertically,
