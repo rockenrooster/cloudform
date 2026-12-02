@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -222,8 +223,9 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
     val g = LocalContext.current.graph
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
+            var row by remember { mutableIntStateOf(0) } // the Restore row's height: a video's time bar sits on it
             if (t.isVideo) {
-                TrashVideo(trashOriginal(server, t.id), g.session.token)
+                TrashVideo(trashOriginal(server, t.id), g.session.token, row)
             } else {
                 val image = rememberZoomableImageState(rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f)))
                 var failed by remember { mutableStateOf(false) }
@@ -253,6 +255,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
             }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f))
+                    .onSizeChanged { row = it.height }
                     .navigationBarsPadding().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -270,7 +273,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
 
 /** Streams the deleted video from the PC with the device token (seeking uses Range requests). */
 @Composable
-private fun TrashVideo(url: String, token: String?) {
+private fun TrashVideo(url: String, token: String?, row: Int) {
     val ctx = LocalContext.current
     val player = remember(url) {
         val http = DefaultHttpDataSource.Factory()
@@ -282,6 +285,6 @@ private fun TrashVideo(url: String, token: String?) {
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
-    // Centered on the screen; only the time bar is lifted, clear of the Restore row below it.
-    VideoSurface(player, controlsBottom = 72.dp)
+    // Centered on the screen; only the time bar is lifted, onto the Restore row below it.
+    VideoSurface(player, rowHeight = row)
 }

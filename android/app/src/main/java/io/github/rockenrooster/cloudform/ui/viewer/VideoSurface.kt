@@ -12,8 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -23,7 +21,8 @@ import io.github.rockenrooster.cloudform.R
 /**
  * A video filling its box, centered exactly like its thumbnail: the controls never push the frame
  * around. The shade and the play button cover the whole video; only the time bar and the row under
- * it are lifted, by [controlsBottom] plus the navigation bar, clear of whatever buttons sit below.
+ * it are lifted, to sit right on top of the row of buttons at the bottom of the screen ([rowHeight]
+ * pixels tall, its navigation-bar padding included) or else just above the navigation bar.
  * Drawn as an ordinary view, so it follows drag-to-close.
  */
 @OptIn(UnstableApi::class)
@@ -32,7 +31,7 @@ fun VideoSurface(
     player: Player,
     modifier: Modifier = Modifier,
     controls: Boolean = true,
-    controlsBottom: Dp = 0.dp,
+    rowHeight: Int = 0,
     description: String? = null,
     onControls: ((Boolean) -> Unit)? = null,
 ) {
@@ -41,7 +40,7 @@ fun VideoSurface(
     val side = LocalLayoutDirection.current
     val left = nav.getLeft(density, side)
     val right = nav.getRight(density, side)
-    val bottom = with(density) { controlsBottom.roundToPx() } + nav.getBottom(density)
+    val bottom = maxOf(rowHeight, nav.getBottom(density))
     AndroidView(
         factory = { c ->
             (LayoutInflater.from(c).inflate(R.layout.video_player, null) as PlayerView).apply {

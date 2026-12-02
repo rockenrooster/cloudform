@@ -55,6 +55,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
@@ -192,6 +194,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     val dragY = remember { mutableFloatStateOf(0f) }
     val back = remember { mutableFloatStateOf(0f) }
     var chrome by remember { mutableStateOf(true) }
+    var actions by remember { mutableIntStateOf(0) } // the action row's height: a video's time bar sits on it
     var zoomed by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) } // "info" | "share" | "album"
     val favorites = remember { mutableStateMapOf<String, Boolean>() }
@@ -281,7 +284,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                 val isCurrent = page == pager.settledPage
                 when {
                     item == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-                    item.isVideo -> VideoPage(item, server, request.thumbPx, isCurrent, g.session.token, onChrome = { chrome = it })
+                    item.isVideo -> VideoPage(item, server, request.thumbPx, isCurrent, g.session.token, actions, onChrome = { chrome = it })
                     else -> PhotoPage(item, server, request.thumbPx, quality, isCurrent, onTap = { chrome = !chrome }, onZoomed = { zoomed = it })
                 }
             }
@@ -332,6 +335,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     val fav = favorites[current.uid] ?: current.favorite
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f))
+                            .onSizeChanged { actions = it.height }
                             .navigationBarsPadding().padding(vertical = Tokens.Space.xs),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
@@ -432,7 +436,7 @@ val VideoProblem = ErrorMessageProvider<PlaybackException> { e ->
 
 /** Full-quality video, streamed from the original with the device token (Range requests for seeking). */
 @Composable
-private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: Boolean, token: String?, onChrome: (Boolean) -> Unit) {
+private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: Boolean, token: String?, actions: Int, onChrome: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AsyncImage(thumbRequest(ctx, server, item, thumbPx), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -450,8 +454,8 @@ private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: 
             }
         }
         DisposableEffect(player) { onDispose { player.release() } }
-        // Centered like its thumbnail; only the time bar is lifted, clear of the viewer's action row.
-        VideoSurface(player, controlsBottom = 96.dp, description = describe(item), onControls = onChrome)
+        // Centered like its thumbnail; only the time bar is lifted, onto the viewer's action row.
+        VideoSurface(player, rowHeight = actions, description = describe(item), onControls = onChrome)
     }
 }
 
