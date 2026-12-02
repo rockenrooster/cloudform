@@ -11,7 +11,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -45,6 +44,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,7 +53,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -391,21 +390,17 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
-/** One of the viewer's actions: outlined so it reads as a button, and plainly lit while pressed. */
+/** One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed. */
 @Composable
 private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
-    OutlinedButton(
+    Button(
         onClick = onClick,
         modifier = Modifier.weight(1f),
         interactionSource = press,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = if (pressed) 1f else 0.4f)),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (pressed) Color.White.copy(alpha = 0.25f) else Color.Transparent,
-            contentColor = Color.White,
-        ),
+        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), contentColor = Color.White),
         contentPadding = PaddingValues(Tokens.Space.xs),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
