@@ -406,7 +406,7 @@ pub fn start(app: &Arc<App>) {
 
 /// Re-reads library settings and (re)starts the watcher for one library.
 pub fn watch(app: &Arc<App>, lib: &Library) {
-    if lib.music {
+    if !lib.photos() {
         return;
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<notify::Event>>();
@@ -637,8 +637,8 @@ async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()>
 /// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
 /// Rows move in place, so a photo keeps its albums and heart on every kind of drive.
 pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Result<()> {
-    if lib.music {
-        return Ok(()); // music.rs watches its own libraries
+    if !lib.photos() {
+        return Ok(()); // music.rs watches its own libraries; Files libraries aren't indexed
     }
     move_rows(app, lib.id, from, to).await?;
     let p = library::safe_join(&lib.path, to).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -654,7 +654,7 @@ pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Resul
 
 /// Re-indexes a folder or file Cloudform just restored or created.
 pub async fn refresh(app: &Arc<App>, lib: &Library, rel: &str) -> Result<()> {
-    if lib.music {
+    if !lib.photos() {
         return Ok(());
     }
     let p = library::safe_join(&lib.path, rel).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -677,7 +677,7 @@ pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
                 .read(move |c| library::load(c, lib_id))
                 .await?
                 .context("library gone")?;
-            if lib.music {
+            if !lib.photos() {
                 return Ok(());
             }
             index_one(&app, &lib, &rel, origin).await
@@ -975,8 +975,8 @@ fn write_batch_ref(
 /// Full scan of a library: index new/changed files, forget files that are gone.
 /// Skipped entirely when the drive is missing, so an unplugged drive never empties the gallery.
 pub async fn full_scan(app: &Arc<App>, lib: &Library) -> Result<()> {
-    if lib.music {
-        return Ok(()); // never photos: music.rs indexes it
+    if !lib.photos() {
+        return Ok(()); // never photos: music.rs indexes music, and Files libraries aren't indexed
     }
     {
         let mut s = app

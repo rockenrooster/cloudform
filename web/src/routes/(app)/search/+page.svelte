@@ -91,7 +91,7 @@
 			<ul class="mb-4 grid gap-1 px-1 sm:grid-cols-2 lg:grid-cols-3">
 				{#each r.dirs as d (d.library_id + d.dir)}
 					<li>
-						<a class="row-link" href="/folders/{d.library_id}/{encPath(d.dir)}">
+						<a class="row-link" href="/files/{d.library_id}/{encPath(d.dir)}">
 							<Icon name="folder" class="shrink-0 text-primary" />
 							<span class="min-w-0 flex-1">
 								<span class="block truncate font-semibold">{d.dir}</span>

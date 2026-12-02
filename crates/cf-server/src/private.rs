@@ -1109,7 +1109,7 @@ mod tests {
             path: dir.to_path_buf(),
             writable: true,
             marker_id: String::new(),
-            music: false,
+            kind: library::Kind::Photos,
         }
     }
 

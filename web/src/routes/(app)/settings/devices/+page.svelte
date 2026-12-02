@@ -14,7 +14,7 @@
 	let { data } = $props();
 	const me = $derived(page.data.me!);
 	const minCode = $derived(page.data.info?.min_app_version_code ?? 0);
-	const writable = $derived(data.libraries.filter((l) => l.writable));
+	const writable = $derived(data.libraries.filter((l) => l.writable && l.kind !== 'files'));
 	const devices = $derived([...data.devices].sort((a, b) => Number(a.revoked) - Number(b.revoked) || (b.last_seen_at ?? 0) - (a.last_seen_at ?? 0)));
 	const libName = (id: number | null) => data.libraries.find((l) => l.id === id)?.name ?? 'No library';
 

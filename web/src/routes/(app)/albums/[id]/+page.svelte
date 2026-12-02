@@ -94,7 +94,7 @@
 	async function unlink() {
 		const ok = await confirmDialog({
 			title: `Remove “${album.name}” from Albums?`,
-			body: 'Only the album goes. The folder and its photos stay exactly as they are, in Folders.',
+			body: 'Only the album goes. The folder and its photos stay exactly as they are, in Files.',
 			confirm: 'Remove from Albums',
 			danger: true
 		});

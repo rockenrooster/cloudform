@@ -180,6 +180,10 @@ pub struct NewLibrary {
     /// a backup destination.
     #[serde(default)]
     pub music: bool,
+    /// A Files library: any files, browsed in Files; never scanned into Photos, never a backup
+    /// destination.
+    #[serde(default)]
+    pub files: bool,
 }
 
 /// `POST /api/v1/setup` (home network only, only while no account exists).
@@ -382,6 +386,10 @@ pub struct LibraryInfo {
     /// The groups it's in (only its members see it). Sent to admins only.
     #[serde(default)]
     pub group_ids: Vec<i64>,
+    /// `photos` (scanned into the gallery) or `files` (any files, never in Photos). Empty from
+    /// servers before Files libraries: photos.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// `PATCH /api/v1/admin/libraries/{id}`.

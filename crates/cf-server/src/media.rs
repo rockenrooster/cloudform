@@ -283,8 +283,7 @@ pub async fn serve_original(
             req.headers_mut().insert(h, v.clone());
         }
     }
-    let mime = cf_media::mime_for(path);
-    let inline_ok = mime.starts_with("image/") || mime.starts_with("video/");
+    let (mime, inline_ok) = served_type(path);
     let svc = tower_http::services::ServeFile::new_with_mime(
         path,
         &mime
@@ -309,7 +308,51 @@ pub async fn serve_original(
         header::CONTENT_DISPOSITION,
         disposition(download || !inline_ok, file_name),
     );
+    if !download && inline_ok {
+        sandbox(h, &mime);
+    }
     resp
+}
+
+/// What to send a file as, and whether a browser may show it in a tab. Pictures (not SVG, which
+/// can carry scripts), video, audio and PDF show as they are, and text kinds as plain text;
+/// anything else, HTML included, only ever downloads.
+pub fn served_type(path: &Path) -> (String, bool) {
+    let mime = match cf_media::mime_for(path) {
+        "application/octet-stream" => mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string(),
+        m => m.to_string(),
+    };
+    match mime.as_str() {
+        "image/svg+xml" => (mime, false),
+        m if m.starts_with("image/")
+            || m.starts_with("video/")
+            || m.starts_with("audio/")
+            || m == "application/pdf" =>
+        {
+            (mime, true)
+        }
+        m if (m.starts_with("text/") && m != "text/html") || m == "application/json" => {
+            ("text/plain; charset=utf-8".into(), true)
+        }
+        _ => (mime, false),
+    }
+}
+
+/// A file shown in a tab never runs as one of Cloudform's pages: no scripts, no forms, its own
+/// origin. PDFs are left out (browsers won't show a PDF in a sandbox); their viewers don't run a
+/// document's scripts with the site's rights.
+fn sandbox(h: &mut HeaderMap, mime: &str) {
+    if mime != "application/pdf" {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
+            ),
+        );
+    }
 }
 
 fn locked_original() -> Response<Body> {
@@ -380,8 +423,7 @@ fn serve_sealed(
         None => (0, len.saturating_sub(1), false),
     };
     let total = if len == 0 { 0 } else { end - start + 1 };
-    let mime = cf_media::mime_for(path);
-    let inline_ok = mime.starts_with("image/") || mime.starts_with("video/");
+    let (mime, inline_ok) = served_type(path);
     let o = Arc::new(o);
     let patches = Arc::new(patches);
     let cs = crypto::CHUNK as u64;
@@ -420,7 +462,7 @@ fn serve_sealed(
         } else {
             StatusCode::OK
         })
-        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_TYPE, &mime)
         .header(header::CONTENT_LENGTH, total)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
@@ -432,7 +474,11 @@ fn serve_sealed(
     if partial {
         b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
-    b.body(Body::from_stream(stream)).unwrap()
+    let mut r = b.body(Body::from_stream(stream)).unwrap();
+    if !download && inline_ok {
+        sandbox(r.headers_mut(), &mime);
+    }
+    r
 }
 
 pub fn disposition(attachment: bool, name: &str) -> HeaderValue {
@@ -593,6 +639,24 @@ pub fn spec(app: &Arc<App>, max_px: u32) -> ThumbSpec {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_safe_kinds_show_in_a_tab() {
+        let t = |n: &str| super::served_type(std::path::Path::new(n));
+        assert_eq!(t("a.jpg"), ("image/jpeg".to_string(), true));
+        assert!(t("a.mp4").1 && t("a.mp3").1 && t("a.pdf").1);
+        // Scripts can ride in these: they only ever download.
+        assert!(!t("a.svg").1);
+        assert!(!t("a.html").1 && !t("a.htm").1);
+        assert!(!t("a.exe").1 && !t("a.docx").1);
+        // Text kinds show as plain text, so nothing in them runs.
+        assert_eq!(
+            t("notes.txt"),
+            ("text/plain; charset=utf-8".to_string(), true)
+        );
+        assert_eq!(t("data.json").0, "text/plain; charset=utf-8");
+        assert_eq!(t("page.css").0, "text/plain; charset=utf-8");
+    }
+
     use super::*;
 
     #[test]

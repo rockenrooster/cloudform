@@ -6,7 +6,7 @@
 
 	let { data } = $props();
 	const f = settingsForm(() => data.settings);
-	const writable = $derived(data.libraries.filter((l) => l.writable));
+	const writable = $derived(data.libraries.filter((l) => l.writable && l.kind !== 'files'));
 	const year = new Date().getFullYear();
 </script>
 

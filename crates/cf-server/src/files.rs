@@ -24,6 +24,8 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/files", get(list))
         .route("/files/download", get(download))
+        .route("/files/thumb", get(thumb))
+        .route("/files/zip", get(zip))
         .route("/files/mkdir", post(mkdir))
         .route("/files/rename", post(rename))
         .route("/files/move", post(move_files))
@@ -61,6 +63,8 @@ struct ListQ {
     library_id: i64,
     #[serde(default)]
     path: String,
+    /// Downloads: `1` shows it in the tab when that's safe (pictures, video, audio, PDF, text).
+    inline: Option<u8>,
 }
 
 async fn list(
@@ -140,7 +144,164 @@ async fn download(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    Ok(media::serve_original(&p, &headers, true, &name).await)
+    Ok(media::serve_original(&p, &headers, q.inline != Some(1), &name).await)
+}
+
+#[derive(Deserialize)]
+struct ThumbQ {
+    library_id: i64,
+    path: String,
+    size: Option<u32>,
+}
+
+/// A picture of a photo or video anywhere in a library: Files libraries aren't scanned, so their
+/// photos have no gallery thumbnails.
+async fn thumb(State(app): S, Web(caller): Web, Query(q): Query<ThumbQ>) -> ApiResult<Response> {
+    let lib = lib_for(&app, &caller, q.library_id).await?;
+    file_picture(&app, &lib, &norm_rel(&q.path), q.size.unwrap_or(360)).await
+}
+
+/// Small for lists, viewer-sized when opened. Made the first time it's asked for and kept in the
+/// cache's `files` folder under a name from the file's path, size and time, so an edited file gets
+/// a new picture (the nightly trim drops the oldest).
+pub(crate) async fn file_picture(
+    app: &Arc<App>,
+    lib: &Library,
+    rel: &str,
+    want: u32,
+) -> ApiResult<Response> {
+    let src = safe_join(&lib.path, rel)?;
+    let md =
+        std::fs::metadata(&src).map_err(|_| AppError::not_found("That file doesn't exist."))?;
+    if !md.is_file() || cf_media::kind_for(&src).is_none() {
+        return Err(AppError::not_found("That file has no picture."));
+    }
+    let size = if want <= 400 {
+        360
+    } else {
+        media::preview_size(want)
+    };
+    let fmt = app.settings().thumbs.format;
+    let key = blake3::hash(
+        format!("{}\0{rel}\0{}\0{}", lib.id, md.len(), fsutil::mtime_ms(&md)).as_bytes(),
+    )
+    .to_hex();
+    let out = file_pictures(app).join(&key[..2]).join(format!(
+        "{}-{size}.{}",
+        &key[..32],
+        media::ext(fmt)
+    ));
+    if !out.exists() {
+        if let Some(d) = out.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await {
+            if crate::crypto::is_locked_any(&e) {
+                return Ok(media::locked_image());
+            }
+            return Err(AppError::not_found("That file has no picture."));
+        }
+    }
+    Ok(media::serve_cached(&out, fmt).await)
+}
+
+pub(crate) fn file_pictures(app: &App) -> std::path::PathBuf {
+    app.paths.cache.join("files")
+}
+
+#[derive(Deserialize)]
+struct ZipQ {
+    library_id: i64,
+    /// The folder.
+    #[serde(default)]
+    path: String,
+    /// Names in it, one a line; none for the whole folder.
+    #[serde(default)]
+    names: String,
+}
+
+/// A folder, or some of what's in it, as one zip (subfolders included).
+async fn zip(State(app): S, Web(caller): Web, Query(q): Query<ZipQ>) -> ApiResult<Response> {
+    let lib = lib_for(&app, &caller, q.library_id).await?;
+    let dir = norm_rel(&q.path);
+    let names: Vec<String> = q
+        .names
+        .split('\n')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect();
+    let title = match names.as_slice() {
+        [one] => library::split_ext(one).0.to_string(),
+        _ => dir
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&lib.name)
+            .to_string(),
+    };
+    let (root, d2) = (lib.path.clone(), dir.clone());
+    let files = tokio::task::spawn_blocking(move || zip_list(&root, &d2, &names))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))??;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "download",
+        format!("{}: {} file(s) from /{dir} as a zip", lib.name, files.len()),
+    )
+    .await;
+    crate::shares::zip_response(files, false, &title)
+}
+
+/// Every file at or below `names` in folder `dir` (everything in it when `names` is empty), with
+/// its name in the zip relative to `dir`. Cloudform's own folder is left out.
+pub(crate) fn zip_list(
+    root: &std::path::Path,
+    dir: &str,
+    names: &[String],
+) -> ApiResult<Vec<(std::path::PathBuf, String)>> {
+    let base = safe_join(root, dir)?;
+    if !base.is_dir() {
+        return Err(AppError::not_found("That folder doesn't exist."));
+    }
+    let tops: Vec<String> = if names.is_empty() {
+        std::fs::read_dir(&base)?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !(dir.is_empty() && n.eq_ignore_ascii_case(INTERNAL)))
+            .collect()
+    } else {
+        names.to_vec()
+    };
+    let mut out = vec![];
+    for n in tops {
+        if n.contains(['/', '\\']) {
+            return Err(AppError::bad("Pick names in this folder."));
+        }
+        let p = safe_join(
+            root,
+            &if dir.is_empty() {
+                n.clone()
+            } else {
+                format!("{dir}/{n}")
+            },
+        )?;
+        if p.is_file() {
+            out.push((p, n));
+        } else if p.is_dir() {
+            for e in walkdir::WalkDir::new(&p)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_file())
+            {
+                if let Some(rel) = library::rel_of(&base, e.path()) {
+                    out.push((e.into_path(), rel));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 async fn writable(app: &Arc<App>, caller: &crate::auth::Caller, id: i64) -> ApiResult<Library> {
@@ -194,6 +355,7 @@ async fn rename(
     library::move_no_replace(&from, &to)
         .map_err(|_| AppError::conflict("Something with that name is already there."))?;
     albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
+    crate::shares::fix_paths(&app, lib.id, &rel, &to_rel).await?;
     scanner::moved(&app, &lib, &rel, &to_rel).await?;
     app.audit(
         Some(caller.user.id),
@@ -231,6 +393,7 @@ async fn move_files(
             .map_err(|e| AppError::internal(format!("{e:#}")))?;
         let to_rel = library::rel_of(&lib.path, &target).unwrap_or_default();
         albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
+        crate::shares::fix_paths(&app, lib.id, &rel, &to_rel).await?;
         scanner::moved(&app, &lib, &rel, &to_rel).await?;
     }
     app.audit(
@@ -777,4 +940,43 @@ pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn zip_takes_a_folder_or_a_pick_and_never_cloudforms_own_files() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join(".cloudform/trash")).unwrap();
+        std::fs::write(root.join(".cloudform/library.json"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join("Trip/Day 1")).unwrap();
+        std::fs::write(root.join("Trip/Day 1/a.jpg"), b"a").unwrap();
+        std::fs::write(root.join("Trip/notes.txt"), b"n").unwrap();
+        std::fs::write(root.join("top.pdf"), b"p").unwrap();
+        let names = |v: Vec<(std::path::PathBuf, String)>| {
+            let mut n: Vec<String> = v.into_iter().map(|x| x.1).collect();
+            n.sort();
+            n
+        };
+        // The whole library: its own folder left out.
+        assert_eq!(
+            names(super::zip_list(root, "", &[]).unwrap()),
+            ["Trip/Day 1/a.jpg", "Trip/notes.txt", "top.pdf"]
+        );
+        // A folder: names inside it.
+        assert_eq!(
+            names(super::zip_list(root, "Trip", &[]).unwrap()),
+            ["Day 1/a.jpg", "notes.txt"]
+        );
+        // A pick in a folder.
+        assert_eq!(
+            names(super::zip_list(root, "Trip", &["Day 1".into()]).unwrap()),
+            ["Day 1/a.jpg"]
+        );
+        // Names can't climb out or reach Cloudform's folder.
+        assert!(super::zip_list(root, "Trip", &["../top.pdf".into()]).is_err());
+        assert!(super::zip_list(root, "", &[".cloudform".into()]).is_err());
+        assert!(super::zip_list(root, "missing", &[]).is_err());
+    }
 }

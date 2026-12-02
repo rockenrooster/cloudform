@@ -21,6 +21,7 @@
 	let newPath = $state('');
 	let newName = $state('');
 	let newWritable = $state(false);
+	let newFiles = $state(false);
 	let busy = $state(false);
 
 	async function act(fn: () => Promise<unknown>, done: string) {
@@ -67,9 +68,9 @@
 		e.preventDefault();
 		busy = true;
 		try {
-			await api.addLibrary({ name: newName.trim(), path: newPath, writable: newWritable });
+			await api.addLibrary({ name: newName.trim(), path: newPath, writable: newWritable, files: newFiles });
 			addOpen = false;
-			toast(`Added ${newName.trim()}. Cloudform is scanning it now.`);
+			toast(newFiles ? `Added ${newName.trim()}. It's in Files now.` : `Added ${newName.trim()}. Cloudform is scanning it now.`);
 			await invalidateAll();
 		} catch (err) {
 			report(err);
@@ -85,7 +86,7 @@
 		class="btn btn-primary"
 		onclick={() => {
 			newPath = newName = '';
-			newWritable = false;
+			newWritable = newFiles = false;
 			addOpen = true;
 		}}><Icon name="folder-plus" size={18} /> Add folder</button
 	>
@@ -93,17 +94,18 @@
 
 <div class="mx-auto max-w-3xl space-y-3 px-3 py-4 sm:px-5">
 	{#if !data.libraries.length}
-		<EmptyState icon="hard-drive" title="No library folders" body="Add the folders that hold your photos. Nothing is copied; Cloudform reads them where they are." />
+		<EmptyState icon="hard-drive" title="No library folders" body="Add the folders that hold your photos and files. Nothing is copied; Cloudform reads them where they are." />
 	{/if}
 	{#each data.libraries as l (l.id)}
 		<section class="card p-4">
 			<div class="flex flex-wrap items-start gap-3">
 				<span class="grid size-11 shrink-0 place-items-center rounded-lg {l.online ? 'bg-primary-container text-on-primary-container' : 'bg-danger/15 text-danger'}">
-					<Icon name="hard-drive" />
+					<Icon name={l.kind === 'files' ? 'folder' : 'images'} />
 				</span>
 				<div class="min-w-0 flex-1">
 					<p class="flex flex-wrap items-center gap-1.5 font-semibold">
 						{l.name}
+						<span class="badge" title={l.kind === 'files' ? 'Browsed in Files; never in Photos' : 'Its photos and videos show in Photos'}>{l.kind === 'files' ? 'Files' : 'Photos'}</span>
 						{#if l.online}<span class="badge badge-ok">Connected</span>{:else}<span class="badge badge-error">Not connected</span>{/if}
 						{#each l.group_ids ?? [] as g (g)}
 							{@const grp = data.groups.find((x) => x.id === g)}
@@ -114,8 +116,14 @@
 						{/each}
 					</p>
 					<p class="truncate font-code text-caption text-muted" title={l.path ?? ''}>{l.path}</p>
-					<p class="hint mt-1">{plural(l.item_count, 'photo')} and videos{l.online ? '' : ' · plug the drive back in; backups to it are paused until then'}</p>
-					{#if l.tracked_by_path != null}
+					<p class="hint mt-1">
+						{l.kind === 'files' ? 'Any files, browsed in Files' : `${plural(l.item_count, 'photo')} and videos`}{l.online
+							? ''
+							: l.kind === 'files'
+								? ' · plug the drive back in to reach it'
+								: ' · plug the drive back in; backups to it are paused until then'}
+					</p>
+					{#if l.tracked_by_path != null && l.kind !== 'files'}
 						<p class="hint mt-0.5" title="Albums, hearts and share links follow photos you rename or move in Explorer either way.">
 							{l.tracked_by_path
 								? 'Drive pool or similar: renamed photos are matched by name, size and date'
@@ -130,7 +138,9 @@
 					{/if}
 				</div>
 				<div class="flex items-center gap-1">
-					<button type="button" class="icon-btn" aria-label="Rescan {l.name}" title="Rescan now" onclick={() => act(() => api.rescanLibrary(l.id), `Rescanning ${l.name}`)}><Icon name="refresh" size={18} /></button>
+					{#if l.kind !== 'files'}
+						<button type="button" class="icon-btn" aria-label="Rescan {l.name}" title="Rescan now" onclick={() => act(() => api.rescanLibrary(l.id), `Rescanning ${l.name}`)}><Icon name="refresh" size={18} /></button>
+					{/if}
 					<button type="button" class="icon-btn" aria-label="Rename {l.name}" title="Rename" onclick={() => rename(l)}><Icon name="pencil" size={18} /></button>
 					<span class="mx-1 h-5 w-px shrink-0 bg-outline" aria-hidden="true"></span>
 					<button type="button" class="icon-btn text-danger" aria-label="Remove {l.name}" title="Remove" onclick={() => remove(l)}><Icon name="trash" size={18} /></button>
@@ -140,7 +150,11 @@
 				<span class="min-w-0 flex-1">
 					<span class="block font-semibold">Writable</span>
 					<span class="hint">
-						{l.writable ? 'Phones back up into it; uploads, renames and deletes (to Trash) work here.' : 'Read-only: browse and share only. Cloudform never changes a file here.'}
+						{l.writable
+							? l.kind === 'files'
+								? 'Uploads, renames, moves and deletes (to Trash) work here.'
+								: 'Phones back up into it; uploads, renames and deletes (to Trash) work here.'
+							: 'Read-only: browse and share only. Cloudform never changes a file here.'}
 					</span>
 				</span>
 				<input type="checkbox" role="switch" class="switch" checked={l.writable} onchange={(e) => setWritable(l, e.currentTarget.checked)} />
@@ -172,12 +186,35 @@
 		</div>
 		<label class="block">
 			<span class="label">Name</span>
-			<input class="input" bind:value={newName} required placeholder="Family photos" />
+			<input class="input" bind:value={newName} required placeholder={newFiles ? 'Family files' : 'Family photos'} />
 		</label>
+		<fieldset>
+			<legend class="label">What it holds</legend>
+			<div class="grid grid-cols-2 gap-2">
+				<label class="kind" class:on={!newFiles}>
+					<input type="radio" name="kind" value="photos" checked={!newFiles} onchange={() => (newFiles = false)} />
+					<Icon name="images" size={20} />
+					<span class="font-semibold">Photos</span>
+					<span class="hint">Shows in Photos; phones can back up here</span>
+				</label>
+				<label class="kind" class:on={newFiles}>
+					<input type="radio" name="kind" value="files" checked={newFiles} onchange={() => (newFiles = true)} />
+					<Icon name="folder" size={20} />
+					<span class="font-semibold">Files</span>
+					<span class="hint">Any files, browsed in Files; never in Photos</span>
+				</label>
+			</div>
+		</fieldset>
 		<label class="flex items-start gap-3">
 			<span class="min-w-0 flex-1">
 				<span class="block font-semibold">Writable</span>
-				<span class="hint">{newWritable ? 'Phones can back up here, and files can be uploaded, renamed and deleted.' : 'Read-only: Cloudform only reads it.'}</span>
+				<span class="hint"
+					>{newWritable
+						? newFiles
+							? 'Files can be uploaded, renamed, moved and deleted.'
+							: 'Phones can back up here, and files can be uploaded, renamed and deleted.'
+						: 'Read-only: Cloudform only reads it.'}</span
+				>
 			</span>
 			<input type="checkbox" role="switch" class="switch" bind:checked={newWritable} />
 		</label>
@@ -195,3 +232,38 @@
 		if (!newName) newName = p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 	}}
 />
+
+<style>
+	.kind {
+		position: relative;
+		display: grid;
+		gap: 0.25rem;
+		padding: 0.75rem;
+		border: 1px solid var(--c-outline);
+		border-radius: var(--r-lg);
+		cursor: pointer;
+		transition:
+			border-color var(--m-fast),
+			background-color var(--m-fast);
+	}
+	.kind:hover {
+		border-color: var(--c-outline-strong);
+		background: var(--c-surface2);
+	}
+	.kind:active {
+		transform: scale(0.98);
+	}
+	.kind.on {
+		border-color: var(--c-primary);
+		background: color-mix(in srgb, var(--c-primary-container) 60%, transparent);
+	}
+	.kind:has(input:focus-visible) {
+		outline: 2px solid var(--c-primary);
+		outline-offset: 2px;
+	}
+	.kind input {
+		position: absolute;
+		opacity: 0;
+		pointer-events: none;
+	}
+</style>

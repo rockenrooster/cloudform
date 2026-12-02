@@ -1283,7 +1283,7 @@ mod props {
             path: root,
             writable: true,
             marker_id: random_hex(12),
-            music: false,
+            kind: library::Kind::Photos,
         };
         lib.write_marker(&app.server_id).unwrap();
         let l2 = lib.clone();

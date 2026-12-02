@@ -327,7 +327,7 @@
 								<dd>
 									<a
 										class="font-semibold text-primary hover:underline"
-										href="/folders/{current.library_id}/{encPath(dirname(current.path))}"
+										href="/files/{current.library_id}/{encPath(dirname(current.path))}"
 										onclick={(e) => {
 											e.preventDefault();
 											leaveTo(e.currentTarget.getAttribute('href')!);

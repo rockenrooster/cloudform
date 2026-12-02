@@ -159,6 +159,7 @@ pub fn library_info(app: &App, lib: &Library, count: u64, admin: bool) -> Librar
         total_bytes: space.map(|s| s.1),
         tracked_by_path: app.scanner.tracked_by_path(lib.id),
         group_ids: vec![],
+        kind: lib.kind.as_str().into(),
     }
 }
 
@@ -200,10 +201,10 @@ async fn list_libraries(
             Ok(rows.collect::<Result<_, _>>()?)
         })
         .await?;
-    // Photo libraries only: music ones live under Settings → Music sync.
+    // Photo and Files libraries: music ones live under Settings → Music sync.
     Ok(libs
         .iter()
-        .filter(|l| keep(l.id) && !l.music)
+        .filter(|l| keep(l.id) && !l.music())
         .map(|l| LibraryInfo {
             group_ids: groups.iter().filter(|g| g.0 == l.id).map(|g| g.1).collect(),
             ..library_info(app, l, counts.get(&l.id).copied().unwrap_or(0), admin)
@@ -377,7 +378,13 @@ async fn insert_library(
         path,
         writable: nl.writable,
         marker_id: random_hex(12),
-        music: nl.music,
+        kind: if nl.music {
+            library::Kind::Music
+        } else if nl.files {
+            library::Kind::Files
+        } else {
+            library::Kind::Photos
+        },
     };
     if lib.writable {
         lib.write_marker(&app.server_id)
@@ -390,13 +397,17 @@ async fn insert_library(
             c.execute(
                 "INSERT INTO libraries(name, path, writable, marker_id, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![l2.name, l2.path.display().to_string(), l2.writable, l2.marker_id, now_ms(),
-                    if l2.music { "music" } else { "photos" }],
+                    l2.kind.as_str()],
             )?;
             Ok(c.last_insert_rowid())
         })
         .await?;
     let lib = Library { id, ..lib };
-    if lib.music {
+    if lib.kind == library::Kind::Files {
+        // Never scanned: Files reads folders as they are.
+        return Ok(lib);
+    }
+    if lib.music() {
         if app.settings().music_sync {
             crate::music::watch(app, &lib);
             let (a, l) = (app.clone(), lib.clone());
@@ -1270,7 +1281,7 @@ async fn add_library(
         lib.path.display().to_string(),
     )
     .await;
-    if lib.writable && !lib.music && app.settings().backup.default_library_id.is_none() {
+    if lib.writable && lib.photos() && app.settings().backup.default_library_id.is_none() {
         let mut s = app.settings();
         s.backup.default_library_id = Some(lib.id);
         app.save_settings(s).await?;
@@ -1329,7 +1340,7 @@ async fn delete_library(
         .state
         .read(move |c| library::load(c, id))
         .await?
-        .is_some_and(|l| l.music);
+        .is_some_and(|l| l.music());
     if music {
         // Its files stay on the PC; phones see them leave on their next sync.
         crate::music::unwatch(&app, id);
@@ -1413,10 +1424,10 @@ async fn rescan_library(
         .ok_or_else(|| AppError::not_found("No such library."))?;
     let a = app.clone();
     tokio::spawn(async move {
-        let r = if lib.music {
-            crate::music::index(&a, &lib).await
-        } else {
-            scanner::full_scan(&a, &lib).await
+        let r = match lib.kind {
+            library::Kind::Music => crate::music::index(&a, &lib).await,
+            library::Kind::Photos => scanner::full_scan(&a, &lib).await,
+            library::Kind::Files => Ok(()),
         };
         if let Err(e) = r {
             tracing::warn!("rescan {}: {e:#}", lib.name);
@@ -1433,7 +1444,7 @@ fn admin_user(c: &rusqlite::Connection, u: &auth::UserRow) -> anyhow::Result<Adm
     // Photo libraries: who syncs a music library is chosen under Settings → Music sync.
     let mut st = c.prepare(
         "SELECT g.library_id FROM library_grants g JOIN libraries l ON l.id = g.library_id
-         WHERE g.user_id = ?1 AND l.kind = 'photos' ORDER BY g.library_id",
+         WHERE g.user_id = ?1 AND l.kind IN ('photos', 'files') ORDER BY g.library_id",
     )?;
     let library_ids = st
         .query_map([u.id], |r| r.get(0))?
@@ -1485,10 +1496,11 @@ pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Lib
     let p = std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p);
     let libs = app.state.read(library::all).await?;
     if let Some(lib) = libs.iter().find(|l| p.starts_with(&l.path)) {
-        if lib.music {
+        if !lib.photos() {
             return Err(AppError::bad(format!(
-                "That folder is in \"{}\", a music library. Pick a photo folder.",
-                lib.name
+                "That folder is in \"{}\", a {} library. Pick a photo folder.",
+                lib.name,
+                if lib.music() { "music" } else { "Files" }
             )));
         }
         if !lib.writable {
@@ -1517,6 +1529,7 @@ pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Lib
         path: p.display().to_string(),
         writable: true,
         music: false,
+        files: false,
     };
     let path = validate_new_library(app, &nl).await?;
     Ok((insert_library(app, &nl, path).await?, template))
@@ -1829,6 +1842,12 @@ async fn put_settings(
     }
     if s.updates.quiet_hour > 23 || s.snapshots.hour > 23 || s.rescan_hour > 23 {
         return Err(AppError::bad("Hours go from 0 to 23."));
+    }
+    if let Some(id) = s.backup.default_library_id {
+        let lib = app.state.read(move |c| library::load(c, id)).await?;
+        if !lib.is_some_and(|l| l.photos() && l.writable) {
+            return Err(AppError::bad("Backups need a writable photo library."));
+        }
     }
     if s.trash_retention_days == 0 {
         // 0 would empty the whole Trash at the next nightly cleanup.
@@ -2197,8 +2216,8 @@ async fn patch_device(
             .read(move |c| library::load(c, l))
             .await?
             .ok_or_else(|| AppError::bad("No such library."))?;
-        if !lib.writable {
-            return Err(AppError::bad("Backups need a writable library."));
+        if !lib.writable || !lib.photos() {
+            return Err(AppError::bad("Backups need a writable photo library."));
         }
         if !caller.user.is_admin && !caller.can_see(l) {
             return Err(AppError::bad("No such library."));

@@ -21,7 +21,8 @@
 		scrubber = false,
 		headers = true,
 		label = 'Photos',
-		actions
+		actions,
+		onselect
 	}: {
 		sections: Section[];
 		onneed?: (keys: string[]) => void;
@@ -31,6 +32,8 @@
 		label?: string;
 		/** Extra selection actions, e.g. "Remove from album". Gets the items and a clear() callback. */
 		actions?: Snippet<[ItemSummary[], () => void]>;
+		/** Told how many are selected whenever that changes. */
+		onselect?: (n: number) => void;
 	} = $props();
 
 	const selection = new SvelteMap<string, ItemSummary>();
@@ -45,6 +48,11 @@
 	const clear = () => selection.clear();
 
 	export const zoom = (d: number) => grid?.zoom(d);
+	export const clearSelection = () => selection.clear();
+
+	$effect(() => {
+		onselect?.(selection.size);
+	});
 
 	// Drop selected items that vanished (deleted, moved out of an album).
 	$effect(() => {

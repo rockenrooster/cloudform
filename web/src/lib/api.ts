@@ -227,6 +227,14 @@ export const previewUrl = (uid: string, size: number) => `${BASE}/media/${enc(ui
 export const originalUrl = (uid: string, download = false) =>
 	`${BASE}/media/${enc(uid)}/original${download ? '?download=1' : ''}`;
 export const fileUrl = (library_id: number, path: string) => `${BASE}/files/download?library_id=${library_id}&path=${enc(path)}`;
+/** Shown in the tab when that's safe (pictures, video, audio, PDF, text); anything else downloads. */
+export const fileOpenUrl = (library_id: number, path: string) => `${fileUrl(library_id, path)}&inline=1`;
+/** A picture of any photo or video in a library, made on first request. `v` changes when the file does. */
+export const fileThumbUrl = (library_id: number, path: string, v: number, size = 360) =>
+	`${BASE}/files/thumb?library_id=${library_id}&path=${enc(path)}&size=${size}&v=${v}`;
+/** A folder, or the named things in it, as one zip. */
+export const zipUrl = (library_id: number, path: string, names: string[] = []) =>
+	`${BASE}/files/zip?library_id=${library_id}&path=${enc(path)}${names.length ? `&names=${enc(names.join('\n'))}` : ''}`;
 export const diagnosticsUrl = `${BASE}/admin/diagnostics`;
 
 /** Preview size that covers this screen: 1080, 1600, 2160 or 4096 px on the long edge. */

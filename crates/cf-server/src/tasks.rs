@@ -75,6 +75,8 @@ pub fn start(app: &Arc<App>) {
                 if let Err(e) = evict_previews(&app).await {
                     tracing::warn!("preview eviction: {e:#}");
                 }
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || trim_file_pictures(&a)).await;
                 scanner::retry_transient(&app).await;
             }
         }
@@ -86,10 +88,10 @@ async fn rescan_all(app: &Arc<App>) {
         return;
     };
     for l in libs {
-        let r = if l.music {
-            crate::music::index(app, &l).await
-        } else {
-            scanner::full_scan(app, &l).await
+        let r = match l.kind {
+            crate::library::Kind::Music => crate::music::index(app, &l).await,
+            crate::library::Kind::Photos => scanner::full_scan(app, &l).await,
+            crate::library::Kind::Files => continue,
         };
         if let Err(e) = r {
             tracing::warn!("nightly rescan of {}: {e:#}", l.name);
@@ -143,6 +145,36 @@ pub async fn snapshot(app: &Arc<App>) -> Result<PathBuf> {
     app.resolve_alert("health:snapshots").await;
     tracing::info!("state snapshot written to {}", target.display());
     Ok(target)
+}
+
+/// Pictures of files in Files (`files::file_picture`) get a quarter of the preview space, at least
+/// 1 GB; past that the oldest go first, made again if they're looked at.
+// ponytail: oldest-made, not least-viewed (no access log); fine while they're cheap to remake.
+fn trim_file_pictures(app: &Arc<App>) {
+    let cap = (app.settings().thumbs.preview_cap_gb as u64 * 1_000_000_000 / 4).max(1_000_000_000);
+    let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> =
+        walkdir::WalkDir::new(files::file_pictures(app))
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                Some((m.modified().ok()?, m.len(), e.into_path()))
+            })
+            .collect();
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    if total <= cap {
+        return;
+    }
+    all.sort();
+    for (_, len, p) in all {
+        if total <= cap / 10 * 9 {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+        }
+    }
 }
 
 /// Drops the least recently viewed previews once the cache passes its cap.

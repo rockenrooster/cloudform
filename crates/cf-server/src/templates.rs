@@ -80,6 +80,34 @@ const FILE: &str = r##"{% extends "base" %}
 </div></div>
 {% endblock %}"##;
 
+const FOLDER: &str = r##"{% extends "base" %}
+{% block body %}
+<header class="top">
+  <div>
+    <h1>{{ heading }}</h1>
+    {% if crumbs %}<nav class="crumbs" aria-label="Folder path">{% for c in crumbs %}<a href="{{ c.href }}">{{ c.name }}</a><span aria-hidden="true"> › </span>{% endfor %}<span>{{ heading }}</span></nav>{% endif %}
+    <div class="meta">{{ summary }} · shared from {{ server }}</div>
+  </div>
+  {% if allow_download and files > 0 %}
+  <a class="btn btn-primary" href="{{ zip }}" download>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
+    Download all
+  </a>
+  {% endif %}
+</header>
+{% if not entries %}<p class="empty">This folder is empty.</p>{% endif %}
+<ul class="files" aria-label="Files">
+{% for e in entries %}
+  <li><a class="file{% if not e.href %} plain{% endif %}"{% if e.href %} href="{{ e.href }}"{% endif %}{% if e.open %} target="_blank" rel="noopener"{% endif %}>
+    <span class="ic" aria-hidden="true">{% if e.thumb %}<img src="{{ e.thumb }}" alt="" loading="lazy">{% elif e.dir %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>{% else %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>{% endif %}</span>
+    <span class="nm">{{ e.name }}</span>
+    <span class="sz">{{ e.size }}</span>
+  </a></li>
+{% endfor %}
+</ul>
+<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+{% endblock %}"##;
+
 const PASSWORD: &str = r##"{% extends "base" %}
 {% block body %}
 <div class="center"><form class="card" method="post" action="/s/{{ token }}/unlock">
@@ -125,6 +153,7 @@ fn env() -> &'static Environment<'static> {
             ("base", BASE),
             ("share", SHARE),
             ("file", FILE),
+            ("folder", FOLDER),
             ("password", PASSWORD),
             ("message", MESSAGE),
             ("app", APP),
@@ -145,8 +174,13 @@ fn render(name: &str, ctx: minijinja::Value) -> String {
         })
 }
 
+/// A file's size for people: bytes and KB for small ones, then MB, GB and TB.
 pub fn human_size(b: u64) -> String {
-    crate::library::human_bytes(b)
+    match b {
+        0..1_000 => format!("{b} bytes"),
+        1_000..1_000_000 => format!("{} KB", b / 1_000),
+        _ => crate::library::human_bytes(b),
+    }
 }
 
 pub struct SharePage<'a> {
@@ -229,6 +263,55 @@ pub fn file_share_page(
     render(
         "file",
         context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server },
+    )
+}
+
+/// One row of a shared Files folder: a subfolder (opens it), or a file (opens or downloads it).
+#[derive(serde::Serialize)]
+pub struct FolderEntry {
+    pub name: String,
+    pub dir: bool,
+    /// Size, for files.
+    pub size: String,
+    /// Where tapping it goes; none when downloads are off and it has no picture.
+    pub href: Option<String>,
+    /// Opens in a new tab (a file), not here (a folder).
+    pub open: bool,
+    pub thumb: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Crumb {
+    pub name: String,
+    pub href: String,
+}
+
+pub struct FolderPage<'a> {
+    pub heading: &'a str,
+    pub crumbs: Vec<Crumb>,
+    pub entries: Vec<FolderEntry>,
+    pub allow_download: bool,
+    pub zip: String,
+    pub server: &'a str,
+}
+
+/// A folder shared from a Files library: its files as a list, with subfolders to open.
+pub fn folder_page(p: FolderPage<'_>) -> String {
+    let dirs = p.entries.iter().filter(|e| e.dir).count();
+    let files = p.entries.len() - dirs;
+    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let summary = match (dirs, files) {
+        (0, 0) => "Empty".to_string(),
+        (0, f) => plural(f, "file"),
+        (d, 0) => plural(d, "folder"),
+        (d, f) => format!("{} and {}", plural(d, "folder"), plural(f, "file")),
+    };
+    render(
+        "folder",
+        context! {
+            title => p.heading, heading => p.heading, crumbs => p.crumbs, entries => p.entries,
+            summary, files, allow_download => p.allow_download, zip => p.zip, server => p.server,
+        },
     )
 }
 

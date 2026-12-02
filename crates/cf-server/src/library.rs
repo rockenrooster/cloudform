@@ -10,6 +10,33 @@ use crate::error::AppError;
 /// Hidden folder inside each library root for Cloudform's own files.
 pub const INTERNAL: &str = ".cloudform";
 
+/// What a library holds. Only photo libraries are scanned into the gallery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Photos,
+    /// Music for Trueform phones (music.rs).
+    Music,
+    /// Any files, browsed in Files; never in Photos, never a backup destination.
+    Files,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Photos => "photos",
+            Kind::Music => "music",
+            Kind::Files => "files",
+        }
+    }
+    fn parse(s: &str) -> Kind {
+        match s {
+            "music" => Kind::Music,
+            "files" => Kind::Files,
+            _ => Kind::Photos,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Library {
     pub id: i64,
@@ -17,11 +44,17 @@ pub struct Library {
     pub path: PathBuf,
     pub writable: bool,
     pub marker_id: String,
-    /// A music library for Trueform phones (music.rs): the photo scanner never reads it.
-    pub music: bool,
+    pub kind: Kind,
 }
 
 impl Library {
+    /// Scanned into the gallery: the timeline, folders' photos, search, albums and backups.
+    pub fn photos(&self) -> bool {
+        self.kind == Kind::Photos
+    }
+    pub fn music(&self) -> bool {
+        self.kind == Kind::Music
+    }
     pub fn internal(&self) -> PathBuf {
         self.path.join(INTERNAL)
     }
@@ -124,7 +157,7 @@ pub fn load(c: &Connection, id: i64) -> Result<Option<Library>> {
     .optional()?)
 }
 
-/// Every library, photo and music ones.
+/// Every library, whatever it holds.
 pub fn all(c: &Connection) -> Result<Vec<Library>> {
     let mut st =
         c.prepare("SELECT id, name, path, writable, marker_id, kind FROM libraries ORDER BY id")?;
@@ -134,12 +167,12 @@ pub fn all(c: &Connection) -> Result<Vec<Library>> {
 
 /// The photo libraries: what the scanner, backups and the photo views use.
 pub fn photos(c: &Connection) -> Result<Vec<Library>> {
-    Ok(all(c)?.into_iter().filter(|l| !l.music).collect())
+    Ok(all(c)?.into_iter().filter(Library::photos).collect())
 }
 
 /// The music libraries (Settings → Music sync).
 pub fn music(c: &Connection) -> Result<Vec<Library>> {
-    Ok(all(c)?.into_iter().filter(|l| l.music).collect())
+    Ok(all(c)?.into_iter().filter(Library::music).collect())
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
@@ -149,7 +182,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
         path: PathBuf::from(r.get::<_, String>(2)?),
         writable: r.get(3)?,
         marker_id: r.get(4)?,
-        music: r.get::<_, String>(5)? == "music",
+        kind: Kind::parse(&r.get::<_, String>(5)?),
     })
 }
 

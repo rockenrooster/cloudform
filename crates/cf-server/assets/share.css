@@ -65,3 +65,16 @@ a { color: var(--c-primary); }
 .steps { color: var(--c-text-muted); padding-left: 1.2em; margin: var(--s-lg) 0 0; }
 .steps li { margin-bottom: var(--s-sm); }
 .empty { text-align: center; color: var(--c-text-muted); padding: var(--s-xxxl) var(--s-lg); }
+
+.crumbs { color: var(--c-text-muted); font-size: var(--t-label-size); margin-top: var(--s-xs); overflow-wrap: anywhere; }
+.crumbs a { color: var(--c-text-muted); } .crumbs a:hover { color: var(--c-text); }
+.files { list-style: none; margin: 0 auto; padding: 0 var(--s-md) var(--s-lg); max-width: 960px; }
+.file { display: flex; align-items: center; gap: var(--s-md); min-height: 56px; padding: var(--s-xs) var(--s-sm);
+  border-radius: var(--r-md); color: var(--c-text); text-decoration: none; }
+a.file[href]:hover { background: var(--c-surface2); }
+a.file[href]:active { background: var(--c-surface3); transform: scale(0.99); }
+.file .ic { width: 44px; height: 44px; flex: none; border-radius: var(--r-sm); background: var(--c-surface2); color: var(--c-primary);
+  display: inline-flex; align-items: center; justify-content: center; overflow: hidden; }
+.file .ic svg { width: 22px; height: 22px; } .file .ic img { width: 100%; height: 100%; object-fit: cover; }
+.file .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .sz { color: var(--c-text-muted); font-size: var(--t-label-size); white-space: nowrap; }

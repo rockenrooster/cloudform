@@ -291,7 +291,7 @@ pub fn unwatch(app: &App, lib_id: i64) {
 /// Brings a library's index in line with its folder. Skipped while the drive is missing, so an
 /// unplugged drive never empties the phones.
 pub async fn index(app: &Arc<App>, lib: &Library) -> Result<()> {
-    if !lib.music || !app.settings().music_sync {
+    if !lib.music() || !app.settings().music_sync {
         return Ok(());
     }
     let _one = app.music.walking.lock().await;
@@ -440,7 +440,7 @@ async fn hash_loop(app: Arc<App>) {
 /// A file put back from the Trash (a phone's Undo, say): published at once, so the phone gets it on its very next run
 /// instead of after the watcher's walk and the checksum worker.
 pub async fn restored(app: &Arc<App>, lib: &Library, rel: &str) {
-    if !lib.music || !app.settings().music_sync {
+    if !lib.music() || !app.settings().music_sync {
         return;
     }
     let Ok(p) = safe_join(&lib.path, rel) else {
@@ -545,7 +545,7 @@ impl FromRequestParts<Arc<App>> for Phone {
 
 async fn music_lib(app: &Arc<App>, caller: &Caller, id: i64) -> ApiResult<Library> {
     match app.state.read(move |c| library::load(c, id)).await? {
-        Some(l) if l.music && caller.can_see(l.id) => Ok(l),
+        Some(l) if l.music() && caller.can_see(l.id) => Ok(l),
         _ => Err(AppError::not_found("No such music library.")),
     }
 }
@@ -1344,7 +1344,7 @@ async fn set_accounts(
     Json(a): Json<MusicAccounts>,
 ) -> ApiResult<StatusCode> {
     match app.state.read(move |c| library::load(c, id)).await? {
-        Some(l) if l.music => {}
+        Some(l) if l.music() => {}
         _ => return Err(AppError::not_found("No such music library.")),
     }
     app.state

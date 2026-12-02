@@ -14,15 +14,14 @@
 	const nav: Item[] = [
 		{ href: '/', label: 'Photos', icon: 'images' },
 		{ href: '/albums', label: 'Albums', icon: 'album' },
-		{ href: '/folders', label: 'Folders', icon: 'folder' },
-		{ href: '/favorites', label: 'Favorites', icon: 'heart' },
+		{ href: '/files', label: 'Files', icon: 'folder' },
 		{ href: '/search', label: 'Search', icon: 'search' },
-		{ href: '/files', label: 'Files', icon: 'hard-drive' },
+		{ href: '/favorites', label: 'Favorites', icon: 'heart' },
 		{ href: '/shares', label: 'Shared links', icon: 'link' },
 		{ href: '/trash', label: 'Trash', icon: 'trash' },
 		{ href: '/settings', label: 'Settings', icon: 'settings' }
 	];
-	const tabs = ['/', '/albums', '/folders', '/files'];
+	const tabs = ['/', '/albums', '/files', '/search'];
 	const bottom = nav.filter((n) => tabs.includes(n.href));
 	const more = nav.filter((n) => !tabs.includes(n.href));
 

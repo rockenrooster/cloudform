@@ -179,7 +179,9 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | Method | Path | Body → Response |
 | --- | --- | --- |
 | GET | `/api/v1/files?library_id=&path=` | → `FileListing` |
-| GET | `/api/v1/files/download?library_id=&path=` | → file (attachment) |
+| GET | `/api/v1/files/download?library_id=&path=&inline=1` | → file: an attachment, or with `inline=1` shown in the tab when that's safe (pictures but not SVG, video, audio, PDF; text kinds as `text/plain`), sandboxed by its Content-Security-Policy except PDFs |
+| GET | `/api/v1/files/thumb?library_id=&path=&size=&v=` | → image of a photo or video anywhere in a library (Files libraries aren't scanned): made on first request, cached by path, size and time; `v` is the file's time so a changed file gets a new URL |
+| GET | `/api/v1/files/zip?library_id=&path=&names=` | → a zip of the folder `path`, or of the `names` in it (one a line); subfolders included, Cloudform's own folder never |
 | POST | `/api/v1/files/mkdir` | `MkdirRequest` → 204 |
 | POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
 | POST | `/api/v1/files/move` | `MoveRequest` → 204 |
@@ -204,7 +206,10 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 
 Public share pages are rendered by the server (no SvelteKit): `/s/{token}` (page with Open Graph tags),
 `/s/{token}/unlock` (POST form: password), `/s/{token}/t/{uid}` thumb, `/s/{token}/p/{uid}?size=` preview,
-`/s/{token}/o/{uid}` original, `/s/{token}/zip` download all.
+`/s/{token}/o/{uid}` original, `/s/{token}/zip` download all. A folder link into a Files library is a
+file list instead: `/s/{token}?p=sub` opens a subfolder, `/s/{token}/f?p=` a file (in the tab when
+safe), `/s/{token}/ft?p=&size=` a picture of a photo or video, `/s/{token}/zip?p=` a subfolder's zip.
+`p` is relative to the shared folder and can't leave it.
 
 ## Music sync for Trueform
 

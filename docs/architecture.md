@@ -98,6 +98,23 @@ press in the phone's Folders; `linked_folders`): its subfolders open as sub-albu
 renamed, filled, converted or dissolved from there (the same holds for every sub-album), so
 removing it only takes it out of Albums. Album ids are `c<id>` and `f<library>:<dir>`.
 
+## Library kinds
+
+A library is one of three kinds (`libraries.kind`). **Photos** libraries are scanned into the
+gallery: the timeline, search, albums, memories, and phone backups land in them. **Files** libraries
+hold any files and are never scanned: nothing in them shows in Photos, and phones never back up into
+them. **Music** libraries are for Trueform phones (Music sync below). Settings → Libraries asks Photos
+or Files when a folder is added.
+
+Files is the one place to browse folders, on the web and the phone: every library you can see, as
+folders. A folder shows its subfolders, then its photos and videos, then its other files; mostly
+documents opens as a list. In a photo library the photos the gallery knows open in its viewer; in a
+Files library pictures are drawn on request (`/files/thumb`, cached under the cache's `files` folder,
+trimmed hourly to a quarter of the preview space). Opening a file shows it in the tab only when that's
+safe (`media::served_type`): pictures but not SVG, video, audio, PDF, and text kinds as plain text,
+sandboxed; HTML and everything else downloads. A folder link from a Files library opens as a file list
+with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform.
+
 ## Who sees what
 
 A library in no group is seen by admins and by the accounts it's ticked for (Settings → Users). A

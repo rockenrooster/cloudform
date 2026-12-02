@@ -38,6 +38,8 @@ pub fn public_routes() -> Router<Arc<App>> {
         .route("/s/{token}/p/{uid}", get(s_preview))
         .route("/s/{token}/o/{uid}", get(s_original))
         .route("/s/{token}/file", get(s_file))
+        .route("/s/{token}/f", get(s_folder_file))
+        .route("/s/{token}/ft", get(s_folder_picture))
         .route("/s/{token}/zip", get(s_zip))
         .route("/_cf/{asset}", get(asset))
 }
@@ -216,6 +218,20 @@ async fn share_info(
             let items = share_items(app, s, &owner).await.unwrap_or_default();
             let c = if matches!(s.target, ShareTarget::File { .. }) {
                 1
+            } else if let Some((lib, dir)) = files_folder(app, s).await? {
+                // A Files folder: what's in it at the top.
+                safe_join(&lib.path, &dir)
+                    .ok()
+                    .and_then(|p| std::fs::read_dir(p).ok())
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| {
+                                !(dir.is_empty()
+                                    && e.file_name().eq_ignore_ascii_case(library::INTERNAL))
+                            })
+                            .count() as u64
+                    })
+                    .unwrap_or(0)
             } else {
                 items.len() as u64
             };
@@ -620,10 +636,198 @@ async fn gate(app: &Arc<App>, token: &str, headers: &HeaderMap) -> ApiResult<Gat
     Ok(Gate::Open(s, owner))
 }
 
+/// A place inside a shared Files folder, relative to the folder.
+#[derive(Deserialize, Default)]
+struct InQ {
+    #[serde(default)]
+    p: String,
+    size: Option<u32>,
+}
+
+/// A Folder link into a Files library: browsed as files (photo libraries show a gallery).
+async fn files_folder(app: &Arc<App>, s: &Share) -> ApiResult<Option<(library::Library, String)>> {
+    let ShareTarget::Folder { library_id, dir } = &s.target else {
+        return Ok(None);
+    };
+    let lib_id = *library_id;
+    let lib = app.state.read(move |c| library::load(c, lib_id)).await?;
+    Ok(lib
+        .filter(|l| l.kind == library::Kind::Files)
+        .map(|l| (l, library::norm_rel(dir))))
+}
+
+/// `sub` (inside the shared folder `dir`) as a path in the library.
+fn inside(dir: &str, sub: &str) -> String {
+    let sub = library::norm_rel(sub);
+    match (dir.is_empty(), sub.is_empty()) {
+        (_, true) => dir.to_string(),
+        (true, false) => sub,
+        (false, false) => format!("{dir}/{sub}"),
+    }
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+async fn folder_listing(
+    app: &Arc<App>,
+    s: &Share,
+    lib: &library::Library,
+    dir: &str,
+    sub: &str,
+) -> ApiResult<Response> {
+    let sub = library::norm_rel(sub);
+    let here = safe_join(&lib.path, &inside(dir, &sub))?;
+    let rd = std::fs::read_dir(&here)
+        .map_err(|_| AppError::not_found("That folder isn't in this link anymore."))?;
+    let at_root = dir.is_empty() && sub.is_empty();
+    let mut rows: Vec<(bool, String, u64, i64)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if at_root && name.eq_ignore_ascii_case(library::INTERNAL) {
+                return None;
+            }
+            let md = e.metadata().ok()?;
+            Some((md.is_dir(), name, md.len(), crate::fsutil::mtime_ms(&md)))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+    });
+    let t = &s.token;
+    let entries = rows
+        .into_iter()
+        .map(|(is_dir, name, len, mtime)| {
+            let rel = if sub.is_empty() {
+                name.clone()
+            } else {
+                format!("{sub}/{name}")
+            };
+            let picture = !is_dir && cf_media::kind_for(std::path::Path::new(&name)).is_some();
+            let href = if is_dir {
+                Some(format!("/s/{t}?p={}", enc(&rel)))
+            } else if s.allow_download {
+                Some(format!("/s/{t}/f?p={}", enc(&rel)))
+            } else if picture {
+                Some(format!("/s/{t}/ft?p={}&size=1600&v={mtime}", enc(&rel)))
+            } else {
+                None
+            };
+            templates::FolderEntry {
+                size: if is_dir {
+                    String::new()
+                } else {
+                    templates::human_size(len)
+                },
+                open: !is_dir && href.is_some(),
+                thumb: picture.then(|| format!("/s/{t}/ft?p={}&v={mtime}", enc(&rel))),
+                href,
+                dir: is_dir,
+                name,
+            }
+        })
+        .collect();
+    let mut crumbs = vec![];
+    if !sub.is_empty() {
+        crumbs.push(templates::Crumb {
+            name: s.title.clone(),
+            href: format!("/s/{t}"),
+        });
+        let parts: Vec<&str> = sub.split('/').collect();
+        for i in 0..parts.len() - 1 {
+            crumbs.push(templates::Crumb {
+                name: parts[i].to_string(),
+                href: format!("/s/{t}?p={}", enc(&parts[..=i].join("/"))),
+            });
+        }
+    }
+    let heading = sub
+        .rsplit('/')
+        .next()
+        .filter(|x| !x.is_empty())
+        .unwrap_or(&s.title)
+        .to_string();
+    let server = app.settings().server_name;
+    let html = templates::folder_page(templates::FolderPage {
+        heading: &heading,
+        crumbs,
+        entries,
+        allow_download: s.allow_download,
+        zip: if sub.is_empty() {
+            format!("/s/{t}/zip")
+        } else {
+            format!("/s/{t}/zip?p={}", enc(&sub))
+        },
+        server: &server,
+    });
+    Ok(private_headers(Html(html).into_response()))
+}
+
+/// A file inside a shared Files folder: shown in the tab when that's safe, else downloaded.
+async fn s_folder_file(
+    State(app): S,
+    Path(token): Path<String>,
+    Query(q): Query<InQ>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let (s, _) = open(&app, &token, &headers).await?;
+    let Some((lib, dir)) = files_folder(&app, &s).await? else {
+        return Err(AppError::not_found("Not a folder link."));
+    };
+    if !s.allow_download {
+        return Err(AppError::forbidden(
+            "Downloads are turned off for this link.",
+        ));
+    }
+    let rel = library::norm_rel(&q.p);
+    if rel.is_empty() {
+        return Err(AppError::not_found("Pick a file."));
+    }
+    let p = safe_join(&lib.path, &inside(&dir, &rel))?;
+    if !p.is_file() {
+        return Err(AppError::not_found("That file isn't in this link anymore."));
+    }
+    if !headers.contains_key(header::RANGE) {
+        let sid = s.id;
+        app.state
+            .write(move |c| {
+                Ok(c.execute(
+                    "UPDATE shares SET downloads = downloads + 1 WHERE id = ?1",
+                    [sid],
+                )?)
+            })
+            .await?;
+    }
+    let name = rel.rsplit('/').next().unwrap_or("file").to_string();
+    Ok(private_headers(
+        media::serve_original(&p, &headers, false, &name).await,
+    ))
+}
+
+/// A picture of a photo or video inside a shared Files folder.
+async fn s_folder_picture(
+    State(app): S,
+    Path(token): Path<String>,
+    Query(q): Query<InQ>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let (s, _) = open(&app, &token, &headers).await?;
+    let Some((lib, dir)) = files_folder(&app, &s).await? else {
+        return Err(AppError::not_found("Not a folder link."));
+    };
+    let r =
+        crate::files::file_picture(&app, &lib, &inside(&dir, &q.p), q.size.unwrap_or(360)).await?;
+    Ok(private_headers(r))
+}
+
 async fn page(
     State(app): S,
     ClientInfo(client): ClientInfo,
     Path(token): Path<String>,
+    Query(q): Query<InQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let (s, owner) = match gate(&app, &token, &headers).await? {
@@ -636,9 +840,16 @@ async fn page(
         Gate::Closed(r) => return Ok(r),
     };
     let sid = s.id;
-    app.state
-        .write(move |c| Ok(c.execute("UPDATE shares SET views = views + 1 WHERE id = ?1", [sid])?))
-        .await?;
+    if q.p.is_empty() {
+        app.state
+            .write(move |c| {
+                Ok(c.execute("UPDATE shares SET views = views + 1 WHERE id = ?1", [sid])?)
+            })
+            .await?;
+    }
+    if let Some((lib, dir)) = files_folder(&app, &s).await? {
+        return folder_listing(&app, &s, &lib, &dir, &q.p).await;
+    }
     let base = net::base_url(&app, &headers, &client);
     let server = app.settings().server_name;
     if let ShareTarget::File { library_id, path } = &s.target {
@@ -874,6 +1085,7 @@ async fn s_file(
 async fn s_zip(
     State(app): S,
     Path(token): Path<String>,
+    Query(q): Query<InQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let (s, owner) = open(&app, &token, &headers).await?;
@@ -882,6 +1094,29 @@ async fn s_zip(
             "Downloads are turned off for this link.",
         ));
     }
+    if let Some((lib, dir)) = files_folder(&app, &s).await? {
+        let here = inside(&dir, &q.p);
+        let title = here
+            .rsplit('/')
+            .next()
+            .filter(|x| !x.is_empty() && !q.p.is_empty())
+            .unwrap_or(&s.title)
+            .to_string();
+        let root = lib.path.clone();
+        let files = tokio::task::spawn_blocking(move || crate::files::zip_list(&root, &here, &[]))
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))??;
+        let sid = s.id;
+        app.state
+            .write(move |c| {
+                Ok(c.execute(
+                    "UPDATE shares SET downloads = downloads + 1 WHERE id = ?1",
+                    [sid],
+                )?)
+            })
+            .await?;
+        return Ok(private_headers(zip_response(files, false, &title)?));
+    }
     let items = share_items(&app, &s, &owner).await?;
     let libs: Vec<library::Library> = app.state.read(library::all).await?;
     let mut files = vec![];
@@ -889,7 +1124,8 @@ async fn s_zip(
         if let Some(lib) = libs.iter().find(|l| l.id == it.library_id)
             && let Ok(p) = safe_join(&lib.path, &it.path)
         {
-            files.push(p);
+            let name = it.path.rsplit('/').next().unwrap_or("file").to_string();
+            files.push((p, name));
         }
     }
     let sid = s.id;
@@ -901,26 +1137,84 @@ async fn s_zip(
             )?)
         })
         .await?;
-    let strip = !s.show_location;
+    let r = zip_response(files, !s.show_location, &s.title)?;
+    Ok(private_headers(r))
+}
+
+/// A zip of `files` (each with its name inside the zip, subfolders as `a/b.txt`), streamed as it's
+/// written: stored, not recompressed. Named `title.zip`.
+pub(crate) fn zip_response(
+    files: Vec<(std::path::PathBuf, String)>,
+    strip_gps: bool,
+    title: &str,
+) -> ApiResult<Response> {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(8);
     tokio::task::spawn_blocking(move || {
         let w = ChannelWriter {
             tx: tx.clone(),
             buf: Vec::with_capacity(256 * 1024),
         };
-        if let Err(e) = write_zip(w, &files, strip) {
+        if let Err(e) = write_zip(w, &files, strip_gps) {
             let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
         }
     });
     let stream =
         futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) });
-    let name = format!("{}.zip", library::sanitize_name(&s.title));
-    let r = Response::builder()
+    let name = format!("{}.zip", library::sanitize_name(title));
+    Response::builder()
         .header(header::CONTENT_TYPE, "application/zip")
         .header(header::CONTENT_DISPOSITION, media::disposition(true, &name))
         .body(Body::from_stream(stream))
-        .map_err(|e| AppError::internal(e.to_string()))?;
-    Ok(private_headers(r))
+        .map_err(|e| AppError::internal(e.to_string()))
+}
+
+/// `p` after Cloudform moved `from` to `to` (a file or folder in the same library), if `p` is it
+/// or inside it.
+fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
+    if p == from {
+        return Some(to.to_string());
+    }
+    let rest = p.strip_prefix(from)?.strip_prefix('/')?;
+    Some(format!("{to}/{rest}"))
+}
+
+/// Links to a folder or file follow it when it's renamed or moved in Cloudform.
+pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> ApiResult<()> {
+    let (from, to) = (from.to_string(), to.to_string());
+    if from.is_empty() {
+        return Ok(());
+    }
+    app.state
+        .write(move |c| {
+            let rows: Vec<(i64, String)> = {
+                let mut st = c.prepare("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for (id, t) in rows {
+                let Ok(mut target) = serde_json::from_str::<ShareTarget>(&t) else {
+                    continue;
+                };
+                let changed = match &mut target {
+                    ShareTarget::Folder { library_id, dir } if *library_id == lib_id => {
+                        moved_path(dir, &from, &to).map(|d| *dir = d)
+                    }
+                    ShareTarget::File { library_id, path } if *library_id == lib_id => {
+                        moved_path(path, &from, &to).map(|p| *path = p)
+                    }
+                    _ => None,
+                };
+                if changed.is_some() {
+                    c.execute(
+                        "UPDATE shares SET target = ?2 WHERE id = ?1",
+                        params![id, serde_json::to_string(&target)?],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(())
 }
 
 trait ReadSeek: std::io::Read + std::io::Seek {}
@@ -952,13 +1246,13 @@ impl Write for ChannelWriter {
 
 fn write_zip(
     w: ChannelWriter,
-    files: &[std::path::PathBuf],
+    files: &[(std::path::PathBuf, String)],
     strip_gps: bool,
 ) -> anyhow::Result<()> {
     use zip::write::SimpleFileOptions;
     let mut z = zip::ZipWriter::new_stream(w);
     let mut used = std::collections::HashSet::new();
-    for p in files {
+    for (p, name) in files {
         let Ok(md) = std::fs::metadata(p) else {
             continue;
         };
@@ -971,14 +1265,10 @@ fn write_zip(
             },
             Err(_) => continue,
         };
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "file".into());
         let mut entry = name.clone();
         let mut n = 2;
         while !used.insert(entry.to_lowercase()) {
-            let (stem, ext) = library::split_ext(&name);
+            let (stem, ext) = library::split_ext(name);
             entry = format!("{stem} ({n}){ext}");
             n += 1;
         }
@@ -1026,4 +1316,27 @@ async fn asset(Path(asset): Path<String>) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn links_follow_what_moved_and_nothing_else() {
+        use super::moved_path as m;
+        assert_eq!(m("Trip", "Trip", "2026/Trip").as_deref(), Some("2026/Trip"));
+        assert_eq!(
+            m("Trip/Day 1", "Trip", "Holiday").as_deref(),
+            Some("Holiday/Day 1")
+        );
+        assert_eq!(m("Trips", "Trip", "Holiday"), None);
+        assert_eq!(m("Other/Trip", "Trip", "Holiday"), None);
+    }
+
+    #[test]
+    fn places_inside_a_shared_folder_stay_inside_it() {
+        assert_eq!(super::inside("Docs", ""), "Docs");
+        assert_eq!(super::inside("Docs", "a/b"), "Docs/a/b");
+        assert_eq!(super::inside("", "a"), "a");
+        assert_eq!(super::inside("Docs", "/a//b/"), "Docs/a/b");
+    }
 }

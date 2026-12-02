@@ -371,6 +371,49 @@ curl -sf "${C[@]}" "$S/api/v1/albums" | J "assert not any(a['id']=='f1:Mission p
 [[ -f "$MP/Trip A/MP_A.jpg" && -f "$MP/Trip B/MP_B.jpg" && -f "$MP/MP_top.jpg" ]] || fail "taking it out of Albums must not touch the files"
 pass "any folder in Albums as it is, subfolders as sub-albums; never renamed, moved or dissolved from there"
 
+# Files libraries: any files, never scanned into Photos, never a backup destination. Pictures are
+# drawn on request; risky types only ever download; zips and folder links take subfolders along,
+# and links follow a folder that's renamed in Cloudform.
+FL="$WORK/files"
+mkdir -p "$FL/Docs/Taxes" "$FL/Trip"
+cp "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$FL/Trip/FILES_ONLY_beach.jpg"
+printf 'notes' >"$FL/Docs/notes.txt"
+printf 'a,b' >"$FL/Docs/Taxes/2025.csv"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' >"$FL/Docs/evil.svg"
+FLIB=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/libraries" \
+  -d "$(python -c "import json,os,sys; print(json.dumps({'name':'Family files','path':os.path.abspath(sys.argv[1]),'writable':True,'files':True}))" "$FL")" \
+  | J "assert d['kind']=='files', d; print(d['id'])" | tr -d '\r') || fail "add a Files library"
+sleep 3
+curl -sf "${C[@]}" "$S/api/v1/search?q=FILES_ONLY" | J "assert d['items']==[], d['items']" || fail "a Files library's photos must stay out of Photos"
+curl -sf "${C[@]}" "$S/api/v1/me" | J "assert any(l['id']==$FLIB and l['kind']=='files' for l in d['libraries'])" || fail "Files libraries are listed with their kind"
+DEV=$(curl -sf "${C[@]}" "$S/api/v1/devices" | J "print(d[0]['id'])" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/devices/$DEV" -d "{\"dest_library_id\":$FLIB}") == 400 ]] \
+  || fail "a Files library must not be a backup destination"
+[[ $(curl -s -o /dev/null -w "%{http_code} %{content_type}" "${C[@]}" "$S/api/v1/files/thumb?library_id=$FLIB&path=Trip/FILES_ONLY_beach.jpg") == "200 image/"* ]] \
+  || fail "a Files library's photo gets a picture"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/files/thumb?library_id=$FLIB&path=Docs/notes.txt") == 404 ]] || fail "a document has no picture"
+curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/evil.svg&inline=1" | grep -qi "content-disposition: attachment" \
+  || fail "an SVG must only ever download"
+H=$(curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/notes.txt&inline=1")
+echo "$H" | grep -qi "content-type: text/plain" && echo "$H" | grep -qi "content-security-policy: sandbox" && echo "$H" | grep -qi "content-disposition: inline" \
+  || fail "text opens in the tab as plain text, sandboxed: $H"
+curl -sf "${C[@]}" -o "$WORK/files.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=" || fail "zip the library"
+python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Docs/Taxes/2025.csv','Docs/evil.svg','Docs/notes.txt','Trip/FILES_ONLY_beach.jpg'], n" "$WORK/files.zip" \
+  || fail "the zip holds every file and none of Cloudform's own"
+curl -sf "${C[@]}" -o "$WORK/files2.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=Docs&names=Taxes%0Anotes.txt" || fail "zip a pick"
+python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Taxes/2025.csv','notes.txt'], n" "$WORK/files2.zip" || fail "a picked zip"
+FTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Docs\"}}" | J "assert d['count']==3, d; print(d['token'])" | tr -d '\r') \
+  || fail "share a Files folder"
+curl -sf "$S/s/$FTOK" | grep -q 'notes.txt' || fail "a shared Files folder lists its files"
+curl -sf "$S/s/$FTOK?p=Taxes" | grep -q '2025.csv' || fail "a shared Files folder opens its subfolders"
+[[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "a shared Files folder gives its files"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=../Trip/FILES_ONLY_beach.jpg") == 400 ]] || fail "a shared folder must not give what's outside it"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":$FLIB,\"path\":\"Docs\",\"new_name\":\"Papers\"}" >/dev/null || fail "rename the shared folder"
+[[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "the link should follow its renamed folder"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/files?library_id=$FLIB") == 404 ]] || fail "a Files library nobody gave kid must stay hidden"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/admin/libraries/$FLIB") == 204 ]] && [[ -f "$FL/Papers/notes.txt" ]]   || fail "removing a Files library leaves its files where they are"
+pass "Files libraries: never in Photos or backups; pictures, safe opening, zips, folder links that follow renames"
+
 # Groups: a group's folders are seen only by its members, admins included; members' phones back up
 # into the group's folder. Admins still manage every library in Settings.
 GROUP() { curl -s -o "$WORK/group.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X "$1" "$S/api/v1/admin/groups$2" -d "$3"; }

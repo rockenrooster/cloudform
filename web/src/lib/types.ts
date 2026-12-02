@@ -120,6 +120,8 @@ export interface NewLibrary {
 	writable: boolean;
 	/** A music library for Trueform phones: never shown in Photos. */
 	music?: boolean;
+	/** A Files library: any files, never scanned into Photos, never a backup destination. */
+	files?: boolean;
 }
 
 export interface SetupRequest {
@@ -269,6 +271,8 @@ export interface LibraryInfo {
 	tracked_by_path?: boolean | null;
 	/** The groups it's in (only their members see it). Sent to admins only. */
 	group_ids?: number[];
+	/** `photos` (scanned into Photos) or `files` (any files, never in Photos). Older servers: empty. */
+	kind?: 'photos' | 'files' | '';
 }
 
 export interface LibraryPatch {
