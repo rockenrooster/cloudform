@@ -65,6 +65,9 @@ object Tokens {
         val bodySize = 15.sp
         val bodyLine = 22.sp
         const val bodyWeight = 400
+        val supportSize = 14.sp
+        val supportLine = 20.sp
+        const val supportWeight = 400
         val labelSize = 13.sp
         val labelLine = 18.sp
         const val labelWeight = 550

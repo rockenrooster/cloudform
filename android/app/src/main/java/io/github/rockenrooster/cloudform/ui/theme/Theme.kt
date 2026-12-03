@@ -73,13 +73,15 @@ private val typography = Tokens.Type.run {
     val headline = style(headlineSize, headlineLine, headlineWeight)
     val title = style(titleSize, titleLine, titleWeight)
     val body = style(bodySize, bodyLine, bodyWeight)
+    // One step under body: a list row's second line, read as support to its first.
+    val support = style(supportSize, supportLine, supportWeight)
     val label = style(labelSize, labelLine, labelWeight)
     val caption = style(captionSize, captionLine, captionWeight)
     Typography(
         displayLarge = display, displayMedium = display, displaySmall = display,
         headlineLarge = headline, headlineMedium = headline, headlineSmall = headline,
         titleLarge = title, titleMedium = title.copy(fontSize = bodySize, lineHeight = bodyLine), titleSmall = label,
-        bodyLarge = body, bodyMedium = body, bodySmall = caption,
+        bodyLarge = body, bodyMedium = support, bodySmall = caption,
         labelLarge = label, labelMedium = label, labelSmall = caption,
     )
 }
