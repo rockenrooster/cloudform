@@ -25,6 +25,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -36,19 +42,46 @@ import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
 import kotlinx.coroutines.delay
 
+/** A film's sound: other apps' music pauses while it plays, and it pauses for a call. */
+val MovieAudio: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
+
 /**
  * A player for a video on the PC, prepared. It streams through the app's HTTP client, which adds the
  * device token (only for an address known to be the PC) and follows a failover; seeking uses Range.
+ * With [focus] it takes the sound over from other apps while it plays (off for a muted memory);
+ * pulling out headphones pauses it.
  */
 @OptIn(UnstableApi::class)
-fun pcPlayer(ctx: Context, url: String): ExoPlayer =
+fun pcPlayer(ctx: Context, url: String, focus: Boolean = true): ExoPlayer =
     ExoPlayer.Builder(ctx)
         .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(ctx.graph.http)))
+        .setAudioAttributes(MovieAudio, focus)
+        .setHandleAudioBecomingNoisy(true)
         .build()
         .apply {
             setMediaItem(MediaItem.fromUri(url))
             prepare()
         }
+
+/**
+ * A playing [pcPlayer] for [url] while this is on screen (a new one when [key] changes): released
+ * with it, and paused when the app leaves the screen, so nothing plays on behind the user's back.
+ */
+@Composable
+fun rememberPcPlayer(key: Any, url: String): ExoPlayer {
+    val ctx = LocalContext.current
+    val player = remember(key) { pcPlayer(ctx, url).apply { playWhenReady = true } }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(player, owner) {
+        val leave = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) player.pause() }
+        owner.lifecycle.addObserver(leave)
+        onDispose {
+            owner.lifecycle.removeObserver(leave)
+            player.release()
+        }
+    }
+    return player
+}
 
 /**
  * The player's own bar behind the time and settings (Media3's exo_bottom_bar_background). A row of

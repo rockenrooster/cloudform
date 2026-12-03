@@ -72,6 +72,7 @@ import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
+import io.github.rockenrooster.cloudform.ui.viewer.MovieAudio
 import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.graph
@@ -290,7 +291,8 @@ private fun Backdrop(item: MediaItem, server: String) {
 private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted: Boolean, progress: Animatable<Float, *>?, onEnded: () -> Unit) {
     val ctx = LocalContext.current
     val ended by rememberUpdatedState(onEnded)
-    val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid)) }
+    // Muted at first: it leaves the user's music alone until the sound is turned on.
+    val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid), focus = false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -306,7 +308,10 @@ private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted
         }
     }
     LaunchedEffect(running) { player.playWhenReady = running }
-    LaunchedEffect(muted) { player.volume = if (muted) 0f else 1f }
+    LaunchedEffect(muted) {
+        player.volume = if (muted) 0f else 1f
+        player.setAudioAttributes(MovieAudio, !muted)
+    }
     if (progress != null) {
         LaunchedEffect(player) {
             while (true) {

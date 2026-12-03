@@ -115,7 +115,7 @@ import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
-import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
+import io.github.rockenrooster.cloudform.ui.viewer.rememberPcPlayer
 import io.github.rockenrooster.cloudform.ui.ChoiceChip
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.LocalSnack
@@ -999,8 +999,7 @@ private fun CloudViewer(
                     AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size), e.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                     TvVideo(tv!!, row)
                 } else if (isVideo(e.name) && pager.currentPage == i) {
-                    val player = remember(path) { pcPlayer(ctx, Cloud.fileUrl(server, lib, path, inline = true)).apply { playWhenReady = true } }
-                    DisposableEffect(player) { onDispose { player.release() } }
+                    val player = rememberPcPlayer(path, Cloud.fileUrl(server, lib, path, inline = true))
                     VideoSurface(player, rowHeight = row, description = e.name, shown = bars, onShown = { bars = it }, hold = menu)
                 } else if (isVideo(e.name)) {
                     AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size), e.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())

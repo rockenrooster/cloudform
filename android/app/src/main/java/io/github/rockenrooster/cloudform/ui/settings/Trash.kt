@@ -71,7 +71,7 @@ import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
-import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
+import io.github.rockenrooster.cloudform.ui.viewer.rememberPcPlayer
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
 import io.github.rockenrooster.cloudform.data.plain
@@ -268,8 +268,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
 @Composable
 private fun TrashVideo(url: String, row: Int, bars: Boolean, onBars: (Boolean) -> Unit) {
     val ctx = LocalContext.current
-    val player = remember(url) { pcPlayer(ctx, url).apply { playWhenReady = true } }
-    DisposableEffect(player) { onDispose { player.release() } }
+    val player = rememberPcPlayer(url, url)
     // Centered on the screen; only the time bar is lifted, onto the Restore row below it.
     VideoSurface(player, rowHeight = row, shown = bars, onShown = onBars)
 }

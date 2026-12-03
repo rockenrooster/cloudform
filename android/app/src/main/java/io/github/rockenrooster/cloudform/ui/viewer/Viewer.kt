@@ -688,8 +688,7 @@ private fun VideoPage(
             TvVideo(tv, actions)
             return@Box
         }
-        val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid)).apply { playWhenReady = true } }
-        DisposableEffect(player) { onDispose { player.release() } }
+        val player = rememberPcPlayer(item.uid, originalUrl(server, item.uid))
         // Centered like its thumbnail; only the time bar is lifted, onto the viewer's action row.
         VideoSurface(player, rowHeight = actions, description = describe(item), shown = chrome, onShown = onChrome, hold = hold)
     }
