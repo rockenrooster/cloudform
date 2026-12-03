@@ -202,7 +202,7 @@ private fun MemoryStory(
             )
         },
     ) {
-        Crossfade(targetState = index, animationSpec = tween(250), label = "memory") { i ->
+        Crossfade(targetState = index, animationSpec = tween(STORY_FADE_MS), label = "memory") { i ->
             val shown = m.items[i.coerceIn(0, m.items.lastIndex)]
             if (shown.isVideo) {
                 MemoryVideo(shown, server, running = running && i == index, muted = muted, progress = progress.takeIf { i == index }, onEnded = ::next)
@@ -211,7 +211,7 @@ private fun MemoryStory(
             }
         }
         // The bars and the title; held down, they step aside (only after a moment, so taps don't flicker them).
-        val chrome by animateFloatAsState(if (held) 0f else 1f, if (held) tween(200, delayMillis = 200) else tween(150), label = "chrome")
+        val chrome by animateFloatAsState(if (held) 0f else 1f, if (held) tween(HELD_HIDE_MS, delayMillis = HELD_HIDE_MS) else tween(HELD_SHOW_MS), label = "chrome")
         Column(
             Modifier.fillMaxWidth().alpha(chrome)
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
@@ -286,6 +286,13 @@ private fun Backdrop(item: MediaItem, server: String) {
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
 }
 
+
+/** One memory picture fading into the next. */
+private const val STORY_FADE_MS = 250
+
+/** Held down, the bars step aside after a moment (taps don't flicker them), and come back quicker. */
+private const val HELD_HIDE_MS = 200
+private const val HELD_SHOW_MS = 150
 /** A video, played from the PC (sound off until asked); its bar follows the playback, and its end moves on. */
 @Composable
 private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted: Boolean, progress: Animatable<Float, *>?, onEnded: () -> Unit) {

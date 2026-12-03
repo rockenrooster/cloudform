@@ -498,6 +498,9 @@ fun AppMark(size: Dp, modifier: Modifier = Modifier) {
 /** Fills the parent width; used for full-width buttons. */
 val FullWidth = Modifier.fillMaxWidth()
 
+/** How long a destructive button stays disarmed before it can be pressed (no accidental double tap). */
+private const val ARM_MS = 1000
+
 /**
  * Confirms something that deletes or ends. Cancel is the safe side; the red button works only once
  * the bar under the text has filled (a second), so a double tap or a stray touch can't confirm.
@@ -511,7 +514,7 @@ fun DangerConfirm(
     onDismiss: () -> Unit,
 ) {
     val arm = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { arm.animateTo(1f, tween(1000, easing = LinearEasing)) }
+    LaunchedEffect(Unit) { arm.animateTo(1f, tween(ARM_MS, easing = LinearEasing)) }
     val armed = arm.value >= 1f
     AlertDialog(
         onDismissRequest = onDismiss,

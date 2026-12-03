@@ -105,6 +105,8 @@ object Tokens {
         const val fast = 60
         const val base = 100
         const val slow = 160
+        /** A screen sliding in or out. */
+        const val page = 280
         val easeStandard = floatArrayOf(0.20f, 0.00f, 0.00f, 1.00f)
         val easeEmphasized = floatArrayOf(0.30f, 0.00f, 0.00f, 1.00f)
         val easeExit = floatArrayOf(0.30f, 0.00f, 1.00f, 1.00f)

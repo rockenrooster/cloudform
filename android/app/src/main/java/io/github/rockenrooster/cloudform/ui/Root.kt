@@ -139,7 +139,14 @@ private val tabRoutes = tabs.map { it.route }.toSet()
 
 // Moving between tabs: a quick fade through. Into a screen and back: a short slide with a fade, which
 // the predictive back gesture plays by hand.
-private const val PushMs = 280
+/** Between tabs, Material's fade through: the old screen goes quickly, the new one comes just after. */
+private const val TabOutMs = 80
+private const val TabInMs = 200
+
+/** A pushed screen's fade, under its slide (Tokens.Motion.page). */
+private const val PushInMs = 200
+private const val PushInDelayMs = 60
+private const val PushOutMs = 120
 private val Emphasized = Tokens.Motion.easeEmphasized.let { CubicBezierEasing(it[0], it[1], it[2], it[3]) }
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.betweenTabs() =
@@ -227,20 +234,20 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                             nav,
                             startDestination = "photos",
                             enterTransition = {
-                                if (betweenTabs()) fadeIn(tween(200, delayMillis = 80)) + scaleIn(tween(200, delayMillis = 80), initialScale = 0.98f)
-                                else slideInHorizontally(tween(PushMs, easing = Emphasized)) { it / 8 } + fadeIn(tween(200, delayMillis = 60))
+                                if (betweenTabs()) fadeIn(tween(TabInMs, delayMillis = TabOutMs)) + scaleIn(tween(TabInMs, delayMillis = TabOutMs), initialScale = 0.98f)
+                                else slideInHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { it / 8 } + fadeIn(tween(PushInMs, delayMillis = PushInDelayMs))
                             },
                             exitTransition = {
-                                if (betweenTabs()) fadeOut(tween(80))
-                                else slideOutHorizontally(tween(PushMs, easing = Emphasized)) { -it / 8 } + fadeOut(tween(120))
+                                if (betweenTabs()) fadeOut(tween(TabOutMs))
+                                else slideOutHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { -it / 8 } + fadeOut(tween(PushOutMs))
                             },
                             popEnterTransition = {
-                                if (betweenTabs()) fadeIn(tween(200, delayMillis = 80))
-                                else slideInHorizontally(tween(PushMs, easing = Emphasized)) { -it / 8 } + fadeIn(tween(200, delayMillis = 60))
+                                if (betweenTabs()) fadeIn(tween(TabInMs, delayMillis = TabOutMs))
+                                else slideInHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { -it / 8 } + fadeIn(tween(PushInMs, delayMillis = PushInDelayMs))
                             },
                             popExitTransition = {
-                                if (betweenTabs()) fadeOut(tween(80))
-                                else slideOutHorizontally(tween(PushMs, easing = Emphasized)) { it / 8 } + fadeOut(tween(120))
+                                if (betweenTabs()) fadeOut(tween(TabOutMs))
+                                else slideOutHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { it / 8 } + fadeOut(tween(PushOutMs))
                             },
                         ) {
                             screen("photos") { PhotosScreen(padding) }

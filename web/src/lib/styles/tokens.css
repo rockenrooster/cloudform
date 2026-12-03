@@ -41,6 +41,7 @@
   --m-fast: 60ms;
   --m-base: 100ms;
   --m-slow: 160ms;
+  --m-page: 280ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
   --ease-exit: cubic-bezier(0.3, 0, 1, 1);
@@ -144,5 +145,6 @@
     --m-fast: 0ms;
     --m-base: 0ms;
     --m-slow: 0ms;
+    --m-page: 0ms;
   }
 }

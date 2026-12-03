@@ -33,6 +33,7 @@ const shared = [
   `  --m-fast: ${t.motion.fast}ms;`,
   `  --m-base: ${t.motion.base}ms;`,
   `  --m-slow: ${t.motion.slow}ms;`,
+  `  --m-page: ${t.motion.page}ms;`,
   `  --ease-standard: cubic-bezier(${t.motion.easeStandard.join(', ')});`,
   `  --ease-emphasized: cubic-bezier(${t.motion.easeEmphasized.join(', ')});`,
   `  --ease-exit: cubic-bezier(${t.motion.easeExit.join(', ')});`,
@@ -65,6 +66,7 @@ ${colorVars('dark')}
     --m-fast: 0ms;
     --m-base: 0ms;
     --m-slow: 0ms;
+    --m-page: 0ms;
   }
 }
 `;
@@ -122,6 +124,8 @@ ${Object.entries(t.radius).map(([k, v]) => `        val ${k} = ${v}.dp`).join('\
         const val fast = ${t.motion.fast}
         const val base = ${t.motion.base}
         const val slow = ${t.motion.slow}
+        /** A screen sliding in or out. */
+        const val page = ${t.motion.page}
         val easeStandard = floatArrayOf(${t.motion.easeStandard.map((n) => n.toFixed(2) + 'f').join(', ')})
         val easeEmphasized = floatArrayOf(${t.motion.easeEmphasized.map((n) => n.toFixed(2) + 'f').join(', ')})
         val easeExit = floatArrayOf(${t.motion.easeExit.map((n) => n.toFixed(2) + 'f').join(', ')})
