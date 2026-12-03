@@ -43,6 +43,8 @@ class Settings(context: Context) {
     var serverId by string("server_id", "")
     var serverName by string("server_name", "")
     var userName by string("user_name", "")
+    /** This phone's account is an admin (pairing, then each heartbeat): its words say "your PC" (text/Words.kt). */
+    var admin by bool("admin", false)
     var deviceId by long("device_id", 0)
     var onboarded by bool("onboarded", false)
     var signedOutReason by string("signed_out_reason", "")
@@ -90,7 +92,7 @@ class Settings(context: Context) {
     }
 
     fun clearSession() = p.edit {
-        listOf("server_url", "alt_urls", "token_enc", "server_id", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
+        listOf("server_url", "alt_urls", "token_enc", "server_id", "admin", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
             "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
     }.also { reloadAll() }
 
@@ -167,6 +169,7 @@ class Session(private val g: Graph) {
         s.tokenEncrypted = TokenCrypto.encrypt(p.token)
         s.serverName = p.serverName
         s.userName = p.userName
+        s.admin = p.isAdmin
         s.deviceId = p.deviceId
         s.signedOutReason = ""
         token = p.token

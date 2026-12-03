@@ -200,6 +200,7 @@ class BackupRunner(private val g: Graph) {
             return null
         }
         device.value = st
+        g.settings.admin = st.admin
         g.session.updateAlternates(st.altUrls)
         g.session.learnServerId()
         val s = g.settings
