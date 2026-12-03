@@ -148,6 +148,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 /**
  * What the backup is doing right now, in plain words. Shared by the status screen and the Photos top bar.
@@ -334,8 +335,7 @@ fun BackupStatusScreen() {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                 Button(enabled = idle, onClick = { started("Starting… It keeps going if you leave the app."); Scheduler.backUpNow(ctx) }) {
-                    Icon(Icons.Outlined.PlayArrow, null)
-                    Text(" Back up now")
+                    IconLabel(Icons.Outlined.PlayArrow, "Back up now")
                 }
                 val failed = queue?.failed ?: 0uL
                 if (failed > 0uL) {

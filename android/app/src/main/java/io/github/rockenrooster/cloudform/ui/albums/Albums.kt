@@ -140,6 +140,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 /** Load state for screens that need the server. */
 sealed interface Load<out T> {
@@ -204,8 +205,7 @@ fun AlbumsScreen(padding: PaddingValues) {
                 title = { Text("Albums") },
                 actions = {
                     TextButton(onClick = { nav.navigate("albums/new") }) {
-                        Icon(Icons.Outlined.Add, null)
-                        Text(" New album")
+                        IconLabel(Icons.Outlined.Add, "New album")
                     }
                 },
                 scrollBehavior = bar,
@@ -614,13 +614,11 @@ private fun AlbumHeader(a: Album, server: String, onAdd: (() -> Unit)?, onShare:
         Row(Modifier.padding(top = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
             if (onAdd != null) {
                 FilledTonalButton(onClick = onAdd) {
-                    Icon(Icons.Outlined.Add, null)
-                    Text(" Add photos")
+                    IconLabel(Icons.Outlined.Add, "Add photos")
                 }
             }
             OutlinedButton(onClick = onShare) {
-                Icon(Icons.Outlined.Share, null)
-                Text(" Share")
+                IconLabel(Icons.Outlined.Share, "Share")
             }
         }
     }

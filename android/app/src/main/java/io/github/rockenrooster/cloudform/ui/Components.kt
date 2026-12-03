@@ -102,6 +102,8 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.FilledTonalButton
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 
 /** Designed empty / error / offline state: icon, one-line title, plain-words body, optional action. */
 @Composable
@@ -306,7 +308,14 @@ fun PictureMark(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
     )
 }
 
-/** A thin banner at the top of a screen (offline, paused, warnings). */
+/** A button's icon and words, sized and spaced the way Material spaces them (no leading spaces in the words). */
+@Composable
+fun IconLabel(icon: ImageVector, text: String) {
+    Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
+    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+    Text(text)
+}
+
 /** How a [Callout] reads: news, something to see to, or something wrong. */
 enum class Tone { Info, Warning, Error }
 

@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 fun phoneFolderRoute(id: String, name: String) = "phone-folder/${Uri.encode(id)}?name=${Uri.encode(name)}"
 
@@ -128,8 +129,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                             TextButton(onClick = { asking = false }) { Text("Stop backing up") }
                         } else {
                             TextButton(enabled = list.isNotEmpty(), onClick = { asking = true }) {
-                                Icon(Icons.Outlined.CloudUpload, null)
-                                Text(" Back up folder")
+                                IconLabel(Icons.Outlined.CloudUpload, "Back up folder")
                             }
                         }
                     },

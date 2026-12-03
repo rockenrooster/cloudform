@@ -62,6 +62,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, "30 days" to 30L)
 
@@ -138,8 +139,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.Link, null)
-                        Text("  Create link")
+                        IconLabel(Icons.Outlined.Link, "Create link")
                     }
                     if (!options) TextButton(onClick = { options = true }) { Text("Expiry & password") }
                 }
@@ -164,8 +164,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                     OutlinedButton(onClick = {
                         ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, made.url), null))
                     }) {
-                        Icon(Icons.Outlined.Share, null)
-                        Text("  Share link")
+                        IconLabel(Icons.Outlined.Share, "Share link")
                     }
                 }
             }
@@ -184,8 +183,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                         }
                     }
                 }) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, null)
-                    Text("  Send to other apps (full quality)")
+                    IconLabel(Icons.AutoMirrored.Outlined.Send, "Send to other apps (full quality)")
                 }
             }
             // The originals into this phone's own gallery, dated as taken (not for a whole album).

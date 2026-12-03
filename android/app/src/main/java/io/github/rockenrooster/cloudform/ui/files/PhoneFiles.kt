@@ -78,6 +78,7 @@ import io.github.rockenrooster.cloudform.ui.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 fun phoneDocsRoute(tree: String, doc: String, name: String) =
     "phone-docs?tree=${Uri.encode(tree)}&doc=${Uri.encode(doc)}&name=${Uri.encode(name)}"
@@ -155,8 +156,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
             if (sel.isNotEmpty()) {
                 SelectionBar(sel.size, onClear = { sel.clear() }) {
                     TextButton(onClick = { choosing = "upload" }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
-                        Icon(Icons.Outlined.CloudUpload, null)
-                        Text("  Upload to Cloud")
+                        IconLabel(Icons.Outlined.CloudUpload, "Upload to Cloud")
                     }
                 }
             } else {

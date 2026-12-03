@@ -89,6 +89,7 @@ import io.github.rockenrooster.cloudform.work.Updater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
+import io.github.rockenrooster.cloudform.ui.IconLabel
 
 private val intervals = listOf("15" to "15 minutes", "60" to "1 hour", "120" to "2 hours", "360" to "6 hours", "1440" to "1 day")
 
@@ -357,8 +358,7 @@ private fun AppUpdates() {
             is Updater.State.Available -> {
                 Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")
                 Button(enabled = tapped != st, onClick = { tapped = st; scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
-                    Icon(Icons.Outlined.SystemUpdate, null)
-                    Text("  Update now")
+                    IconLabel(Icons.Outlined.SystemUpdate, "Update now")
                 }
             }
             is Updater.State.Downloading -> {
@@ -368,16 +368,14 @@ private fun AppUpdates() {
             is Updater.State.Ready -> {
                 Text("Version ${st.update.versionName} is downloaded. It installs when you leave the app, or now:")
                 Button(enabled = tapped != st, onClick = { tapped = st; scope.launch { Updater.downloadAndInstall(ctx, st.update, byUser = true) } }) {
-                    Icon(Icons.Outlined.SystemUpdate, null)
-                    Text("  Restart and update")
+                    IconLabel(Icons.Outlined.SystemUpdate, "Restart and update")
                 }
             }
             Updater.State.Installing -> Text("Installing… Cloudform closes for a moment; tap the notification to open it again.")
             is Updater.State.Confirm -> {
                 Text((st.update?.let { "Version ${it.versionName}" } ?: "An update") + " is downloaded and waits for your OK to install.")
                 Button(onClick = { Updater.confirm(ctx) }) {
-                    Icon(Icons.Outlined.SystemUpdate, null)
-                    Text("  Install")
+                    IconLabel(Icons.Outlined.SystemUpdate, "Install")
                 }
             }
             Updater.State.NeedsPermission -> {
@@ -459,8 +457,7 @@ private fun PcUpdates(check: Int) {
             u.latest != null -> {
                 Text("Version ${u.latest} is ready for your PC (it has ${u.current}). It installs by itself at night, or now:")
                 Button(onClick = { install() }, enabled = !busy && u.supervised) {
-                    Icon(Icons.Outlined.SystemUpdate, null)
-                    Text("  Update your PC now")
+                    IconLabel(Icons.Outlined.SystemUpdate, "Update your PC now")
                 }
             }
             u.state == "failed" -> Text(u.lastError ?: "The last update check didn't work.", color = LocalExtraColors.current.warning)

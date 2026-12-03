@@ -191,6 +191,8 @@ import io.github.rockenrooster.cloudform.ui.viewer.rememberPhoneSave
 import androidx.compose.runtime.collectAsState
 import io.github.rockenrooster.cloudform.ui.viewer.CastButton
 import io.github.rockenrooster.cloudform.ui.viewer.TvVideo
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -488,7 +490,8 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                     } else if (listing?.writable == false) {
                         Row(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(" Read-only: browse, open and share here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(Tokens.Space.xs))
+                            Text("Read-only: browse, open and share here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

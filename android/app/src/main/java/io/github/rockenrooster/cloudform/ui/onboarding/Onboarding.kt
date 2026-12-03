@@ -113,6 +113,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
+import io.github.rockenrooster.cloudform.ui.IconLabel
+import androidx.compose.foundation.layout.width
 
 private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
 
@@ -232,16 +234,13 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
         Spacer(Modifier.height(Tokens.Space.sm))
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
             Button(onClick = onScan, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Icon(Icons.Outlined.QrCodeScanner, null)
-                Text("  Scan pairing code")
+                IconLabel(Icons.Outlined.QrCodeScanner, "Scan pairing code")
             }
             OutlinedButton(onClick = onSignIn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Icon(Icons.Outlined.Password, null)
-                Text("  Sign in with password")
+                IconLabel(Icons.Outlined.Password, "Sign in with password")
             }
             TextButton(onClick = onPaste, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Link, null)
-                Text("  Paste a pairing link")
+                IconLabel(Icons.Outlined.Link, "Paste a pairing link")
             }
         }
         Text(
@@ -496,7 +495,8 @@ private fun PermissionRow(icon: androidx.compose.ui.graphics.vector.ImageVector,
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (ok) Icons.Filled.CheckCircle else Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = if (ok) extra.success else extra.warning)
-                    Text(" $status", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(Tokens.Space.xs))
+                    Text(status, style = MaterialTheme.typography.labelLarge)
                 }
             },
         )
