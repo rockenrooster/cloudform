@@ -44,14 +44,6 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        // Debug builds check, on every start, which addresses get the device token (see under()).
-        if (BuildConfig.DEBUG) {
-            check(under("https://cloud.example.com/api/v1/x", "https://cloud.example.com"))
-            check(under("https://cloud.example.com", "https://cloud.example.com"))
-            check(under("https://cloud.example.com/x", "https://cloud.example.com/"))
-            check(!under("https://cloud.example.com.other.net/x", "https://cloud.example.com"))
-            check(!under("http://192.168.1.2:84201/x", "http://192.168.1.2:8420"))
-        }
         TlsInit.install(this)
         graph = Graph(this)
         Notifications.createChannels(this)

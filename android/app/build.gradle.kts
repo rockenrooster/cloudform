@@ -217,5 +217,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
 
+    testImplementation(libs.junit)
+
     baselineProfile(project(":benchmark"))
 }
