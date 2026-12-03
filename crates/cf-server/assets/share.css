@@ -93,7 +93,7 @@ a.file[href]:active { background: var(--c-surface3); transform: scale(0.99); }
 .files .bar2 { height: 4px; margin-top: 6px; border-radius: 99px; background: var(--c-surface3); overflow: hidden; }
 .files .bar2 span { display: block; height: 100%; width: 0; border-radius: 99px; background: var(--c-primary); transition: width var(--m-fast); }
 .file .st { color: var(--c-text-muted); font-size: var(--t-label-size); white-space: nowrap; }
-.file .st.ok { color: var(--c-ok, #3bb273); } .file .st.bad { color: var(--c-danger); }
+.file .st.ok { color: var(--c-success); } .file .st.bad { color: var(--c-danger); }
 .file .why { margin-top: 4px; color: var(--c-danger); font-size: var(--t-label-size); overflow-wrap: anywhere; }
 .top.narrow { max-width: 672px; margin: 0 auto; }
 .file .grow { flex: 1; min-width: 0; }
