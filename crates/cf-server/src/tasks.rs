@@ -16,6 +16,10 @@ use crate::{files, health, ingest, library, scanner, updates};
 pub fn start(app: &Arc<App>) {
     let app = app.clone();
     tokio::spawn(async move {
+        // The Trash can't hide a file, whatever happened while the server was down.
+        if let Err(e) = files::reconcile_trash(&app).await {
+            tracing::warn!("trash reconcile: {e:#}");
+        }
         let mut last_hourly = 0i64;
         let mut last_alerts = 0i64;
         let mut done_today: std::collections::HashSet<(&'static str, u32)> = Default::default();
@@ -48,6 +52,9 @@ pub fn start(app: &Arc<App>) {
                     Ok(n) if n > 0 => tracing::info!("trash: purged {n} expired item(s)"),
                     Err(e) => tracing::warn!("trash purge: {e:#}"),
                     _ => {}
+                }
+                if let Err(e) = files::reconcile_trash(&app).await {
+                    tracing::warn!("trash reconcile: {e:#}");
                 }
                 housekeeping(&app).await;
             }

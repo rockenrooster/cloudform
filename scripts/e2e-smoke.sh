@@ -827,4 +827,21 @@ echo "$OUT" | grep -q "Uploaded 1," || fail "resume after server kill: $OUT"
 [[ $(sha "$WORK/big2/DCIM/VID_20261002_101010.mp4") == $(sha "$WORK/lib/Media/2026/VID_20261002_101010.mp4") ]] || fail "file differs after server crash"
 [[ -z $(find "$WORK/lib/Media/2026" -name "*.part" -o -name "*(2)*" | head -1) ]] || fail "stray partial or duplicate files"
 pass "server killed mid-upload: resumed after restart, file identical, no duplicates"
+# The Trash can't hide a file: a slot no record knows (a crash between moving and recording) is
+# listed again when the server starts, for admins, and restores to the library's top folder.
+kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
+ORPHAN="$WORK/lib/Media/.cloudform/trash/0e2e0e2e0e2e0e2e"
+mkdir -p "$ORPHAN" && printf 'orphan' >"$ORPHAN/orphan-e2e.txt" && touch -d '20 minutes ago' "$ORPHAN"
+"$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
+SERVER=$!
+for _ in $(seq 1 30); do curl -sf "$S/health" >/dev/null && break; sleep 0.5; done
+OT=""
+for _ in $(seq 1 20); do
+  OT=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print(([t['id'] for t in d if t['original_path']=='orphan-e2e.txt']+[''])[0])" | tr -d '\r')
+  [[ -n "$OT" ]] && break; sleep 0.5
+done
+[[ -n "$OT" ]] || fail "a file in the Trash folder with no record must be listed again after a restart"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/trash/$OT/restore") == 204 ]] || fail "restore the file found in the Trash"
+[[ $(cat "$WORK/lib/Media/orphan-e2e.txt" 2>/dev/null) == orphan ]] || fail "a found file restores to the library's top folder"
+pass "the Trash can't hide a file: found again when the server starts, restored to the top folder"
 echo "All e2e checks passed."

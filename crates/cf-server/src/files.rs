@@ -442,7 +442,8 @@ fn tree_size(p: &std::path::Path) -> u64 {
 }
 
 /// Moves one file or folder to the Trash folder on its own drive. Returns the Trash entry, or
-/// None when it was already gone.
+/// None when it was already gone. The entry is written first, so a crash can leave a row with no
+/// file (dropped later), never a file no row knows ([`reconcile_trash`] would still find it).
 pub(crate) async fn trash_one(
     app: &Arc<App>,
     lib: &Library,
@@ -466,7 +467,6 @@ pub(crate) async fn trash_one(
         .join(&slot)
         .join(&name);
     let (is_dir, size) = (from.is_dir(), tree_size(&from));
-    library::move_no_replace(&from, &to).map_err(|e| AppError::internal(format!("{e:#}")))?;
     let (lib_id, rel2) = (lib.id, rel.to_string());
     let id = app.state
         .write(move |c| {
@@ -477,6 +477,13 @@ pub(crate) async fn trash_one(
             Ok(c.last_insert_rowid())
         })
         .await?;
+    if let Err(e) = library::move_no_replace(&from, &to) {
+        let _ = app
+            .state
+            .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
+            .await;
+        return Err(AppError::internal(format!("{e:#}")));
+    }
     scanner::remove_prefix(app, lib.id, rel).await?;
     Ok(Some(id))
 }
@@ -809,7 +816,10 @@ async fn trash_file(
 ) -> ApiResult<(std::path::PathBuf, String)> {
     let (lib_id, original, trash_path) = trash_row(app, caller, id).await?;
     let lib = lib_for(app, caller, lib_id).await?;
-    if !trash_path.starts_with(&format!("{INTERNAL}/trash/")) || trash_path.contains("..") {
+    // `..` as a part of the path, not inside a name ("IMG..jpg" is a fine name).
+    if !trash_path.starts_with(&format!("{INTERNAL}/trash/"))
+        || trash_path.split('/').any(|p| p == "..")
+    {
         return Err(AppError::not_found("That item isn't in the trash."));
     }
     let p = lib
@@ -897,6 +907,14 @@ async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResul
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "restored".into());
+    if !from.exists() {
+        // Gone from the Trash folder (by hand, or a crash): say so, and stop listing it.
+        app.state
+            .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
+            .await?;
+        forget_previews(&app, id);
+        return Err(AppError::not_found("That item is no longer in the Trash."));
+    }
     std::fs::create_dir_all(&parent)?;
     let target = free_name(&parent, &name, None);
     library::move_no_replace(&from, &target).map_err(|e| AppError::internal(format!("{e:#}")))?;
@@ -953,6 +971,150 @@ fn purge_path(lib: &Library, trash_path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long a Trash slot or row must be left alone before reconciling touches it: a delete or a
+/// restore in progress is never mistaken for a leftover.
+const SETTLE_MS: i64 = 10 * 60_000;
+
+/// A Trash slot folder on disk: its name, what's in it (name, a folder?), when it last changed.
+#[derive(Debug, Clone)]
+struct Slot {
+    name: String,
+    entry: Option<(String, bool)>,
+    modified: i64,
+}
+
+/// A Trash row of one library: its id, its slot, when it was deleted, whether its file is there.
+#[derive(Debug, Clone)]
+struct Row {
+    id: i64,
+    slot: String,
+    deleted_at: i64,
+    present: bool,
+}
+
+/// What reconciling one library's Trash does: slots no row knows are listed again (slot, name, a
+/// folder?), rows whose file is gone are dropped. Both only once settled.
+#[derive(Debug, Default, PartialEq)]
+struct TrashPlan {
+    adopt: Vec<(String, String, bool)>,
+    drop: Vec<i64>,
+}
+
+fn plan_trash(slots: &[Slot], rows: &[Row], now: i64) -> TrashPlan {
+    let known: std::collections::HashSet<&str> = rows.iter().map(|r| r.slot.as_str()).collect();
+    TrashPlan {
+        adopt: slots
+            .iter()
+            .filter(|s| !known.contains(s.name.as_str()) && now - s.modified > SETTLE_MS)
+            .filter_map(|s| s.entry.clone().map(|(n, d)| (s.name.clone(), n, d)))
+            .collect(),
+        drop: rows
+            .iter()
+            .filter(|r| !r.present && now - r.deleted_at > SETTLE_MS)
+            .map(|r| r.id)
+            .collect(),
+    }
+}
+
+/// The slot of a trash path (`.cloudform/trash/<slot>/<name>`).
+fn slot_of(trash_path: &str) -> String {
+    trash_path
+        .strip_prefix(&format!("{INTERNAL}/trash/"))
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// At start and daily: the Trash can't hide a file. A slot no row knows (a crash between moving
+/// and recording, or an older server) is listed again: it restores to the library's top folder,
+/// admins see it, and it's kept the full time from now. A row whose file is gone is dropped.
+pub async fn reconcile_trash(app: &Arc<App>) -> anyhow::Result<()> {
+    let libs = app.state.read(library::all).await?;
+    for lib in libs.into_iter().filter(|l| l.online()) {
+        let lib_id = lib.id;
+        let known: Vec<(i64, String, i64)> = app
+            .state
+            .read(move |c| {
+                let mut st = c.prepare(
+                    "SELECT id, trash_path, deleted_at FROM trash WHERE library_id = ?1",
+                )?;
+                let rows = st.query_map([lib_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await?;
+        let disk = lib.clone();
+        let (slots, rows) = tokio::task::spawn_blocking(move || {
+            let mut slots = vec![];
+            if let Ok(dir) = std::fs::read_dir(disk.trash_dir()) {
+                for e in dir.flatten().filter(|e| e.path().is_dir()) {
+                    let modified = e
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let entry = std::fs::read_dir(e.path())
+                        .ok()
+                        .and_then(|mut d| d.next())
+                        .and_then(|x| x.ok())
+                        .map(|x| {
+                            (
+                                x.file_name().to_string_lossy().into_owned(),
+                                x.path().is_dir(),
+                            )
+                        });
+                    slots.push(Slot {
+                        name: e.file_name().to_string_lossy().into_owned(),
+                        entry,
+                        modified,
+                    });
+                }
+            }
+            let rows: Vec<Row> = known
+                .into_iter()
+                .map(|(id, tp, deleted_at)| Row {
+                    id,
+                    slot: slot_of(&tp),
+                    deleted_at,
+                    present: disk
+                        .path
+                        .join(tp.replace('/', std::path::MAIN_SEPARATOR_STR))
+                        .exists(),
+                })
+                .collect();
+            (slots, rows)
+        })
+        .await?;
+        let plan = plan_trash(&slots, &rows, now_ms());
+        for (slot, name, is_dir) in plan.adopt {
+            let p = lib.trash_dir().join(&slot).join(&name);
+            let size = tokio::task::spawn_blocking(move || tree_size(&p)).await? as i64;
+            let (n2, tp) = (name.clone(), format!("{INTERNAL}/trash/{slot}/{name}"));
+            app.state
+                .write(move |c| {
+                    Ok(c.execute(
+                        "INSERT INTO trash(library_id, original_path, trash_path, is_dir, size, deleted_at, deleted_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                        params![lib_id, n2, tp, is_dir, size, now_ms()],
+                    )?)
+                })
+                .await?;
+            tracing::warn!(
+                "trash: {}: \"{name}\" was in the Trash folder with no record; it's listed again (it restores to the library's top folder)",
+                lib.name
+            );
+        }
+        for id in plan.drop {
+            app.state
+                .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
+                .await?;
+            forget_previews(app, id);
+            tracing::info!("trash: {}: entry {id} had no file left; dropped", lib.name);
+        }
+    }
+    Ok(())
+}
+
 /// Daily: purge trash older than the retention setting (default 30 days).
 pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
     let cutoff = now_ms() - app.settings().trash_retention_days as i64 * 24 * 3600 * 1000;
@@ -987,6 +1149,56 @@ pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Row, SETTLE_MS, Slot, TrashPlan, plan_trash, slot_of};
+
+    fn slot(name: &str, entry: Option<&str>, age: i64) -> Slot {
+        Slot {
+            name: name.into(),
+            entry: entry.map(|e| (e.to_string(), false)),
+            modified: 1_000_000_000 - age,
+        }
+    }
+    fn row(id: i64, slot: &str, present: bool, age: i64) -> Row {
+        Row {
+            id,
+            slot: slot.into(),
+            deleted_at: 1_000_000_000 - age,
+            present,
+        }
+    }
+
+    #[test]
+    fn the_trash_lists_again_what_no_row_knows_and_drops_rows_with_no_file() {
+        let old = SETTLE_MS + 1;
+        let plan = plan_trash(
+            &[
+                slot("aa", Some("lost.jpg"), old), // a file no row knows: listed again
+                slot("bb", Some("known.jpg"), old), // its row is there
+                slot("cc", Some("moving.jpg"), 1_000), // just made: a delete in progress
+                slot("dd", None, old),             // empty: nothing to list
+            ],
+            &[
+                row(1, "bb", true, old),
+                row(2, "ee", false, old),   // its file is gone: dropped
+                row(3, "ff", false, 1_000), // just written: the move is still coming
+            ],
+            1_000_000_000,
+        );
+        assert_eq!(
+            plan,
+            TrashPlan {
+                adopt: vec![("aa".into(), "lost.jpg".into(), false)],
+                drop: vec![2]
+            }
+        );
+    }
+
+    #[test]
+    fn a_trash_path_names_its_slot() {
+        assert_eq!(slot_of(".cloudform/trash/0a1b/IMG..jpg"), "0a1b");
+        assert_eq!(slot_of("elsewhere/x"), "");
+    }
+
     #[test]
     fn zip_takes_a_folder_or_a_pick_and_never_cloudforms_own_files() {
         let d = tempfile::tempdir().unwrap();
