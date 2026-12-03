@@ -4,8 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.provider.MediaStore
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -52,7 +52,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
@@ -61,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -101,6 +101,9 @@ import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.ui.LocalChrome
+import androidx.compose.runtime.DisposableEffect
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
@@ -109,7 +112,15 @@ import io.github.rockenrooster.cloudform.ui.gallery.CELL
 import io.github.rockenrooster.cloudform.ui.gallery.HEADER
 import io.github.rockenrooster.cloudform.ui.gallery.Scrubber
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionMark
+import io.github.rockenrooster.cloudform.ui.gallery.pickGround
+import io.github.rockenrooster.cloudform.ui.gallery.pickInset
+import io.github.rockenrooster.cloudform.ui.gallery.rememberPick
+import io.github.rockenrooster.cloudform.ui.PictureMark
+import io.github.rockenrooster.cloudform.ui.VideoBadge
+import io.github.rockenrooster.cloudform.ui.ListItem
+import androidx.compose.material3.ButtonDefaults
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineLayout
 import io.github.rockenrooster.cloudform.ui.gallery.cellPx
 import io.github.rockenrooster.cloudform.ui.gallery.dragSelect
@@ -137,8 +148,11 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** What the backup is doing right now, in plain words. Shared by the status screen and the Photos top bar. */
-data class BackupHeadline(val icon: ImageVector, val title: String, val detail: String, val tone: Tone) {
+/**
+ * What the backup is doing right now, in plain words. Shared by the status screen and the Photos top bar.
+ * [progress] is how far an upload is (0 to 1), when that's known.
+ */
+data class BackupHeadline(val icon: ImageVector, val title: String, val detail: String, val tone: Tone, val progress: Float? = null) {
     enum class Tone { Good, Busy, Waiting, Problem }
 }
 
@@ -169,6 +183,11 @@ fun rememberBackupHeadline(): BackupHeadline {
                 else -> p.current ?: "Uploading"
             } + if (p.bytesTotal > 0uL) " · ${formatBytes(p.bytesDone.toLong())} of ${formatBytes(p.bytesTotal.toLong())}" else "",
             BackupHeadline.Tone.Busy,
+            progress = when {
+                p.bytesTotal > 0uL -> (p.bytesDone.toDouble() / p.bytesTotal.toDouble()).toFloat().coerceIn(0f, 1f)
+                p.total > 0uL -> (p.done.toDouble() / p.total.toDouble()).toFloat().coerceIn(0f, 1f)
+                else -> null
+            },
         )
         running -> BackupHeadline(Icons.Outlined.CloudSync, "Checking for new photos", "Looking through your chosen folders.", BackupHeadline.Tone.Busy)
         s.pausedReason.isNotEmpty() -> BackupHeadline(Icons.Outlined.PauseCircle, "Paused by your PC", s.pausedReason, BackupHeadline.Tone.Problem)
@@ -264,12 +283,22 @@ fun BackupStatusScreen() {
         else -> startText to false
     }
     val idle = progress == null && !running && (tappedAt == 0L || shown != null)
+    // Upload speed and time left: measured from where this upload was when it started sending.
+    var mark by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    val uploading = progress?.phase == BackupPhase.UPLOADING
+    LaunchedEffect(uploading) { mark = progress?.takeIf { uploading }?.let { SystemClock.elapsedRealtime() to it.bytesDone.toLong() } }
+    val pace = progress?.let { p ->
+        mark?.let { m -> pace(p.bytesDone.toLong() - m.second, SystemClock.elapsedRealtime() - m.first, (p.bytesTotal.toLong() - p.bytesDone.toLong()).coerceAtLeast(0)) }
+    }
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
 
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             TopAppBar(
                 title = { Text("Backup") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                scrollBehavior = bar,
             )
         },
     ) { pad ->
@@ -289,12 +318,22 @@ fun BackupStatusScreen() {
                         if (p.bytesTotal > 0uL) LinearProgressIndicator(progress = { (p.bytesDone.toDouble() / p.bytesTotal.toDouble()).toFloat() }, modifier = Modifier.fillMaxWidth())
                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    val small = listOfNotNull(
-                        if (headline.tone != BackupHeadline.Tone.Good && s.lastBackupAt > 0) "Fully backed up ${relativeTime(s.lastBackupAt)}" else null,
-                        device?.let { "${grouped(it.backedUpCount)} from this phone on your PC" },
-                    ).joinToString(" · ")
-                    if (small.isNotEmpty()) {
-                        Text(small, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    pace?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (headline.tone != BackupHeadline.Tone.Good && s.lastBackupAt > 0) {
+                        Text("Fully backed up ${relativeTime(s.lastBackupAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            // Backups stall when Android stops the app: say so up here, with the way to fix it.
+            if (!isBatteryExempt(ctx)) {
+                Surface(color = LocalExtraColors.current.warning.copy(alpha = 0.14f), shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(Tokens.Space.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+                        Icon(Icons.Outlined.BatteryAlert, null, tint = LocalExtraColors.current.warning)
+                        Column(Modifier.weight(1f)) {
+                            Text("Android may stop backups", style = MaterialTheme.typography.titleSmall)
+                            Text("Background use is limited for Cloudform, so new photos can wait until you open the app.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        FilledTonalButton(onClick = { nav.navigate("battery") }) { Text("Fix") }
                     }
                 }
             }
@@ -318,14 +357,26 @@ fun BackupStatusScreen() {
             note?.let { (text, problem) -> Notice(text, warning = problem) }
 
             val q = queue
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Stat("On this phone and backed up", grouped(q?.done ?: 0uL))
-                Stat("Waiting", grouped(q?.pending ?: 0uL) + if ((q?.pendingBytes ?: 0uL) > 0uL) " · ${formatBytes(q!!.pendingBytes.toLong())}" else "")
-                if ((q?.failed ?: 0uL) > 0uL) Stat("Couldn't back up", grouped(q!!.failed) + (q.lastError?.let { "\n$it" } ?: ""))
+            Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                StatTile(grouped(q?.done ?: 0uL), "backed up from this phone's folders", Modifier.weight(1f))
+                StatTile(
+                    grouped(q?.pending ?: 0uL),
+                    if ((q?.pendingBytes ?: 0uL) > 0uL) "waiting · ${formatBytes(q!!.pendingBytes.toLong())}" else "waiting",
+                    Modifier.weight(1f),
+                )
+                if ((q?.failed ?: 0uL) > 0uL) StatTile(grouped(q!!.failed), "couldn't back up", Modifier.weight(1f), problem = true)
+            }
+            q?.lastError?.takeIf { (q.failed) > 0uL }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            // The PC counts files that came from this phone; ones it already had weren't copied again.
+            device?.takeIf { it.backedUpCount != (q?.done ?: 0uL) }?.let { d ->
+                Text(
+                    "Your PC holds ${plural(d.backedUpCount, "file")} that came from this phone. Photos it already had aren't copied twice, so the numbers can differ.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
-            Text("Settings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = Tokens.Space.sm))
-            OutlinedCard(Modifier.fillMaxWidth()) {
+            Text("Settings", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = Tokens.Space.sm))
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) { Column {
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.Folder, null) },
                     headlineContent = { Text("Phone folders") },
@@ -338,7 +389,7 @@ fun BackupStatusScreen() {
                     supportingContent = {
                         Text((if (s.backupMobileData) "Wi-Fi or mobile data" else "Wi-Fi only") + (if (s.backupChargingOnly) " · only while charging" else " · any battery level"))
                     },
-                    modifier = Modifier.clickable { nav.navigate("settings") },
+                    modifier = Modifier.clickable { nav.navigate("settings/backup") },
                 )
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.BatteryAlert, null) },
@@ -352,15 +403,35 @@ fun BackupStatusScreen() {
                     supportingContent = { Text("See what's backed up, and free up space") },
                     modifier = Modifier.clickable { nav.navigate("phone") },
                 )
-            }
+            } }
             Box(Modifier.navigationBarsPadding().padding(bottom = Tokens.Space.lg))
         }
     }
 }
 
+/** One number that matters, big, with what it counts under it. */
 @Composable
-private fun Stat(label: String, value: String) {
-    ListItem(overlineContent = { Text(label) }, headlineContent = { Text(value) })
+private fun StatTile(value: String, label: String, modifier: Modifier = Modifier, problem: Boolean = false) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = modifier) {
+        Column(Modifier.padding(Tokens.Space.md), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+            Text(value, style = MaterialTheme.typography.headlineMedium, color = if (problem) LocalExtraColors.current.warning else MaterialTheme.colorScheme.onSurface)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** "2.1 MB/s · about 3 min left", once there's been enough of an upload to tell. */
+internal fun pace(sent: Long, elapsedMs: Long, left: Long): String? {
+    if (elapsedMs < 3_000 || sent <= 0) return null
+    val perSecond = sent * 1000 / elapsedMs
+    if (perSecond <= 0) return null
+    val seconds = left / perSecond
+    val time = when {
+        seconds < 60 -> "less than a minute left"
+        seconds < 3600 -> "about ${(seconds + 30) / 60} min left"
+        else -> "about ${seconds / 3600} h ${(seconds % 3600) / 60} min left"
+    }
+    return "${formatBytes(perSecond)}/s · $time"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -368,9 +439,12 @@ private fun Stat(label: String, value: String) {
 fun PhoneFoldersScreen() {
     val ctx = LocalContext.current
     val nav = LocalNav.current
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                scrollBehavior = bar,
                 title = { Text("Phone folders") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
@@ -395,6 +469,7 @@ fun PhoneScreen() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
+    val snack = LocalSnack.current
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
     var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reload by remember { mutableIntStateOf(0) }
@@ -420,11 +495,13 @@ fun PhoneScreen() {
     val selecting = selection.isNotEmpty()
     fun pickAll() = freeable.forEach { selection[it.localId] = true }
 
-    BackHandler(selecting) { selection.clear() }
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             if (!selecting) {
                 TopAppBar(
+                    scrollBehavior = bar,
                     title = { Text("On this phone") },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                     actions = { TextButton(enabled = freeable.isNotEmpty() && freeUp.busy == null, onClick = ::pickAll) { Text("Free up space") } },
@@ -463,7 +540,7 @@ fun PhoneScreen() {
                         list, layout, backedUp, selection,
                         canPick = { it.localId in backedUp },
                         cantPick = "Not backed up yet, so it stays on this phone.",
-                        onOpen = { openOnPhone(ctx, it) },
+                        onOpen = { openOnPhone(ctx, it) { m -> snack.show(m) } },
                     )
                 }
             }
@@ -479,12 +556,12 @@ internal suspend fun loadPhoneItems(ctx: Context, buckets: Set<String>): Pair<Li
     list to list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
 }
 
-/** Opens a phone photo or video in the phone's own viewer. */
-internal fun openOnPhone(ctx: Context, item: PhoneItem) {
+/** Opens a phone photo or video in the phone's own viewer ([say] tells when nothing can). */
+internal fun openOnPhone(ctx: Context, item: PhoneItem, say: (String) -> Unit) {
     val view = Intent(Intent.ACTION_VIEW)
         .setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    runCatching { ctx.startActivity(view) }.onFailure { Toast.makeText(ctx, "No app on this phone can open it.", Toast.LENGTH_SHORT).show() }
+    runCatching { ctx.startActivity(view) }.onFailure { say("No app on this phone can open it.") }
 }
 
 /** A quiet line of totals over a phone grid. It stays while picking, so the grid never jumps. */
@@ -499,21 +576,24 @@ internal fun Summary(text: String) {
 }
 
 /** The top bar while phone photos are picked: how many, clear, and select all (or none). */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PickingBar(count: Int, all: Boolean, onClear: () -> Unit, onAll: () -> Unit) {
-    TopAppBar(
-        title = { Text("${grouped(count.toLong())} selected") },
-        navigationIcon = { IconButton(onClick = onClear) { Icon(Icons.Filled.Close, "Clear selection") } },
-        actions = { TextButton(onClick = { if (all) onClear() else onAll() }) { Text(if (all) "Select none" else "Select all") } },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    )
+    SelectionBar(count, onClear) {
+        TextButton(onClick = { if (all) onClear() else onAll() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
+            Text(if (all) "Select none" else "Select all")
+        }
+    }
 }
 
 /** The bar under picked phone photos: what freeing does, then the buttons. */
 @Composable
 internal fun PickingActions(content: @Composable () -> Unit) {
-    Surface(tonalElevation = 3.dp) {
+    val chrome = LocalChrome.current
+    DisposableEffect(Unit) {
+        chrome.selectionBars++ // snackbars sit above this bar, not over its buttons
+        onDispose { chrome.selectionBars-- }
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(Tokens.Space.md),
             verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
@@ -628,7 +708,7 @@ internal fun PhoneGrid(
     cantPick: String,
     onOpen: (PhoneItem) -> Unit,
 ) {
-    val ctx = LocalContext.current
+    val snack = LocalSnack.current
     val haptics = LocalHapticFeedback.current
     val state = rememberLazyGridState()
     val pinch = rememberGridPinch(state)
@@ -675,7 +755,7 @@ internal fun PhoneGrid(
                             when {
                                 !selecting -> onOpen(item)
                                 ok -> if (selection.remove(item.localId) == null) selection[item.localId] = true
-                                else -> Toast.makeText(ctx, cantPick, Toast.LENGTH_SHORT).show()
+                                else -> snack.show(cantPick)
                             }
                         },
                         onLongClick = if (ok) ({ selection[item.localId] = true }) else null,
@@ -700,9 +780,10 @@ private fun PhoneCell(
     onLongClick: (() -> Unit)?,
 ) {
     val extra = LocalExtraColors.current
+    val pick = rememberPick(selecting && canPick, selected)
     Box(
         Modifier.aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .pickGround(pick, MaterialTheme.colorScheme.secondaryContainer)
             .combinedClickable(interactionSource = null, indication = PhotoPress, hapticFeedbackEnabled = false, onLongClick = onLongClick, onClick = onClick)
             .semantics {
                 contentDescription = (if (item.isVideo) "Video" else "Photo") + ", " + formatDay(item.takenAt, null) +
@@ -710,22 +791,16 @@ private fun PhoneCell(
                 if (selecting && canPick) this.selected = selected
             },
     ) {
-        AsyncImage(LocalThumb(item.uri, px), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        if (item.isVideo) {
-            Icon(
-                Icons.Filled.PlayArrow, null,
-                Modifier.align(Alignment.TopEnd).padding(Tokens.Space.xs)
-                    .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.small).padding(Tokens.Space.xxs).size(14.dp),
-                tint = Color.White,
+        Box(Modifier.fillMaxSize().pickInset(pick).background(MaterialTheme.colorScheme.surfaceContainer)) {
+            AsyncImage(LocalThumb(item.uri, px), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (item.isVideo) VideoBadge(item.durationMs, Modifier.align(Alignment.TopEnd))
+            if (selecting && !canPick) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
+            PictureMark(
+                if (done) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
+                if (done) extra.success else Color.White,
+                Modifier.align(Alignment.BottomEnd),
             )
         }
-        if (selecting && !canPick) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
-        Icon(
-            if (done) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
-            null,
-            Modifier.align(Alignment.BottomEnd).padding(Tokens.Space.xs).size(20.dp),
-            tint = if (done) extra.success else Color.White,
-        )
         if (selecting && canPick) SelectionMark(selected, Modifier.align(Alignment.TopStart))
     }
 }

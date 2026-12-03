@@ -11,10 +11,10 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,7 +49,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
@@ -66,7 +66,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -75,14 +75,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -101,6 +97,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -111,14 +111,48 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem as ExoItem
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
+import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
+import io.github.rockenrooster.cloudform.ui.ChoiceChip
+import io.github.rockenrooster.cloudform.ui.GroupHeader
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.ui.PhotoPress
+import io.github.rockenrooster.cloudform.ui.RefreshBox
+import io.github.rockenrooster.cloudform.ui.VideoBadge
+import io.github.rockenrooster.cloudform.ui.gallery.ListSource
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionActions
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionMark
+import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
+import io.github.rockenrooster.cloudform.ui.gallery.pickGround
+import io.github.rockenrooster.cloudform.ui.gallery.pickInset
+import io.github.rockenrooster.cloudform.ui.gallery.rememberPick
+import io.github.rockenrooster.cloudform.ui.viewer.ChromeAction
+import io.github.rockenrooster.cloudform.ui.viewer.DismissableViewer
+import io.github.rockenrooster.cloudform.ui.viewer.VideoBarColor
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerActions
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerHeader
+import io.github.rockenrooster.cloudform.ui.viewer.ZoomPhoto
+import io.github.rockenrooster.cloudform.ui.viewer.barEnter
+import io.github.rockenrooster.cloudform.ui.viewer.barExit
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.Folder
 import io.github.rockenrooster.cloudform.data.Cloud
@@ -135,7 +169,6 @@ import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.gallery.PhotoGrid
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
@@ -149,16 +182,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private fun iconOf(e: CloudEntry): ImageVector = when {
-    e.isDir -> Icons.Outlined.Folder
-    isVideo(e.name) -> Icons.Outlined.Videocam
-    isPicture(e.name) -> Icons.Outlined.Image
-    Regex("""\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$""", RegexOption.IGNORE_CASE).containsMatchIn(e.name) -> Icons.Outlined.AudioFile
-    Regex("""\.(zip|7z|rar|tar|gz)$""", RegexOption.IGNORE_CASE).containsMatchIn(e.name) -> Icons.Outlined.Archive
-    Regex("""\.(pdf|docx?|txt|md|odt|rtf|csv|xlsx?|pptx?)$""", RegexOption.IGNORE_CASE).containsMatchIn(e.name) -> Icons.Outlined.Description
-    else -> Icons.Outlined.InsertDriveFile
-}
+import io.github.rockenrooster.cloudform.data.PcFile
+import io.github.rockenrooster.cloudform.ui.viewer.FreeRotationOnClose
+import io.github.rockenrooster.cloudform.ui.viewer.RotateButton
+import io.github.rockenrooster.cloudform.ui.viewer.SaveItems
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerMenu
+import io.github.rockenrooster.cloudform.ui.viewer.rememberPhoneSave
+import androidx.compose.runtime.collectAsState
+import io.github.rockenrooster.cloudform.ui.viewer.CastButton
+import io.github.rockenrooster.cloudform.ui.viewer.TvVideo
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -179,8 +211,9 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     val nav = LocalNav.current
     val server = g.session.serverUrl ?: return
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snack = LocalSnack.current
     var reload by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     val library = remember(libraryId) { runCatching { g.core.libraries() }.getOrNull()?.firstOrNull { it.id == libraryId } }
     val photoLib = library?.kind != "files"
     var listing by remember { mutableStateOf<CloudListing?>(null) }
@@ -195,11 +228,21 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         } catch (e: Exception) {
             if (e is FfiException) g.session.check(e)
             error = e.plain()
+            if (refreshing) snack.show(e.plain())
         }
+        refreshing = false
     }
     val title = dir.substringAfterLast('/').ifEmpty { library?.name ?: "Folder" }
     val writable = listing?.writable ?: (library?.writable == true)
-    val entries = listing?.entries.orEmpty().sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
+    // Folders first, then by the order picked in the menu (remembered for every folder).
+    val sort = g.settings.filesSort
+    val entries = listing?.entries.orEmpty().sortedWith(
+        when (sort) {
+            "newest" -> compareBy<CloudEntry>({ !it.isDir }, { -it.modifiedAt }, { it.name.lowercase() })
+            "size" -> compareBy({ !it.isDir }, { -it.size }, { it.name.lowercase() })
+            else -> compareBy({ !it.isDir }, { it.name.lowercase() })
+        },
+    )
     // Offline: the folders the phone knows from its own index.
     val dirs = if (listing != null) entries.filter { it.isDir } else local?.dirs.orEmpty().map { CloudEntry(it.name, true, 0, 0, null, null) }
     val covers = local?.dirs.orEmpty().associateBy { it.name }
@@ -230,7 +273,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     var viewing by remember { mutableStateOf<Int?>(null) }
     val pathOf = { e: CloudEntry -> joinPath(dir, e.name) }
 
-    fun say(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
+    fun say(text: String) = snack.show(text)
 
     fun act(done: String?, f: suspend () -> Unit) = scope.launch {
         try {
@@ -277,7 +320,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
         scope.launch {
             val f = fetch(listOf(e), File(ctx.cacheDir, "open"), "Opening “${e.name}”")?.firstOrNull() ?: return@launch
-            openOnPhone(ctx, f)
+            openOnPhone(ctx, f, ::say)
         }
     }
 
@@ -307,14 +350,16 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
             describe(ctx, u)?.let { (name, size) -> Triple(u, name, size) }
         }
         FileUploads.add(ctx, libraryId, dir, files)
-        say("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.")
+        snack.show("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.", "See") { nav.navigate("uploads") }
     }
 
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
+        bottomBar = { if (mediaSel.isNotEmpty()) SelectionActions(mediaSel) { reload++ } },
         topBar = {
             when {
-                mediaSel.isNotEmpty() -> SelectionBar(mediaSel) { reload++ }
+                mediaSel.isNotEmpty() -> SelectionBar(mediaSel)
                 sel.isNotEmpty() -> FilesBar(
                     picked = sel.values.toList(),
                     writable = writable,
@@ -361,6 +406,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 else -> TopAppBar(
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    scrollBehavior = bar,
                     actions = {
                         if (writable && listing != null) {
                             IconButton(onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Outlined.Upload, "Upload files here") }
@@ -389,7 +435,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                             if (listing != null) {
                                 DropdownMenuItem(
                                     text = { Text(if (asList) "Show as a grid" else "Show as a list") },
-                                    leadingIcon = { Icon(if (asList) Icons.Outlined.GridView else Icons.Outlined.ViewList, null) },
+                                    leadingIcon = { Icon(if (asList) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList, null) },
                                     onClick = {
                                         menu = false
                                         flipped = !asList
@@ -397,10 +443,20 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                                     },
                                 )
                             }
-                            DropdownMenuItem(text = { Text("Refresh") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = {
-                                menu = false
-                                reload++
-                            })
+                            if (listing != null) {
+                                HorizontalDivider()
+                                listOf("name" to "Sort by name", "newest" to "Newest first", "size" to "Biggest first").forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Sort, null) },
+                                        trailingIcon = { if (sort == key) Icon(Icons.Filled.Check, "In use") },
+                                        onClick = {
+                                            menu = false
+                                            g.settings.filesSort = key
+                                        },
+                                    )
+                                }
+                            }
                         }
                     },
                 )
@@ -416,8 +472,11 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 Icons.Outlined.Folder, "This folder is empty",
                 if (writable) "Upload files from this phone with the button at the top." else null, Modifier.padding(pad),
             )
-            else -> {
+            else -> RefreshBox(refreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
+                // The box sits under the bar (so the pull shows); what scrolls in it pads only the foot.
+                @Suppress("NAME_SHADOWING") val pad = PaddingValues(bottom = pad.calculateBottomPadding())
                 val selecting = sel.isNotEmpty()
+                val crumbs: @Composable () -> Unit = { Breadcrumbs(libraryId, library?.name ?: "Library", dir) }
                 val note: @Composable () -> Unit = {
                     if (error != null && listing == null) {
                         Text(
@@ -435,7 +494,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 }
                 val rowFor: @Composable (CloudEntry) -> Unit = { e ->
                     EntryRow(
-                        e, server, libraryId, pathOf(e), cover = covers[e.name]?.cover,
+                        e, server, libraryId, pathOf(e), cover = covers[e.name]?.cover, count = covers[e.name]?.count?.toInt() ?: e.items,
                         selected = sel.containsKey(e.name), selecting = selecting,
                         onClick = { if (selecting) toggle(sel, e) else open(e) },
                         onLongClick = { toggle(sel, e) },
@@ -443,37 +502,43 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 }
                 if (asList) {
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+                        item(key = "crumbs") { crumbs() }
                         item(key = "note") { note() }
                         items(entries, key = { (if (it.isDir) "d:" else "f:") + it.name }) { e -> rowFor(e) }
                     }
                 } else if (photoLib) {
-                    PhotoGrid(
-                        items, server, selection = mediaSel, contentPadding = pad,
+                    val source = remember(items) { ListSource(items) }
+                    // "Photos and videos" only when something else is listed too; alone, the day titles say it.
+                    val photosTitle = items.isNotEmpty() && (dirs.isNotEmpty() || others.isNotEmpty())
+                    val headerRows = 2 + (if (dirs.isNotEmpty()) 1 + dirs.size else 0) + (if (photosTitle) 1 else 0)
+                    TimelineGrid(
+                        source, mediaSel, server, contentPadding = pad, headerCount = headerRows,
                         header = {
+                            fullWidth("crumbs") { crumbs() }
                             fullWidth("note") { note() }
                             if (dirs.isNotEmpty()) {
-                                fullWidth("dirs-h") { SectionHeader("Folders") }
+                                fullWidth("dirs-h") { GroupHeader("Folders") }
                                 dirs.forEach { d -> fullWidth("dir:${d.name}") { rowFor(d) } }
                             }
-                            if (items.isNotEmpty()) fullWidth("items-h") { SectionHeader("Photos and videos") }
+                            if (photosTitle) fullWidth("items-h") { GroupHeader("Photos and videos") }
                         },
-                        footerCount = if (others.isEmpty()) 0 else others.size + 1,
                         footer = {
                             if (others.isNotEmpty()) {
-                                fullWidth("files-h") { SectionHeader("Files") }
+                                fullWidth("files-h") { GroupHeader("Files") }
                                 others.forEach { e -> fullWidth("file:${e.name}") { rowFor(e) } }
                             }
                         },
                     )
                 } else {
                     LazyVerticalGrid(GridCells.Adaptive(112.dp), contentPadding = pad, modifier = Modifier.fillMaxSize()) {
+                        fullWidth("crumbs") { crumbs() }
                         fullWidth("note") { note() }
                         if (dirs.isNotEmpty()) {
-                            fullWidth("dirs-h") { SectionHeader("Folders") }
+                            fullWidth("dirs-h") { GroupHeader("Folders") }
                             dirs.forEach { d -> fullWidth("dir:${d.name}") { rowFor(d) } }
                         }
                         if (media.isNotEmpty()) {
-                            fullWidth("media-h") { SectionHeader("Photos and videos") }
+                            fullWidth("media-h") { GroupHeader("Photos and videos") }
                             items(media, key = { "m:" + it.name }) { m ->
                                 MediaCell(
                                     m, server, libraryId, pathOf(m), selected = sel.containsKey(m.name), selecting = selecting,
@@ -483,7 +548,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                             }
                         }
                         if (others.isNotEmpty()) {
-                            fullWidth("files-h") { SectionHeader("Files") }
+                            fullWidth("files-h") { GroupHeader("Files") }
                             others.forEach { e -> fullWidth("file:${e.name}") { rowFor(e) } }
                         }
                     }
@@ -526,10 +591,17 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                         val ids = Cloud.delete(g, libraryId, list.map(pathOf))
                         sel.clear()
                         reload++
-                        val r = snackbar.showSnackbar("Moved ${plural(list.size, "item")} to the Trash", "Undo", duration = SnackbarDuration.Long)
-                        if (r == SnackbarResult.ActionPerformed) {
-                            ids.forEach { Cloud.restore(g, it) }
-                            reload++
+                        snack.show("Moved ${plural(list.size, "item")} to the Trash", "Undo") {
+                            // The app's scope: the undo still happens if this folder was left meanwhile.
+                            g.scope.launch {
+                                try {
+                                    ids.forEach { Cloud.restore(g, it) }
+                                    g.listingChanged.value++
+                                    snack.show("Put back")
+                                } catch (e: Exception) {
+                                    snack.show(e.plain())
+                                }
+                            }
                         }
                     } catch (e: Exception) {
                         say(e.plain())
@@ -549,7 +621,21 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
     }
     viewing?.let { start ->
-        CloudViewer(server, libraryId, viewable.map { it to pathOf(it) }, start, token = g.session.token) { viewing = null }
+        CloudViewer(
+            server, libraryId, viewable.map { it to pathOf(it) }, start,
+            onShare = { e ->
+                scope.launch {
+                    val got = fetch(listOf(e), File(ctx.cacheDir, "shared"), "Getting “${e.name}” ready") ?: return@launch
+                    shareFiles(ctx, got)
+                }
+            },
+            onSave = { e ->
+                scope.launch {
+                    val got = fetch(listOf(e), File(ctx.cacheDir, "open"), "Saving “${e.name}”")?.firstOrNull() ?: return@launch
+                    say(if (saveToDownloads(ctx, got)) "Saved in Downloads/Cloudform" else "Couldn't save it on this phone.")
+                }
+            },
+        ) { viewing = null }
     }
 }
 
@@ -568,6 +654,8 @@ private fun EntryRow(
     lib: Long,
     path: String,
     cover: io.github.rockenrooster.cloudform.core.MediaItem?,
+    /** A folder: how many things are in it, when known. */
+    count: Int?,
     selected: Boolean,
     selecting: Boolean,
     onClick: () -> Unit,
@@ -576,28 +664,29 @@ private fun EntryRow(
     val ctx = LocalContext.current
     ListItem(
         leadingContent = {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.size(48.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        cover != null -> AsyncImage(thumbRequest(ctx, server, cover, 192), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        !e.isDir && isPicture(e.name) -> {
-                            Icon(iconOf(e), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        }
-                        else -> Icon(iconOf(e), null, tint = if (e.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            FileTile(e.name, e.isDir) {
+                when {
+                    cover != null -> AsyncImage(thumbRequest(ctx, server, cover, 192), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    !e.isDir && isPicture(e.name) ->
+                        AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
             }
         },
         headlineContent = { Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
-            if (e.modifiedAt > 0) Text(relativeTime(e.modifiedAt) + if (e.isDir) "" else " · ${formatBytes(e.size)}", maxLines = 1)
+            // "12 items · 2 days ago" for a folder, "2 days ago · 4.4 MB" for a file.
+            val parts = listOfNotNull(
+                if (e.isDir) count?.let { if (it >= 10_000) "10,000+ items" else plural(it, "item") } else null,
+                e.modifiedAt.takeIf { it > 0 }?.let(::relativeTime),
+                if (e.isDir) null else formatBytes(e.size),
+            )
+            if (parts.isNotEmpty()) Text(parts.joinToString(" · "), maxLines = 1)
         },
         trailingContent = if (selecting) {
             { Icon(if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (selected) "Selected" else "Not selected", tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline) }
         } else null,
         colors = androidx.compose.material3.ListItemDefaults.colors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         ),
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select"),
     )
@@ -606,25 +695,75 @@ private fun EntryRow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaCell(e: CloudEntry, server: String, lib: Long, path: String, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val pick = rememberPick(selecting, selected)
     Box(
-        Modifier.padding(1.dp).aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select"),
-        contentAlignment = Alignment.Center,
+        Modifier.padding(1.dp).aspectRatio(1f)
+            .pickGround(pick, MaterialTheme.colorScheme.secondaryContainer)
+            .combinedClickable(interactionSource = null, indication = PhotoPress, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
+            .semantics { contentDescription = e.name; if (selecting) this.selected = selected },
     ) {
-        Icon(iconOf(e), e.name, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt), e.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        if (isVideo(e.name)) {
-            Icon(Icons.Filled.PlayCircle, null, Modifier.align(Alignment.BottomEnd).padding(4.dp).size(22.dp), tint = Color.White)
+        Box(Modifier.fillMaxSize().pickInset(pick).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+            Icon(if (isVideo(e.name)) Icons.Outlined.Videocam else Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (isVideo(e.name)) VideoBadge(null, Modifier.align(Alignment.TopEnd))
         }
-        if (selecting) {
-            Box(Modifier.fillMaxSize().background(if (selected) Color.Black.copy(alpha = 0.35f) else Color.Transparent))
-            Icon(
-                Icons.Filled.CheckCircle, if (selected) "Selected" else null,
-                Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(CircleShape).background(if (selected) Color.White else Color.Black.copy(alpha = 0.3f)),
-                tint = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.8f),
-            )
+        if (selecting) SelectionMark(selected, Modifier.align(Alignment.TopStart))
+    }
+}
+
+/**
+ * Where this folder is: the library, then each folder down to this one. Tapping one goes back up to
+ * it (through the folders already open when they're on the way, else straight there).
+ */
+@Composable
+private fun Breadcrumbs(libraryId: Long, libraryName: String, dir: String) {
+    if (dir.isEmpty()) return
+    val nav = LocalNav.current
+    val parts = dir.split('/')
+    fun goTo(target: String) {
+        val stack = nav.currentBackStack.value
+        val keep = stack.lastOrNull {
+            it.destination.route == "folder/{lib}?dir={dir}" && it.arguments?.getLong("lib") == libraryId && it.arguments?.getString("dir").orEmpty() == target
+        }
+        if (keep != null) {
+            while (nav.currentBackStackEntry != keep && nav.popBackStack()) continue
+        } else {
+            nav.navigate(folderRoute(libraryId, target))
         }
     }
+    // Deep down, the row starts at its end: the folder you're in shows, the way up scrolls.
+    val state = rememberLazyListState()
+    LaunchedEffect(dir) { state.scrollToItem(parts.size * 2) }
+    LazyRow(
+        state = state,
+        contentPadding = PaddingValues(horizontal = Tokens.Space.md),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        item { Crumb(libraryName) { goTo("") } }
+        parts.forEachIndexed { i, name ->
+            item {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            item {
+                if (i == parts.lastIndex) Crumb(name, current = true) {}
+                else Crumb(name) { goTo(parts.take(i + 1).joinToString("/")) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Crumb(name: String, current: Boolean = false, onClick: () -> Unit) {
+    Text(
+        name,
+        style = MaterialTheme.typography.labelLarge,
+        color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        modifier = Modifier.minimumInteractiveComponentSize().clip(MaterialTheme.shapes.small)
+            .then(if (current) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.sm),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -642,17 +781,18 @@ private fun FilesBar(
 ) {
     var more by remember { mutableStateOf(false) }
     val files = picked.count { !it.isDir }
-    TopAppBar(
-        title = { Text("${picked.size} selected") },
-        navigationIcon = { IconButton(onClick = onClear) { Icon(Icons.Filled.Close, "Clear selection") } },
-        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        actions = {
+    SelectionBar(picked.size, onClear) {
+        run {
             if (files > 0) {
                 IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Send to another app") }
                 IconButton(onClick = onSave) { Icon(Icons.Outlined.Download, "Save to this phone") }
             }
-            if (writable) IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Move to Trash") }
             IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+            // Set apart, so a tap meant for Share or Save can't land on it.
+            if (writable) {
+                VerticalDivider(Modifier.height(24.dp).padding(horizontal = Tokens.Space.xs), color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.4f))
+                IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Move to Trash") }
+            }
             DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                 if (picked.size == 1) {
                     DropdownMenuItem(text = { Text("Share a link") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { more = false; onLink() })
@@ -661,11 +801,11 @@ private fun FilesBar(
                     DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { more = false; onRename() })
                 }
                 if (writable) {
-                    DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) }, onClick = { more = false; onMove() })
+                    DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { more = false; onMove() })
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -688,14 +828,24 @@ private fun BusyDialog(b: Busy, onCancel: () -> Unit) {
     )
 }
 
+/** A name to type: it opens focused with the old name selected up to its extension, so typing replaces it. */
 @Composable
 private fun NameDialog(title: String, label: String, start: String, confirm: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
-    var name by remember { mutableStateOf(start) }
+    val stem = start.lastIndexOf('.').takeIf { it > 0 } ?: start.length
+    var value by remember { mutableStateOf(TextFieldValue(start, TextRange(0, stem))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val name = value.text
     val ok = name.isNotBlank() && !name.contains('/') && !name.contains('\\')
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { OutlinedTextField(name, { name = it }, label = { Text(label) }, singleLine = true, isError = name.isNotEmpty() && !ok) },
+        text = {
+            OutlinedTextField(
+                value, { value = it }, label = { Text(label) }, singleLine = true, isError = name.isNotEmpty() && !ok,
+                modifier = Modifier.focusRequester(focus),
+            )
+        },
         confirmButton = { TextButton(onClick = { onDone(name.trim()) }, enabled = ok) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -780,11 +930,11 @@ private fun RequestFilesDialog(
                 OutlinedTextField(note, { note = it }, label = { Text("A note for them (optional)") }, minLines = 2)
                 Text("Works for", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                    listOf(1 to "1 day", 7 to "7 days", 30 to "30 days", 0 to "Never").forEach { (d, l) -> FilterChip(days == d, { days = d }, { Text(l) }) }
+                    listOf(1 to "1 day", 7 to "7 days", 30 to "30 days", 0 to "Never").forEach { (d, l) -> ChoiceChip(days == d, l) { days = d } }
                 }
                 Text("Room for", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                    listOf(1 to "1 GB", 10 to "10 GB", 50 to "50 GB", 0 to "No limit").forEach { (n, l) -> FilterChip(gb == n, { gb = n }, { Text(l) }) }
+                    listOf(1 to "1 GB", 10 to "10 GB", 50 to "50 GB", 0 to "No limit").forEach { (n, l) -> ChoiceChip(gb == n, l) { gb = n } }
                 }
                 OutlinedTextField(password, { password = it }, label = { Text("Password (optional)") }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -811,48 +961,79 @@ private fun RequestFilesDialog(
     )
 }
 
-/** Photos and videos of a Files library, full screen: swipe between them; videos stream from the PC. */
+/**
+ * Photos and videos of a Files library, full screen: swipe between them; videos stream from the PC.
+ * The photo viewer's own pieces: its header, zoom, tiles, and drag down to close.
+ */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun CloudViewer(server: String, lib: Long, files: List<Pair<CloudEntry, String>>, start: Int, token: String?, onClose: () -> Unit) {
+private fun CloudViewer(
+    server: String,
+    lib: Long,
+    files: List<Pair<CloudEntry, String>>,
+    start: Int,
+    onShare: (CloudEntry) -> Unit,
+    onSave: (CloudEntry) -> Unit,
+    onClose: () -> Unit,
+) {
     val ctx = LocalContext.current
     val pager = rememberPagerState(start) { files.size }
     val size = if (ctx.resources.displayMetrics.widthPixels > 1400) 2160 else 1600
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), key = { files[it].second }) { i ->
-                val (e, path) = files[i]
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (isVideo(e.name) && pager.currentPage == i) {
-                        val player = remember(path) {
-                            val http = DefaultHttpDataSource.Factory()
-                                .setDefaultRequestProperties(token?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap())
-                            ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
-                                setMediaItem(ExoItem.fromUri(Cloud.fileUrl(server, lib, path, inline = true)))
-                                prepare()
-                                playWhenReady = true
-                            }
-                        }
-                        DisposableEffect(player) { onDispose { player.release() } }
-                        VideoSurface(player, description = e.name)
-                    } else {
-                        AsyncImage(
-                            ImageRequest.Builder(ctx).data(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size)).build(),
-                            e.name, imageLoader = ctx.graph.viewerLoader, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
-                        )
-                        if (isVideo(e.name)) Icon(Icons.Filled.PlayCircle, "Video", Modifier.size(64.dp), tint = Color.White)
+    var zoomed by remember { mutableStateOf(false) }
+    var row by remember { mutableIntStateOf(0) }
+    var bars by remember { mutableStateOf(true) } // the header and the buttons: a tap flips them
+    var menu by remember { mutableStateOf(false) } // the ⋮ menu is open
+    val save = rememberPhoneSave()
+    val casting = ctx.graph.casting
+    val tv by casting.tv.collectAsState() // casting: the TV shows what's open here
+    LaunchedEffect(pager.settledPage, tv) {
+        val (e, path) = files.getOrNull(pager.settledPage) ?: return@LaunchedEffect
+        if (tv != null) casting.showFile(lib, path, e.name, isVideo(e.name), mimeOf(e.name), e.modifiedAt)
+    }
+    DismissableViewer(onClose, dismissEnabled = !zoomed) {
+        FreeRotationOnClose()
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { files[it].second }, userScrollEnabled = !zoomed) { i ->
+            val (e, path) = files[i]
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (isVideo(e.name) && pager.currentPage == i && tv != null) {
+                    AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size), e.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    TvVideo(tv!!, row)
+                } else if (isVideo(e.name) && pager.currentPage == i) {
+                    val player = remember(path) { pcPlayer(ctx, Cloud.fileUrl(server, lib, path, inline = true)).apply { playWhenReady = true } }
+                    DisposableEffect(player) { onDispose { player.release() } }
+                    VideoSurface(player, rowHeight = row, description = e.name, shown = bars, onShown = { bars = it }, hold = menu)
+                } else if (isVideo(e.name)) {
+                    AsyncImage(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size), e.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    Icon(Icons.Filled.PlayCircle, "Video", Modifier.size(64.dp), tint = Color.White)
+                } else {
+                    ZoomPhoto(
+                        ImageRequest.Builder(ctx).data(Cloud.thumbUrl(server, lib, path, e.modifiedAt, size)).build(),
+                        Cloud.thumbUrl(server, lib, path, e.modifiedAt),
+                        e.name,
+                        isCurrent = pager.currentPage == i,
+                        onTap = { bars = !bars },
+                        onZoomed = { zoomed = it },
+                    )
+                }
+            }
+        }
+        val cur = files.getOrNull(pager.currentPage)?.first
+        AnimatedVisibility(bars, enter = barEnter(top = true), exit = barExit(top = true)) {
+            ViewerHeader(cur?.name.orEmpty(), "${pager.currentPage + 1} of ${files.size}", onClose) {
+                CastButton()
+                RotateButton()
+                files.getOrNull(pager.currentPage)?.let { (e, path) ->
+                    ViewerMenu(menu, { menu = it }) {
+                        SaveItems(PcFile(Cloud.fileUrl(server, lib, path), e.name, mimeOf(e.name)), save) { menu = false }
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).statusBarsPadding().padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
-                val cur = files.getOrNull(pager.currentPage)?.first
-                Column(Modifier.weight(1f)) {
-                    Text(cur?.name.orEmpty(), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${pager.currentPage + 1} of ${files.size}", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+        }
+        if (cur != null) {
+            AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = barEnter(top = false), exit = barExit(top = false)) {
+                ViewerActions(if (isVideo(cur.name)) VideoBarColor else Color.Black.copy(alpha = 0.45f), onHeight = { row = it }) {
+                    ChromeAction(Icons.Outlined.Share, "Send") { onShare(cur) }
+                    ChromeAction(Icons.Outlined.Download, "Save") { onSave(cur) }
                 }
             }
         }
@@ -869,17 +1050,19 @@ internal fun describe(ctx: Context, u: Uri): Pair<String, Long>? = runCatching {
     }
 }.getOrNull()
 
-private fun mimeOf(f: File): String =
-    MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+private fun mimeOf(f: File): String = mimeOf(f.name)
 
-/** Opens a downloaded file in whatever app on the phone handles it. */
-internal fun openOnPhone(ctx: Context, f: File) {
+private fun mimeOf(name: String): String =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+
+/** Opens a downloaded file in whatever app on the phone handles it ([say] tells when none does). */
+internal fun openOnPhone(ctx: Context, f: File, say: (String) -> Unit) {
     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
     val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     try {
         ctx.startActivity(Intent.createChooser(intent, "Open “${f.name}” with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(ctx, "No app on this phone opens .${f.extension} files. Save it, or open it on the PC.", Toast.LENGTH_LONG).show()
+        say("No app on this phone opens .${f.extension} files. Save it, or open it on the PC.")
     }
 }
 

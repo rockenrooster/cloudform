@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -12,6 +14,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -52,7 +56,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -96,11 +100,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.media3.common.ErrorMessageProvider
-import androidx.media3.common.MediaItem as ExoItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.core.FfiException
@@ -109,6 +109,28 @@ import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
+import io.github.rockenrooster.cloudform.ui.albums.albumRoute
+import io.github.rockenrooster.cloudform.ui.files.folderRoute
+import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.core.Album
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.AssistChip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import io.github.rockenrooster.cloudform.ui.describe
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.formatDuration
@@ -131,6 +153,10 @@ import java.time.format.FormatStyle
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import io.github.rockenrooster.cloudform.data.PcFile
+import androidx.compose.runtime.collectAsState
 
 /** What the viewer pages through. `reveal` scrolls the source grid to an index and returns that cell's bounds. */
 @Stable
@@ -210,12 +236,21 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     var actions by remember { mutableIntStateOf(0) } // the action row's height: a video's time bar sits on it
     var zoomed by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) } // "info" | "share" | "album"
+    var menu by remember { mutableStateOf(false) } // the ⋮ menu is open
+    val save = rememberPhoneSave()
+    FreeRotationOnClose()
+    val tv by g.casting.tv.collectAsState() // casting: the TV shows what's open here
     val favorites = remember { mutableStateMapOf<String, Boolean>() }
-    var message by remember { mutableStateOf<String?>(null) }
+    val snack = LocalSnack.current
+    val nav = LocalNav.current
+    val haptics = LocalHapticFeedback.current
     val deletePhotos = rememberPhoneDelete(onDone = { viewer.dismiss() })
+    // Hearts changed here show in Favorites (and every grid) once the viewer closes, not under the
+    // finger while paging: the grids reload then.
+    DisposableEffect(Unit) { onDispose { if (favorites.isNotEmpty()) g.listingChanged.value++ } }
     val settled by remember { derivedStateOf { progress.value == 1f && !closing } }
     val heroVisible by remember { derivedStateOf { progress.value < 1f || closing } }
-    val dragging by remember { derivedStateOf { dragY.floatValue > 0f } }
+    val dragging by remember { derivedStateOf { dragY.floatValue != 0f } }
 
     // Light status-bar icons over the black viewer, whatever the app theme.
     val view = LocalView.current
@@ -230,7 +265,9 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val current = request.itemAt(pager.currentPage)
-        fun dragFraction() = (dragY.floatValue / screen.height).coerceIn(0f, 1f)
+        val settledItem = request.itemAt(pager.settledPage)
+        LaunchedEffect(settledItem?.uid, tv) { if (tv != null) settledItem?.let { g.casting.show(it) } }
+        fun dragFraction() = (dragY.floatValue / screen.height).coerceIn(0f, 1f) // a drag up doesn't fade or shrink
         fun contentScale() = (1f - back.floatValue * 0.1f) * (1f - dragFraction() * 0.35f)
 
         LaunchedEffect(Unit) {
@@ -286,10 +323,21 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     .draggable(
                         orientation = Orientation.Vertical,
                         enabled = !zoomed,
-                        state = rememberDraggableState { dy -> dragY.floatValue = max(0f, dragY.floatValue + dy) },
+                        // Down closes; up (held back to a third of the finger) opens the photo's details.
+                        state = rememberDraggableState { dy ->
+                            dragY.floatValue = (dragY.floatValue + if (dragY.floatValue < 0f || (dragY.floatValue == 0f && dy < 0f)) dy / 3 else dy)
+                                .coerceAtLeast(-screen.height * 0.08f)
+                        },
                         onDragStopped = { velocity ->
-                            if (dragY.floatValue > screen.height * 0.12f || velocity > 1800f) close()
-                            else Animatable(dragY.floatValue).animateTo(0f, tween(Tokens.Motion.fast)) { dragY.floatValue = value }
+                            val y = dragY.floatValue
+                            when {
+                                y > screen.height * 0.12f || (y > 0f && velocity > 1800f) -> close()
+                                y < -screen.height * 0.03f || (y < 0f && velocity < -1200f) -> {
+                                    sheet = "info"
+                                    Animatable(y).animateTo(0f, tween(Tokens.Motion.base)) { dragY.floatValue = value }
+                                }
+                                else -> Animatable(y).animateTo(0f, tween(Tokens.Motion.fast)) { dragY.floatValue = value }
+                            }
                         },
                     ),
             ) { page ->
@@ -297,7 +345,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                 val isCurrent = page == pager.settledPage
                 when {
                     item == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-                    item.isVideo -> VideoPage(item, server, request.thumbPx, isCurrent, g.session.token, actions, onChrome = { chrome = it })
+                    item.isVideo -> VideoPage(item, server, request.thumbPx, isCurrent, actions, chrome, menu, tv, onChrome = { chrome = it })
                     else -> PhotoPage(item, server, request.thumbPx, quality, isCurrent, onTap = { chrome = !chrome }, onZoomed = { zoomed = it })
                 }
             }
@@ -323,7 +371,8 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
             )
         }
 
-        AnimatedVisibility(visible = chrome && settled && !dragging, enter = fadeIn(), exit = fadeOut()) {
+        // Each bar brings its own slide (see barEnter): the header up, the buttons down.
+        AnimatedVisibility(visible = chrome && settled && !dragging, enter = EnterTransition.None, exit = ExitTransition.None) {
             Box(Modifier.fillMaxSize()) {
                 // Where black shows above or below the picture, the bars are solid black: part of that band,
                 // never a see-through strip across the picture's edge. Over a picture that reaches the
@@ -333,21 +382,28 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     if (pic != null && pic.top >= 1f) Color.Black else Color.Black.copy(alpha = 0.45f),
                     label = "header",
                 )
-                Row(
-                    Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
-                        .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xs),
-                    verticalAlignment = Alignment.CenterVertically,
+                ViewerHeader(
+                    title = current?.let { formatTaken(it.takenAt, it.tz, FormatStyle.LONG) }.orEmpty(),
+                    subtitle = current?.path?.substringAfterLast('/'),
+                    color = headerColor,
+                    onClose = ::close,
+                    modifier = Modifier.animateEnterExit(barEnter(top = true), barExit(top = true)),
                 ) {
-                    IconButton(onClick = ::close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close", tint = Color.White) }
-                    current?.let {
-                        Column(Modifier.weight(1f)) {
-                            Text(formatTaken(it.takenAt, it.tz, FormatStyle.LONG), color = Color.White, style = MaterialTheme.typography.titleMedium)
-                            Text(it.path.substringAfterLast('/'), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                        }
-                        // Up here, away from Share and Favorite below: only for what this phone backed up.
-                        if (it.originDevice != null && it.originDevice == g.settings.deviceId) {
-                            IconButton(onClick = { deletePhotos(listOf(it.uid)) }) {
-                                Icon(Icons.Outlined.Delete, "Delete", tint = Color.White)
+                    CastButton()
+                    RotateButton()
+                    ViewerMenu(menu, { menu = it }) {
+                        current?.let { item ->
+                            val name = item.path.substringAfterLast('/').ifEmpty { item.uid }
+                            SaveItems(PcFile(originalUrl(server, item.uid), name, item.mime), save) { menu = false }
+                            // Away from Share and Favorite, below a line and its own confirmation: only for
+                            // what this phone backed up.
+                            if (item.originDevice != null && item.originDevice == g.settings.deviceId) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; deletePhotos(listOf(item.uid)) },
+                                )
                             }
                         }
                     }
@@ -380,7 +436,8 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                         label = "tiles",
                     )
                     Row(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(rowColor)
+                        Modifier.align(Alignment.BottomCenter).animateEnterExit(barEnter(top = false), barExit(top = false))
+                            .fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
                             .navigationBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = lift),
                         horizontalArrangement = Arrangement.Center,
@@ -388,16 +445,17 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                         // Four equal buttons; on a wide screen they stay a hand's width, centered.
                         Row(Modifier.widthIn(max = 560.dp), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                         ChromeAction(Icons.Outlined.Share, "Share") { sheet = "share" }
-                        ChromeAction(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
+                        ChromeAction(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite", on = fav) {
                             val uid = current.uid
                             favorites[uid] = !fav // optimistic; the core updates its local copy before the server answers
+                            haptics.performHapticFeedback(if (fav) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                             scope.launch {
                                 try {
                                     g.core.setFavorite(uid, !fav)
                                 } catch (e: FfiException) {
                                     g.session.check(e)
                                     favorites[uid] = fav
-                                    message = e.plain()
+                                    snack.show(e.plain())
                                 }
                             }
                         }
@@ -409,19 +467,20 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
             }
         }
 
-        message?.let {
-            LaunchedEffect(it) { delay(3000); message = null }
-            Text(
-                it, color = Color.White,
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.75f), MaterialTheme.shapes.medium).padding(Tokens.Space.md),
-            )
-        }
-
         val item = current
         if (item != null) when (sheet) {
-            "info" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { InfoPanel(item) }
+            "info" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
+                InfoPanel(item) { route ->
+                    sheet = null
+                    viewer.dismiss()
+                    nav.navigate(route)
+                }
+            }
             "share" -> ShareSheet(uids = listOf(item.uid), albumId = null, single = item, onDismiss = { sheet = null })
-            "album" -> AddToAlbumSheet(uids = listOf(item.uid), onDismiss = { sheet = null }, onDone = { message = it; sheet = null })
+            "album" -> AddToAlbumSheet(uids = listOf(item.uid), onDismiss = { sheet = null }) { done, albumId ->
+                sheet = null
+                if (albumId != null) snack.show(done, "View") { viewer.dismiss(); nav.navigate(albumRoute(albumId)) } else snack.show(done)
+            }
         }
     }
 }
@@ -429,17 +488,72 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
 /** A tile's top above the bottom of its touch area: the 40 dp tile plus 4 dp under it. */
 private val TileTop = 44.dp
 
+/** A viewer's bars come and go like a video's own controls, at their pace: the top one up, the bottom one down. */
+private const val BAR_MS = 250
+
+fun barEnter(top: Boolean) = slideInVertically(tween(BAR_MS)) { if (top) -it else it } + fadeIn(tween(BAR_MS))
+
+fun barExit(top: Boolean) = slideOutVertically(tween(BAR_MS)) { if (top) -it else it } + fadeOut(tween(BAR_MS))
+
 /**
- * One of the viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
+ * The top of every full-screen viewer (photos, a folder's files, the Trash): back, what it is, and
+ * actions on the right. [color] is the bar's ground (see-through over a picture, solid over black).
+ */
+@Composable
+fun ViewerHeader(
+    title: String,
+    subtitle: String?,
+    onClose: () -> Unit,
+    color: Color = Color.Black.copy(alpha = 0.45f),
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier.fillMaxWidth().background(color).statusBarsPadding()
+            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close", tint = Color.White) }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrEmpty()) {
+                Text(subtitle, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        actions()
+    }
+}
+
+/**
+ * The row of action tiles at the foot of a viewer. [color] is its ground; [onHeight] reports its
+ * height (a video's time bar sits on it).
+ */
+@Composable
+fun ViewerActions(color: Color, modifier: Modifier = Modifier, onHeight: (Int) -> Unit = {}, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().background(color).onSizeChanged { onHeight(it.height) }
+            .navigationBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = Tokens.Space.xs),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Row(Modifier.widthIn(max = 560.dp), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm), content = content)
+    }
+}
+
+/**
+ * One of a viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
  * Fixed sizes (a 40 dp tile at the top of a 44 dp touch area) so [TileTop] holds, the row starts
  * right at the tiles' tops, and it can set them exactly on a picture's edge.
  */
 @Composable
-private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+fun RowScope.ChromeAction(icon: ImageVector, label: String, enabled: Boolean = true, on: Boolean? = null, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
+    val ink = if (enabled) Color.White else Color.White.copy(alpha = 0.4f)
     Box(
-        Modifier.weight(1f).height(TileTop).clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onClick),
+        Modifier.weight(1f).height(TileTop)
+            .clickable(interactionSource = press, indication = null, enabled = enabled, role = if (on != null) Role.Switch else Role.Button, onClick = onClick)
+            // A toggle (the heart) says whether it's on.
+            .then(if (on != null) Modifier.semantics { stateDescription = if (on) "On" else "Off" } else Modifier),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -448,8 +562,8 @@ private fun RowScope.ChromeAction(icon: ImageVector, label: String, onClick: () 
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = Color.White)
-            Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
+            Icon(icon, null, Modifier.size(20.dp), tint = ink)
+            Text(label, color = ink, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
         }
     }
 }
@@ -465,30 +579,79 @@ private fun PhotoPage(
     onZoomed: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
-    val g = ctx.graph
-    val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f))
-    val image = rememberZoomableImageState(zoom)
-    if (isCurrent) {
-        LaunchedEffect(zoom) { snapshotFlow { (zoom.zoomFraction ?: 0f) > 0.01f }.collect(onZoomed) }
-    }
     val model = remember(item.uid, quality) {
         ImageRequest.Builder(ctx)
             .data(if (quality == "original") originalUrl(server, item.uid) else previewUrl(server, item.uid, quality))
             .build()
     }
+    ZoomPhoto(model, thumbRequest(ctx, server, item, thumbPx), describe(item), isCurrent, onTap, onZoomed)
+}
+
+/**
+ * A picture full screen: pinch and double-tap to zoom (up to 6×). [placeholder] (the grid's
+ * thumbnail, already in memory) shows at once until the full picture is on screen.
+ */
+@Composable
+fun ZoomPhoto(
+    model: Any,
+    placeholder: Any?,
+    description: String?,
+    isCurrent: Boolean = true,
+    onTap: () -> Unit = {},
+    onZoomed: (Boolean) -> Unit = {},
+    onError: () -> Unit = {},
+) {
+    val g = LocalContext.current.graph
+    val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f))
+    val image = rememberZoomableImageState(zoom)
+    if (isCurrent) {
+        LaunchedEffect(zoom) { snapshotFlow { (zoom.zoomFraction ?: 0f) > 0.01f }.collect(onZoomed) }
+    }
     Box(Modifier.fillMaxSize()) {
-        // The grid thumbnail shows at once (no loading wall) until the full image is on screen.
-        if (!image.isImageDisplayed) {
-            AsyncImage(thumbRequest(ctx, server, item, thumbPx), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        if (!image.isImageDisplayed && placeholder != null) {
+            AsyncImage(placeholder, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, onError = { onError() })
         }
         ZoomableAsyncImage(
             model = model,
-            contentDescription = describe(item),
+            contentDescription = description,
             state = image,
             imageLoader = g.viewerLoader,
             modifier = Modifier.fillMaxSize(),
             onClick = { onTap() },
         )
+    }
+}
+
+/**
+ * A full-screen viewer in a dialog of its own (a folder's files, the Trash) that closes the way the
+ * photo viewer does: drag it down and let go. The black ground fades as it goes.
+ */
+@Composable
+fun DismissableViewer(onClose: () -> Unit, dismissEnabled: Boolean = true, content: @Composable BoxScope.() -> Unit) {
+    val scope = rememberCoroutineScope()
+    val dragY = remember { Animatable(0f) }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val height = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = (1f - dragY.value / height * 1.6f).coerceIn(0f, 1f))) })
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { translationY = dragY.value; val s = 1f - (dragY.value / height * 0.3f).coerceIn(0f, 0.3f); scaleX = s; scaleY = s }
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        enabled = dismissEnabled,
+                        state = rememberDraggableState { dy -> scope.launch { dragY.snapTo(max(0f, dragY.value + dy)) } },
+                        onDragStopped = { v ->
+                            if (dragY.value > height * 0.12f || v > 1800f) onClose()
+                            else dragY.animateTo(0f, tween(Tokens.Motion.base))
+                        },
+                    ),
+                content = content,
+            )
+        }
     }
 }
 
@@ -501,9 +664,19 @@ val VideoProblem = ErrorMessageProvider<PlaybackException> { e ->
     )
 }
 
-/** Full-quality video, streamed from the original with the device token (Range requests for seeking). */
+/** Full-quality video, streamed from the original. */
 @Composable
-private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: Boolean, token: String?, actions: Int, onChrome: (Boolean) -> Unit) {
+private fun VideoPage(
+    item: MediaItem,
+    server: String,
+    thumbPx: Int,
+    isCurrent: Boolean,
+    actions: Int,
+    chrome: Boolean,
+    hold: Boolean,
+    tv: String?,
+    onChrome: (Boolean) -> Unit,
+) {
     val ctx = LocalContext.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AsyncImage(thumbRequest(ctx, server, item, thumbPx), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -511,51 +684,85 @@ private fun VideoPage(item: MediaItem, server: String, thumbPx: Int, isCurrent: 
             Icon(Icons.Filled.PlayCircle, "Video", Modifier.size(64.dp), tint = Color.White)
             return@Box
         }
-        val player = remember(item.uid) {
-            val http = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(token?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap())
-            ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
-                setMediaItem(ExoItem.fromUri(originalUrl(server, item.uid)))
-                prepare()
-                playWhenReady = true
-            }
+        if (tv != null) {
+            TvVideo(tv, actions)
+            return@Box
         }
+        val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid)).apply { playWhenReady = true } }
         DisposableEffect(player) { onDispose { player.release() } }
         // Centered like its thumbnail; only the time bar is lifted, onto the viewer's action row.
-        VideoSurface(player, rowHeight = actions, description = describe(item), onControls = onChrome)
+        VideoSurface(player, rowHeight = actions, description = describe(item), shown = chrome, onShown = onChrome, hold = hold)
     }
 }
 
+/** Where a photo's date came from, in plain words (null when it's the camera's own: nothing to say). */
+private fun dateSource(source: String?): String? = when (source) {
+    "exif", null -> null
+    "video" -> "From the video's own record"
+    "filename" -> "From the file's name"
+    "file" -> "From the file's date: it has no camera date"
+    else -> null
+}
+
+/**
+ * A photo's details: when, what file, which camera, where, which folder (tap to go there), which
+ * phone backed it up and which albums it's in (tap one to open it). [onOpen] takes a route.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InfoPanel(item: MediaItem) {
+private fun InfoPanel(item: MediaItem, onOpen: (String) -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val info by produceState<Result<ItemInfo>?>(null, item.uid) {
         value = runCatching { g.core.itemInfo(item.uid) }.onFailure { g.session.check(it) }
     }
+    val albumIds = info?.getOrNull()?.albumIds.orEmpty()
+    val albums by produceState(emptyList<Album>(), albumIds) {
+        if (albumIds.isNotEmpty()) value = runCatching { g.core.albums() }.getOrDefault(emptyList()).filter { it.id in albumIds }
+    }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Tokens.Space.xl)) {
         val i = info?.getOrNull()
-        InfoRow("Taken", formatTaken(item.takenAt, item.tz, FormatStyle.FULL) + (i?.dateSource?.let { "\nDate from $it" } ?: ""))
-        InfoRow("File", i?.name ?: item.path.substringAfterLast('/'))
-        InfoRow("Size", "${formatBytes(item.size.toLong())} · ${item.width} × ${item.height}" + (item.durationMs?.let { " · ${formatDuration(it.toLong())}" } ?: ""))
-        i?.camera?.let { InfoRow("Camera", it) }
+        InfoRow(Icons.Outlined.Event, formatTaken(item.takenAt, item.tz, FormatStyle.FULL), dateSource(i?.dateSource))
+        val megapixels = if (!item.isVideo && item.width.toLong() * item.height.toLong() >= 1_000_000) {
+            String.format(java.util.Locale.getDefault(), " · %.0f MP", item.width.toDouble() * item.height.toDouble() / 1e6)
+        } else ""
+        InfoRow(
+            if (item.isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+            i?.name ?: item.path.substringAfterLast('/'),
+            "${formatBytes(item.size.toLong())} · ${item.width} × ${item.height}$megapixels" + (item.durationMs?.let { " · ${formatDuration(it.toLong())}" } ?: ""),
+        )
+        i?.camera?.let { InfoRow(Icons.Outlined.PhotoCamera, it, null) }
         val lat = i?.lat
         val lon = i?.lon
         if (lat != null && lon != null) {
-            ListItem(
-                overlineContent = { Text("Place") },
-                headlineContent = { Text(String.format(java.util.Locale.ROOT, "%.5f, %.5f", lat, lon)) },
-                trailingContent = {
-                    TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon"))) } }) {
-                        Text("Open map")
-                    }
-                },
-            )
+            InfoRow(Icons.Outlined.Place, String.format(java.util.Locale.ROOT, "%.5f, %.5f", lat, lon), null) {
+                TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon"))) } }) {
+                    Text("Open map")
+                }
+            }
         }
-        InfoRow("Folder", (i?.libraryName?.let { "$it / " } ?: "") + item.path.substringBeforeLast('/', ""))
-        i?.originDeviceName?.let { InfoRow("Backed up from", it) }
-        val albums = i?.albumIds?.size ?: 0
-        if (albums > 0) InfoRow("Albums", if (albums == 1) "In 1 album" else "In $albums albums")
+        val dir = item.path.substringBeforeLast('/', "")
+        InfoRow(Icons.Outlined.Folder, (i?.libraryName?.let { "$it / " } ?: "") + dir.ifEmpty { "(top folder)" }, null) {
+            TextButton(onClick = { onOpen(folderRoute(item.libraryId, dir)) }) { Text("Show") }
+        }
+        i?.originDeviceName?.let {
+            val here = item.originDevice != null && item.originDevice == g.settings.deviceId
+            InfoRow(Icons.Outlined.PhoneAndroid, it, if (here) "Backed up from this phone" else "Backed up from another device")
+        }
+        if (albums.isEmpty() && albumIds.isNotEmpty()) {
+            // Names need the PC; offline, at least how many.
+            InfoRow(Icons.Outlined.PhotoAlbum, if (albumIds.size == 1) "In 1 album" else "In ${albumIds.size} albums", null)
+        }
+        if (albums.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.lg)) {
+                Icon(Icons.Outlined.PhotoAlbum, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Tokens.Space.sm))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                    albums.forEach { a ->
+                        AssistChip(onClick = { onOpen(albumRoute(a.id)) }, label = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                }
+            }
+        }
         when {
             info == null -> Box(Modifier.fillMaxWidth().padding(Tokens.Space.lg), Alignment.Center) { CircularProgressIndicator() }
             info?.isFailure == true -> Text(
@@ -568,6 +775,11 @@ private fun InfoPanel(item: MediaItem) {
 }
 
 @Composable
-private fun InfoRow(label: String, value: String) {
-    ListItem(overlineContent = { Text(label) }, headlineContent = { Text(value) })
+private fun InfoRow(icon: ImageVector, value: String, detail: String?, action: (@Composable () -> Unit)? = null) {
+    ListItem(
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        headlineContent = { Text(value) },
+        supportingContent = detail?.let { { Text(it) } },
+        trailingContent = action,
+    )
 }

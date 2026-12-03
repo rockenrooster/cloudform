@@ -64,6 +64,13 @@ pub struct ListFilter {
     pub favorites_only: bool,
     pub device: Option<i64>,
     pub library_id: Option<i64>,
+    /// Taken at or after this, in the photos' local time (ms, as if that time were UTC).
+    pub taken_from: Option<i64>,
+    /// Taken before this, in the photos' local time (ms, as if that time were UTC).
+    pub taken_to: Option<i64>,
+    /// The phone's own UTC offset in minutes, for photos with no offset of their own (most videos):
+    /// their days and months are counted in the phone's time, as the phone shows them. None: UTC.
+    pub local_tz: Option<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +480,22 @@ impl Store {
             w.push(format!("library_id = ?{}", p.len() + 1));
             p.push(Value::Integer(l));
         }
+        // Local time, the way the month and day buckets count it.
+        let fallback = f.local_tz.unwrap_or(0);
+        if let Some(t) = f.taken_from {
+            w.push(format!(
+                "taken_at + COALESCE(tz, {fallback}) * 60000 >= ?{}",
+                p.len() + 1
+            ));
+            p.push(Value::Integer(t));
+        }
+        if let Some(t) = f.taken_to {
+            w.push(format!(
+                "taken_at + COALESCE(tz, {fallback}) * 60000 < ?{}",
+                p.len() + 1
+            ));
+            p.push(Value::Integer(t));
+        }
         (w.join(" AND "), p)
     }
 
@@ -486,12 +509,22 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Month buckets in the photos' local time, newest first.
+    /// Month buckets (`YYYY-MM`) in the photos' local time, newest first.
     pub fn month_counts(&self, f: &ListFilter) -> Result<Vec<MonthCount>> {
+        self.buckets(f, "%Y-%m")
+    }
+
+    /// Day buckets (`YYYY-MM-DD`) in the photos' local time, newest first.
+    pub fn day_counts(&self, f: &ListFilter) -> Result<Vec<MonthCount>> {
+        self.buckets(f, "%Y-%m-%d")
+    }
+
+    fn buckets(&self, f: &ListFilter, fmt: &str) -> Result<Vec<MonthCount>> {
         let (w, p) = Self::where_clause(f);
+        let fallback = f.local_tz.unwrap_or(0); // an i32 of ours: safe to put in the SQL as it is
         let conn = self.c();
         let mut st = conn.prepare(&format!(
-            "SELECT strftime('%Y-%m', (taken_at + COALESCE(tz, 0) * 60000) / 1000, 'unixepoch') AS m, COUNT(*)
+            "SELECT strftime('{fmt}', (taken_at + COALESCE(tz, {fallback}) * 60000) / 1000, 'unixepoch') AS m, COUNT(*)
              FROM items WHERE {w} GROUP BY m ORDER BY m DESC"
         ))?;
         let rows = st.query_map(rusqlite::params_from_iter(p), |r| {
@@ -518,10 +551,32 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// The newest arrivals in the listing copy, newest first. Rows keep their rowid when they
+    /// change, so this is the order the PC first sent them in: its own order on a fresh copy.
+    pub fn recently_added(&self, f: &ListFilter, limit: u32) -> Result<Vec<ItemSummary>> {
+        let (w, mut p) = Self::where_clause(f);
+        let n = p.len();
+        p.push(rusqlite::types::Value::Integer(limit as i64));
+        let conn = self.c();
+        let mut st = conn.prepare(&format!(
+            "SELECT {COLS} FROM items WHERE {w} ORDER BY rowid DESC LIMIT ?{}",
+            n + 1
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(p), row_to_item)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// "On this day": items taken on `month_day` ("MM-DD", in the photos' local time) in a year
     /// before `before_year`, newest first.
-    pub fn on_this_day(&self, month_day: &str, before_year: i32) -> Result<Vec<ItemSummary>> {
-        let local = "(taken_at + COALESCE(tz, 0) * 60000) / 1000, 'unixepoch'";
+    /// `local_tz`: the phone's UTC offset in minutes, for items with none of their own (most videos).
+    pub fn on_this_day(
+        &self,
+        month_day: &str,
+        before_year: i32,
+        local_tz: Option<i32>,
+    ) -> Result<Vec<ItemSummary>> {
+        let fallback = local_tz.unwrap_or(0); // an i32 of ours: safe to put in the SQL as it is
+        let local = format!("(taken_at + COALESCE(tz, {fallback}) * 60000) / 1000, 'unixepoch'");
         let conn = self.c();
         let mut st = conn.prepare(&format!(
             "SELECT {COLS} FROM items WHERE strftime('%m-%d', {local}) = ?1
@@ -711,12 +766,35 @@ mod tests {
         })
         .unwrap();
         let uids: Vec<String> = s
-            .on_this_day("11-30", 2026)
+            .on_this_day("11-30", 2026, None)
             .unwrap()
             .into_iter()
             .map(|i| i.uid)
             .collect();
         assert_eq!(uids, vec!["b", "a"]);
+
+        // No offset of its own (a video), at 2025-12-01 03:00 UTC: Nov 30 for a phone at UTC-6.
+        s.apply_changes(&ChangesResponse {
+            cache_id: "c1".into(),
+            reset: false,
+            items: vec![ItemSummary {
+                tz: None,
+                ..mk("v", 1_764_558_000_000, 0)
+            }],
+            deleted: vec![],
+            next: 6,
+            more: false,
+        })
+        .unwrap();
+        let day = |tz| -> Vec<String> {
+            s.on_this_day("11-30", 2026, tz)
+                .unwrap()
+                .into_iter()
+                .map(|i| i.uid)
+                .collect()
+        };
+        assert!(day(Some(-360)).contains(&"v".to_string()));
+        assert!(!day(None).contains(&"v".to_string()));
     }
 
     #[test]
@@ -768,5 +846,106 @@ mod tests {
             s.month_counts(&ListFilter::default()).unwrap()[0].key,
             "1970-01"
         );
+    }
+
+    #[test]
+    fn days_year_range_and_arrival_order() {
+        let s = Store::open_in_memory().unwrap();
+        let mk = |uid: &str, t: i64, tz: i32| ItemSummary {
+            uid: uid.into(),
+            library_id: 1,
+            path: format!("{uid}.jpg"),
+            kind: MediaKind::Image,
+            taken_at: t,
+            tz: Some(tz),
+            width: 1,
+            height: 1,
+            size: 1,
+            duration_ms: None,
+            thumbhash: None,
+            thumb_v: 1,
+            mime: "image/jpeg".into(),
+            origin_device: None,
+            favorite: false,
+        };
+        let sync = |items: Vec<ItemSummary>, reset: bool| {
+            s.apply_changes(&ChangesResponse {
+                cache_id: "c1".into(),
+                reset,
+                items,
+                deleted: vec![],
+                next: 1,
+                more: false,
+            })
+            .unwrap()
+        };
+        sync(
+            vec![
+                mk("old", 1_732_960_800_000, 0),   // 2024-11-30 10:00
+                mk("late", 1_764_541_800_000, 60), // 2025-11-30 23:30 local
+                mk("next", 1_764_545_400_000, 60), // 2025-12-01 00:30 local
+            ],
+            true,
+        );
+        sync(vec![mk("new", 1_764_417_600_000, 0)], false); // 2025-11-29, arrives last
+        sync(vec![mk("old", 1_732_960_800_000, 0)], false); // changed: keeps its place
+
+        let days: Vec<(String, u64)> = s
+            .day_counts(&ListFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.key, d.count))
+            .collect();
+        assert_eq!(
+            days,
+            vec![
+                ("2025-12-01".into(), 1),
+                ("2025-11-30".into(), 1),
+                ("2025-11-29".into(), 1),
+                ("2024-11-30".into(), 1)
+            ]
+        );
+
+        // No offset of its own (a video): counted in the phone's time when the phone says what that is.
+        sync(
+            vec![ItemSummary {
+                tz: None,
+                ..mk("video", 1_764_558_000_000, 0)
+            }], // 2025-12-01 03:00 UTC
+            false,
+        );
+        let cst = ListFilter {
+            local_tz: Some(-360),
+            ..Default::default()
+        };
+        assert!(
+            s.day_counts(&cst)
+                .unwrap()
+                .iter()
+                .any(|d| d.key == "2025-11-30" && d.count == 2)
+        );
+        assert!(
+            s.day_counts(&ListFilter::default())
+                .unwrap()
+                .iter()
+                .any(|d| d.key == "2025-12-01" && d.count == 2)
+        );
+        s.forget_items(&["video".to_string()]).unwrap();
+
+        // 2025 in local time: 1_735_689_600_000 = 2025-01-01, 1_767_225_600_000 = 2026-01-01.
+        let y2025 = ListFilter {
+            taken_from: Some(1_735_689_600_000),
+            taken_to: Some(1_767_225_600_000),
+            ..Default::default()
+        };
+        assert_eq!(s.item_count(&y2025).unwrap(), 3);
+
+        let order: Vec<String> = s
+            .recently_added(&ListFilter::default(), 10)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.uid)
+            .collect();
+        assert_eq!(order, vec!["new", "next", "late", "old"]);
     }
 }

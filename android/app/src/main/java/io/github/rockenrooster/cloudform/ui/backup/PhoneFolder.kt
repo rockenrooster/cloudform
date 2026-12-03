@@ -37,6 +37,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.rockenrooster.cloudform.data.PhoneItem
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
@@ -65,6 +68,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
     val g = ctx.graph
     val s = g.settings
     val nav = LocalNav.current
+    val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
     var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -109,11 +113,13 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
         }
     }
 
-    BackHandler(selecting) { selection.clear() }
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             if (!selecting) {
                 TopAppBar(
+                    scrollBehavior = bar,
                     title = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                     actions = {
@@ -165,7 +171,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                         list, layout, backedUp, selection,
                         canPick = { true },
                         cantPick = "",
-                        onOpen = { openOnPhone(ctx, it) },
+                        onOpen = { openOnPhone(ctx, it) { m -> snack.show(m) } },
                     )
                 }
             }

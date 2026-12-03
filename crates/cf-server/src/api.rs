@@ -80,6 +80,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::setup_link::routes())
         .merge(crate::immich::routes())
         .merge(crate::music::routes())
+        .merge(crate::cast::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
 
     let compress = CompressionLayer::new().compress_when(

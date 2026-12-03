@@ -351,10 +351,23 @@ pub struct BackupResult {
 #[derive(uniffi::Record, Default)]
 pub struct ListFilter {
     /// "image", "video" or None for both.
+    #[uniffi(default = None)]
     pub kind: Option<String>,
+    #[uniffi(default = false)]
     pub favorites_only: bool,
+    #[uniffi(default = None)]
     pub device: Option<i64>,
+    #[uniffi(default = None)]
     pub library_id: Option<i64>,
+    /// Taken at or after this, in the photos' local time (ms, as if that time were UTC).
+    #[uniffi(default = None)]
+    pub taken_from: Option<i64>,
+    /// Taken before this, in the photos' local time.
+    #[uniffi(default = None)]
+    pub taken_to: Option<i64>,
+    /// The phone's UTC offset in minutes, for photos with none of their own (their days and months).
+    #[uniffi(default = None)]
+    pub local_tz: Option<i32>,
 }
 
 impl From<ListFilter> for cf_core::ListFilter {
@@ -368,8 +381,26 @@ impl From<ListFilter> for cf_core::ListFilter {
             favorites_only: f.favorites_only,
             device: f.device,
             library_id: f.library_id,
+            taken_from: f.taken_from,
+            taken_to: f.taken_to,
+            local_tz: f.local_tz,
         }
     }
+}
+
+/// A folder whose name matches a search, with how many photos and videos are in it.
+#[derive(uniffi::Record)]
+pub struct SearchFolder {
+    pub library_id: i64,
+    pub dir: String,
+    pub count: u64,
+}
+
+/// What a search found: photos and videos, and folders by name.
+#[derive(uniffi::Record)]
+pub struct SearchHits {
+    pub items: Vec<MediaItem>,
+    pub folders: Vec<SearchFolder>,
 }
 
 #[derive(uniffi::Record)]
@@ -473,6 +504,8 @@ pub struct Album {
     pub editable: bool,
     /// A folder shown in Albums as it is: removing it only takes it out of Albums.
     pub linked: bool,
+    /// Who made a curated album (their display name); None for folder albums.
+    pub owner: Option<String>,
 }
 
 /// An album opened: its photos and, for a folder album, its sub-albums (subfolders).
@@ -500,6 +533,7 @@ impl From<p::AlbumSummary> for Album {
             end: a.end,
             editable: a.editable,
             linked: a.linked,
+            owner: a.owner,
         }
     }
 }
@@ -626,6 +660,27 @@ impl CloudformCore {
     /// (e.g. the public address while away from home).
     pub fn set_session(&self, server_url: String, token: String, alt_urls: Vec<String>) -> R<()> {
         Ok(self.core.set_session(&server_url, &token, &alt_urls)?)
+    }
+
+    /// The paired server's id (from pairing): plain-HTTP addresses must answer with it before the
+    /// token goes to them. Set it right after `set_session` on app start.
+    pub fn set_server_id(&self, server_id: Option<String>) {
+        self.core.set_server_id(server_id)
+    }
+
+    /// The phone moved to another network: plain-HTTP addresses are checked again before use.
+    pub fn network_changed(&self) {
+        self.core.network_changed()
+    }
+
+    /// The server address in use, when the token may go there now (HTTPS, or checked on this network).
+    pub fn verified_server_url(&self) -> Option<String> {
+        self.core.verified_server_url()
+    }
+
+    /// Like `verified_server_url`, checking the address (or another one) first when it has to.
+    pub async fn ensure_verified_server_url(&self) -> Option<String> {
+        self.core.ensure_verified_server_url().await
     }
 
     /// Every known address of the paired server (for adding the token to image and video requests).
@@ -808,14 +863,44 @@ impl CloudformCore {
             .collect())
     }
 
-    /// A page of the timeline, newest first.
-    /// "On this day": photos and videos taken on this month and day in earlier years, newest
-    /// first, from the listing copy (works offline).
-    pub fn on_this_day(&self, month: u32, day: u32, before_year: i32) -> R<Vec<MediaItem>> {
+    /// Day buckets (`YYYY-MM-DD`, the photos' local time), newest first.
+    pub fn day_counts(&self, filter: ListFilter) -> R<Vec<MonthCount>> {
         Ok(self
             .core
             .store
-            .on_this_day(&format!("{month:02}-{day:02}"), before_year)?
+            .day_counts(&filter.into())?
+            .into_iter()
+            .map(|m| MonthCount {
+                key: m.key,
+                count: m.count,
+            })
+            .collect())
+    }
+
+    /// The newest arrivals in the listing copy, newest first (works offline).
+    pub fn recently_added(&self, filter: ListFilter, limit: u32) -> R<Vec<MediaItem>> {
+        Ok(self
+            .core
+            .store
+            .recently_added(&filter.into(), limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// "On this day": photos and videos taken on this month and day in earlier years, newest
+    /// first, from the listing copy (works offline).
+    pub fn on_this_day(
+        &self,
+        month: u32,
+        day: u32,
+        before_year: i32,
+        local_tz: Option<i32>,
+    ) -> R<Vec<MediaItem>> {
+        Ok(self
+            .core
+            .store
+            .on_this_day(&format!("{month:02}-{day:02}"), before_year, local_tz)?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -959,16 +1044,20 @@ impl CloudformCore {
             .collect())
     }
 
-    pub async fn search(&self, query: String) -> R<Vec<MediaItem>> {
-        Ok(self
-            .core
-            .client()?
-            .search(&query)
-            .await?
-            .items
-            .into_iter()
-            .map(Into::into)
-            .collect())
+    pub async fn search(&self, query: String) -> R<SearchHits> {
+        let r = self.core.client()?.search(&query).await?;
+        Ok(SearchHits {
+            items: r.items.into_iter().map(Into::into).collect(),
+            folders: r
+                .dirs
+                .into_iter()
+                .map(|d| SearchFolder {
+                    library_id: d.library_id,
+                    dir: d.dir,
+                    count: d.count,
+                })
+                .collect(),
+        })
     }
 
     pub async fn albums(&self) -> R<Vec<Album>> {
@@ -1035,6 +1124,34 @@ impl CloudformCore {
             })
             .await?;
         Ok(a.into())
+    }
+
+    /// Renames a curated album this account made.
+    pub async fn rename_album(&self, album_id: String, name: String) -> R<Album> {
+        let patch = p::AlbumPatch {
+            name: Some(name),
+            cover: None,
+        };
+        Ok(self
+            .core
+            .client()?
+            .patch_album(&album_id, &patch)
+            .await?
+            .into())
+    }
+
+    /// Makes one of its photos a curated album's cover.
+    pub async fn set_album_cover(&self, album_id: String, uid: String) -> R<Album> {
+        let patch = p::AlbumPatch {
+            name: None,
+            cover: Some(uid),
+        };
+        Ok(self
+            .core
+            .client()?
+            .patch_album(&album_id, &patch)
+            .await?
+            .into())
     }
 
     pub async fn add_to_album(&self, album_id: String, uids: Vec<String>) -> R<Album> {

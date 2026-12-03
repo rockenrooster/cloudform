@@ -12,6 +12,10 @@ import androidx.metrics.performance.JankStats
 import io.github.rockenrooster.cloudform.ui.CloudformRoot
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.work.Updater
+import android.view.KeyEvent
+
+/** The screens a `cloudform://open/<route>` link may open (the ones notifications point at). */
+private val OPEN_ROUTES = setOf("backup", "battery")
 
 class MainActivity : ComponentActivity() {
     /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
@@ -42,6 +46,19 @@ class MainActivity : ComponentActivity() {
         jank = JankStats.createAndTrack(window) { Smoothness.record(it) }
     }
 
+    /** Casting: the volume keys move the TV's volume. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> true
+            KeyEvent.KEYCODE_VOLUME_DOWN -> false
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val casting = graph.casting
+        if (!casting.isConnected) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) casting.volume(up)
+        return true
+    }
+
     override fun onResume() {
         super.onResume()
         jank?.isTrackingEnabled = true
@@ -63,7 +80,8 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme != "cloudform") return
         when (uri.host) {
             "pair" -> pendingLink.value = uri.toString()
-            "open" -> uri.path?.trim('/')?.takeIf { it.isNotEmpty() }?.let { openRoute.value = it }
+            // Any app can send this activity a link: only the screens notifications open, nothing else.
+            "open" -> uri.path?.trim('/')?.takeIf { it in OPEN_ROUTES }?.let { openRoute.value = it }
         }
     }
 }

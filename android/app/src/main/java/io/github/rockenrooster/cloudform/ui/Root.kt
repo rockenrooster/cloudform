@@ -1,17 +1,33 @@
 package io.github.rockenrooster.cloudform.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
@@ -21,7 +37,7 @@ import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,10 +45,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,18 +57,25 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -61,44 +85,43 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.albums.AddPhotosScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
+import io.github.rockenrooster.cloudform.ui.albums.CollectionScreen
 import io.github.rockenrooster.cloudform.ui.albums.CreateAlbumScreen
 import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.BackupStatusScreen
-import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
-import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderScreen
+import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
+import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.files.CloudFolderScreen
 import io.github.rockenrooster.cloudform.ui.files.FilesScreen
 import io.github.rockenrooster.cloudform.ui.files.PhoneDocsScreen
 import io.github.rockenrooster.cloudform.ui.files.UploadsScreen
 import io.github.rockenrooster.cloudform.ui.gallery.MemoriesLane
 import io.github.rockenrooster.cloudform.ui.gallery.MemoryViewer
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionActions
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
-import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
+import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
 import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
-import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
+import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
 import io.github.rockenrooster.cloudform.ui.settings.SettingsScreen
+import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerController
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerOverlay
+import io.github.rockenrooster.cloudform.ui.viewer.CastButton
 
 /** Screens navigate with this; it is the app's single NavHostController. */
 val LocalNav = staticCompositionLocalOf<NavHostController> { error("No NavHost") }
-
-private const val ScreenFadeMs = 350
 
 /** The photo viewer drawn above everything (grids open it from a cell). */
 val LocalViewer = staticCompositionLocalOf<ViewerController> { error("No viewer") }
@@ -111,6 +134,16 @@ private val tabs = listOf(
     Tab("folders", "Files", Icons.Outlined.Folder, Icons.Filled.Folder),
     Tab("search", "Search", Icons.Outlined.Search, Icons.Filled.Search),
 )
+
+private val tabRoutes = tabs.map { it.route }.toSet()
+
+// Moving between tabs: a quick fade through. Into a screen and back: a short slide with a fade, which
+// the predictive back gesture plays by hand.
+private const val PushMs = 280
+private val Emphasized = Tokens.Motion.easeEmphasized.let { CubicBezierEasing(it[0], it[1], it[2], it[3]) }
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.betweenTabs() =
+    initialState.destination.route in tabRoutes && targetState.destination.route in tabRoutes
 
 /** Onboarding until the phone is paired and set up; then the app. */
 @Composable
@@ -133,10 +166,21 @@ fun CloudformRoot(pendingLink: MutableState<String?>, openRoute: MutableState<St
     }
 }
 
+/** A destination that knows its own enter/exit animation (for pictures that move between screens). */
+private fun NavGraphBuilder.screen(
+    route: String,
+    arguments: List<NamedNavArgument> = emptyList(),
+    content: @Composable (NavBackStackEntry) -> Unit,
+) = composable(route, arguments) { e -> CompositionLocalProvider(LocalScreenScope provides this) { content(e) } }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun MainScaffold(openRoute: MutableState<String?>) {
     val nav = rememberNavController()
     val viewer = remember { ViewerController() }
+    val chrome = remember { Chrome() }
+    val scope = rememberCoroutineScope()
+    val snack = remember { Snack(scope) }
     val entry by nav.currentBackStackEntryAsState()
     val current = entry?.destination?.route
     // Routes from notifications (cloudform://open/backup, .../battery, ...).
@@ -147,11 +191,16 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
             openRoute.value = null
         }
     }
-    CompositionLocalProvider(LocalNav provides nav, LocalViewer provides viewer) {
+    CompositionLocalProvider(LocalNav provides nav, LocalViewer provides viewer, LocalChrome provides chrome, LocalSnack provides snack) {
         Box(Modifier.fillMaxSize()) {
+            val showTabs = current in tabRoutes && chrome.selectionBars == 0
             Scaffold(
                 bottomBar = {
-                    AnimatedVisibility(visible = tabs.any { it.route == current }) {
+                    AnimatedVisibility(
+                        visible = showTabs,
+                        enter = expandVertically(tween(Tokens.Motion.slow)) + fadeIn(tween(Tokens.Motion.slow)),
+                        exit = shrinkVertically(tween(Tokens.Motion.slow)) + fadeOut(tween(Tokens.Motion.base)),
+                    ) {
                         NavigationBar {
                             tabs.forEach { t ->
                                 val selected = current == t.route
@@ -172,50 +221,83 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                     }
                 },
             ) { padding ->
-                // Quick crossfades between screens (the library's default is a slow 700 ms).
-                NavHost(
-                    nav,
-                    startDestination = "photos",
-                    enterTransition = { fadeIn(tween(ScreenFadeMs)) },
-                    exitTransition = { fadeOut(tween(ScreenFadeMs)) },
-                    popEnterTransition = { fadeIn(tween(ScreenFadeMs)) },
-                    popExitTransition = { fadeOut(tween(ScreenFadeMs)) },
-                ) {
-                    composable("photos") { PhotosScreen(padding) }
-                    composable("albums") { AlbumsScreen(padding) }
-                    composable("folders") { FilesScreen(padding) }
-                    composable("search") { SearchScreen(padding) }
-                    composable("album/{id}") { e -> AlbumScreen(e.arguments?.getString("id").orEmpty()) }
-                    composable("albums/new") { CreateAlbumScreen() }
-                    composable(
-                        "folder/{lib}?dir={dir}",
-                        arguments = listOf(
-                            navArgument("lib") { type = NavType.LongType },
-                            navArgument("dir") { type = NavType.StringType; defaultValue = "" },
-                        ),
-                    ) { e -> CloudFolderScreen(e.arguments?.getLong("lib") ?: 0, e.arguments?.getString("dir").orEmpty()) }
-                    composable("uploads") { UploadsScreen() }
-                    composable(
-                        "phone-docs?tree={tree}&doc={doc}&name={name}",
-                        arguments = listOf(
-                            navArgument("tree") { type = NavType.StringType; defaultValue = "" },
-                            navArgument("doc") { type = NavType.StringType; defaultValue = "" },
-                            navArgument("name") { type = NavType.StringType; defaultValue = "" },
-                        ),
-                    ) { e -> PhoneDocsScreen(e.arguments?.getString("tree").orEmpty(), e.arguments?.getString("doc").orEmpty(), e.arguments?.getString("name").orEmpty()) }
-                    composable("backup") { BackupStatusScreen() }
-                    composable("phone-folders") { PhoneFoldersScreen() }
-                    composable("phone") { PhoneScreen() }
-                    composable(
-                        "phone-folder/{id}?name={name}",
-                        arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
-                    ) { e -> PhoneFolderScreen(e.arguments?.getString("id").orEmpty(), e.arguments?.getString("name").orEmpty()) }
-                    composable("battery") { BatteryScreen() }
-                    composable("settings") { SettingsScreen() }
-                    composable("trash") { TrashScreen() }
+                SharedTransitionLayout {
+                    CompositionLocalProvider(LocalShared provides this) {
+                        NavHost(
+                            nav,
+                            startDestination = "photos",
+                            enterTransition = {
+                                if (betweenTabs()) fadeIn(tween(200, delayMillis = 80)) + scaleIn(tween(200, delayMillis = 80), initialScale = 0.98f)
+                                else slideInHorizontally(tween(PushMs, easing = Emphasized)) { it / 8 } + fadeIn(tween(200, delayMillis = 60))
+                            },
+                            exitTransition = {
+                                if (betweenTabs()) fadeOut(tween(80))
+                                else slideOutHorizontally(tween(PushMs, easing = Emphasized)) { -it / 8 } + fadeOut(tween(120))
+                            },
+                            popEnterTransition = {
+                                if (betweenTabs()) fadeIn(tween(200, delayMillis = 80))
+                                else slideInHorizontally(tween(PushMs, easing = Emphasized)) { -it / 8 } + fadeIn(tween(200, delayMillis = 60))
+                            },
+                            popExitTransition = {
+                                if (betweenTabs()) fadeOut(tween(80))
+                                else slideOutHorizontally(tween(PushMs, easing = Emphasized)) { it / 8 } + fadeOut(tween(120))
+                            },
+                        ) {
+                            screen("photos") { PhotosScreen(padding) }
+                            screen("albums") { AlbumsScreen(padding) }
+                            screen("folders") { FilesScreen(padding) }
+                            screen("search") { SearchScreen(padding) }
+                            screen("album/{id}") { e -> AlbumScreen(e.arguments?.getString("id").orEmpty()) }
+                            screen("album-add/{id}") { e -> AddPhotosScreen(e.arguments?.getString("id").orEmpty()) }
+                            screen("albums/new") { CreateAlbumScreen() }
+                            screen("favorites") { CollectionScreen("favorites") }
+                            screen("videos") { CollectionScreen("videos") }
+                            screen("recent") { CollectionScreen("recent") }
+                            screen("year/{y}", listOf(navArgument("y") { type = NavType.IntType })) { e ->
+                                CollectionScreen("year", year = e.arguments?.getInt("y") ?: 0)
+                            }
+                            screen(
+                                "folder/{lib}?dir={dir}",
+                                listOf(
+                                    navArgument("lib") { type = NavType.LongType },
+                                    navArgument("dir") { type = NavType.StringType; defaultValue = "" },
+                                ),
+                            ) { e -> CloudFolderScreen(e.arguments?.getLong("lib") ?: 0, e.arguments?.getString("dir").orEmpty()) }
+                            screen("uploads") { UploadsScreen() }
+                            screen(
+                                "phone-docs?tree={tree}&doc={doc}&name={name}",
+                                listOf(
+                                    navArgument("tree") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("doc") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                                ),
+                            ) { e -> PhoneDocsScreen(e.arguments?.getString("tree").orEmpty(), e.arguments?.getString("doc").orEmpty(), e.arguments?.getString("name").orEmpty()) }
+                            screen("backup") { BackupStatusScreen() }
+                            screen("phone-folders") { PhoneFoldersScreen() }
+                            screen("phone") { PhoneScreen() }
+                            screen(
+                                "phone-folder/{id}?name={name}",
+                                listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
+                            ) { e -> PhoneFolderScreen(e.arguments?.getString("id").orEmpty(), e.arguments?.getString("name").orEmpty()) }
+                            screen("battery") { BatteryScreen() }
+                            screen("settings") { SettingsScreen() }
+                            screen("settings/{page}") { e -> SettingsPage(e.arguments?.getString("page").orEmpty()) }
+                            screen("trash") { TrashScreen() }
+                        }
+                    }
                 }
             }
             ViewerOverlay(viewer)
+            // Above the tab bar, a selection's actions and the viewer's buttons, never over them.
+            val lift by animateDpAsState(
+                when {
+                    viewer.request != null -> 64.dp
+                    showTabs || chrome.selectionBars > 0 -> 80.dp
+                    else -> 0.dp
+                },
+                label = "snack",
+            )
+            SnackbarHost(snack.host, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = lift))
         }
     }
 }
@@ -231,13 +313,16 @@ private fun PhotosScreen(padding: PaddingValues) {
     val backup = rememberBackupHeadline()
     var story by remember { mutableStateOf<Int?>(null) } // the memory open full screen
     val extra = LocalExtraColors.current
+    // The top bar steps out of the way while scrolling down the photos and comes back on the way up.
+    val bar = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val bottom = padding.calculateBottomPadding()
     // Back on Photos (app reopened, or back from another screen): pick up what changed on the PC.
     LifecycleStartEffect(vm) {
         vm.refresh()
         onStopOrDispose { }
     }
     Scaffold(
-        modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
+        modifier = Modifier.padding(bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom)).nestedScroll(bar.nestedScrollConnection),
         topBar = {
             if (vm.selection.isEmpty()) {
                 TopAppBar(
@@ -248,33 +333,48 @@ private fun PhotosScreen(padding: PaddingValues) {
                         }
                     },
                     actions = {
+                        CastButton(tint = MaterialTheme.colorScheme.onSurface)
                         IconButton(onClick = { nav.navigate("backup") }) {
-                            Icon(
-                                backup.icon,
-                                contentDescription = "Backup: ${backup.title}",
-                                tint = when (backup.tone) {
-                                    BackupHeadline.Tone.Problem -> extra.warning
-                                    BackupHeadline.Tone.Busy -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                },
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                // A ring around the cloud fills as a backup goes up.
+                                if (backup.tone == BackupHeadline.Tone.Busy) {
+                                    val f = backup.progress
+                                    if (f != null) {
+                                        CircularProgressIndicator(progress = { f }, Modifier.size(34.dp), strokeWidth = 2.dp, trackColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    } else {
+                                        CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                                Icon(
+                                    backup.icon,
+                                    contentDescription = "Backup: ${backup.title}",
+                                    modifier = Modifier.size(if (backup.tone == BackupHeadline.Tone.Busy) 20.dp else 24.dp),
+                                    tint = when (backup.tone) {
+                                        BackupHeadline.Tone.Problem -> extra.warning
+                                        BackupHeadline.Tone.Busy -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
                         }
                         IconButton(onClick = { nav.navigate("settings") }) { Icon(Icons.Outlined.Settings, "Settings") }
                     },
+                    scrollBehavior = bar,
                 )
             } else {
                 SelectionBar(vm.selection)
             }
         },
+        bottomBar = { if (vm.selection.isNotEmpty()) SelectionActions(vm.selection) },
     ) { pad ->
-        val empty = vm.source.loaded && vm.source.layout.totalItems == 0
-        PullToRefreshBox(isRefreshing = vm.syncing && !empty, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
+        val empty = vm.source.loaded && vm.source.totalItems == 0
+        RefreshBox(refreshing = vm.syncing && !empty, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
             val err = vm.syncError
             when {
                 empty && vm.syncing -> Loading(label = "Getting your library from your PC…")
-                vm.source.loaded && vm.source.layout.totalItems == 0 && err != null ->
+                empty && err != null ->
                     StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, action = "Try again") { vm.sync() }
-                vm.source.loaded && vm.source.layout.totalItems == 0 ->
+                empty ->
                     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         StateMessage(
                             Icons.Outlined.PhotoLibrary, "No photos yet",
@@ -287,15 +387,16 @@ private fun PhotosScreen(padding: PaddingValues) {
                     TimelineGrid(
                         vm.source, vm.selection, server,
                         modifier = Modifier.testTag("timeline"),
-                        contentPadding = PaddingValues(bottom = Tokens.Space.xl),
+                        contentPadding = PaddingValues(bottom = Tokens.Space.xl + pad.calculateBottomPadding()),
                         headerCount = if (memories.isEmpty()) 0 else 1,
-                    ) {
-                        if (memories.isNotEmpty()) {
-                            fullWidth("memories") {
-                                MemoriesLane(memories, server) { m -> story = memories.indexOf(m) }
+                        header = {
+                            if (memories.isNotEmpty()) {
+                                fullWidth("memories") {
+                                    MemoriesLane(memories, server) { m -> story = memories.indexOf(m) }
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                     if (err != null) {
                         Banner(err, extra.warning, Modifier.padding(Tokens.Space.md)) { vm.sync() }
                     }
@@ -310,16 +411,19 @@ private fun PhotosScreen(padding: PaddingValues) {
 @Composable
 private fun BatteryScreen() {
     val nav = LocalNav.current
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             TopAppBar(
                 title = { Text("Keep backups running") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                scrollBehavior = bar,
             )
         },
     ) { pad ->
         BatteryChecklist(
-            Modifier.padding(pad).padding(Tokens.Space.lg).verticalScroll(rememberScrollState()),
+            Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(Tokens.Space.lg),
         )
     }
 }

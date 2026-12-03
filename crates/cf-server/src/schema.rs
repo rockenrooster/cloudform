@@ -355,6 +355,17 @@ CREATE TABLE share_uploads (
 );
 CREATE INDEX share_uploads_share ON share_uploads(share_id, created_at);
 "#,
+    r#"
+-- Cast keys (cast.rs): what a TV reads a phone's photos and videos with, in their URLs. Only a hash
+-- is kept; a key ends when it expires, when its phone stops casting, or with its phone.
+CREATE TABLE cast_keys (
+  key_hash TEXT PRIMARY KEY,
+  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX cast_keys_device ON cast_keys(device_id);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

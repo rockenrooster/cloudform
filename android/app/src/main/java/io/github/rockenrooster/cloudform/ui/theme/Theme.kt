@@ -1,6 +1,10 @@
 package io.github.rockenrooster.cloudform.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,21 +25,25 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 
-/** Token colours Material 3 has no slot for. */
+/** Token colours Material 3 has no slot for. (The faint text token stays off: it's under 4.5:1 on both themes.) */
 @Immutable
-data class ExtraColors(val success: Color, val warning: Color, val danger: Color, val faint: Color, val selection: Color, val scrim: Color)
+data class ExtraColors(val success: Color, val warning: Color, val danger: Color, val selection: Color, val scrim: Color)
 
 val LocalExtraColors = staticCompositionLocalOf { darkExtra }
 
-private val darkExtra = Tokens.Dark.run { ExtraColors(success, warning, danger, textFaint, selection, scrim) }
-private val lightExtra = Tokens.Light.run { ExtraColors(success, warning, danger, textFaint, selection, scrim) }
+private val darkExtra = Tokens.Dark.run { ExtraColors(success, warning, danger, selection, scrim) }
+private val lightExtra = Tokens.Light.run { ExtraColors(success, warning, danger, selection, scrim) }
 
+// One tone for the page: top bars, lists and the page itself are all `background`, so nothing reads as a
+// box of its own. Raised things step up from it: cards and sheets (surfaceContainerLow), the tab bar,
+// menus and a top bar with content under it (surfaceContainer), dialogs (surfaceContainerHigh).
+// Selected chips, segments and the tab pill use the blue container, so "on" never looks like "off".
 private val darkScheme: ColorScheme = Tokens.Dark.run {
     darkColorScheme(
         primary = primary, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
-        secondary = primaryStrong, onSecondary = onPrimary, secondaryContainer = surface3, onSecondaryContainer = text,
+        secondary = primaryStrong, onSecondary = onPrimary, secondaryContainer = primaryContainer, onSecondaryContainer = onPrimaryContainer,
         tertiary = accent, onTertiary = onPrimary,
-        background = bg, onBackground = text, surface = surface, onSurface = text,
+        background = bg, onBackground = text, surface = bg, onSurface = text,
         surfaceVariant = surface2, onSurfaceVariant = textMuted,
         surfaceContainerLowest = bg, surfaceContainerLow = surface, surfaceContainer = surface2,
         surfaceContainerHigh = surface3, surfaceContainerHighest = surface3, surfaceBright = surface3, surfaceDim = bg,
@@ -47,11 +55,11 @@ private val darkScheme: ColorScheme = Tokens.Dark.run {
 private val lightScheme: ColorScheme = Tokens.Light.run {
     lightColorScheme(
         primary = primary, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
-        secondary = primaryStrong, onSecondary = onPrimary, secondaryContainer = surface3, onSecondaryContainer = text,
+        secondary = primaryStrong, onSecondary = onPrimary, secondaryContainer = primaryContainer, onSecondaryContainer = onPrimaryContainer,
         tertiary = accent, onTertiary = onPrimary,
-        background = bg, onBackground = text, surface = surface, onSurface = text,
+        background = bg, onBackground = text, surface = bg, onSurface = text,
         surfaceVariant = surface2, onSurfaceVariant = textMuted,
-        surfaceContainerLowest = surface, surfaceContainerLow = bg, surfaceContainer = surface2,
+        surfaceContainerLowest = surface, surfaceContainerLow = surface, surfaceContainer = surface2,
         surfaceContainerHigh = surface3, surfaceContainerHighest = surface3, surfaceBright = surface, surfaceDim = surface3,
         outline = outlineStrong, outlineVariant = outline, error = danger, onError = onPrimary,
         scrim = scrim, inverseSurface = text, inverseOnSurface = bg, inversePrimary = Tokens.Dark.primary,
@@ -95,6 +103,16 @@ fun CloudformTheme(mode: String, content: @Composable () -> Unit) {
         "light" -> false
         "system" -> isSystemInDarkTheme()
         else -> true
+    }
+    // Status and navigation bar icons follow the theme as it changes (the activity set them only once,
+    // so switching to Light in Settings left white icons on a white bar until a restart).
+    val view = LocalView.current
+    LaunchedEffect(dark) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, view).run {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
     }
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {
         CompositionLocalProvider(

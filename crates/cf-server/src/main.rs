@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod auth;
 mod cache;
+mod cast;
 mod crypto;
 mod db;
 mod error;

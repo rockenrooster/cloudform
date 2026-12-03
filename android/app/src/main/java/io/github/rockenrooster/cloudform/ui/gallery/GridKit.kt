@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
@@ -117,6 +118,7 @@ fun Modifier.dragSelect(
                 val now = (min(anchor, i)..max(anchor, i)).mapNotNullTo(HashSet()) { keyAt(it) }
                 (dragged - now).forEach { if (it !in initial) selection.remove(it) }
                 now.forEach { selection[it] = true }
+                if (now.size != dragged.size && dragged.isNotEmpty()) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                 dragged = now
             }
             extendTo(anchor)
@@ -158,12 +160,20 @@ fun Modifier.dragSelect(
  * where it is through each change.
  */
 @Stable
-class GridPinch(private val state: LazyGridState, private val scope: CoroutineScope, private val settings: Settings) {
+class GridPinch(
+    private val state: LazyGridState,
+    private val scope: CoroutineScope,
+    private val settings: Settings,
+    private val haptics: HapticFeedback,
+) {
     var zoom by mutableFloatStateOf(1f)
         private set
     var at by mutableStateOf(Offset.Zero)
         private set
     private var settling: Job? = null
+
+    /** Grid index under the pinch in a [from]-column grid → its index in a [to]-column one (they can differ). */
+    var remap: ((index: Int, from: Int, to: Int) -> Int)? = null
 
     val columns: Int get() = settings.gridColumns.coerceIn(MIN_COLUMNS, MAX_COLUMNS)
 
@@ -176,9 +186,10 @@ class GridPinch(private val state: LazyGridState, private val scope: CoroutineSc
         if (hit != null) {
             // Its top moves to where the new size puts it, seen from the pinch point.
             val top = p.y + (hit.offset.y - p.y) * from.toFloat() / to
-            state.requestScrollToItem(hit.index, -top.roundToInt())
+            state.requestScrollToItem(remap?.invoke(hit.index, from, to) ?: hit.index, -top.roundToInt())
         }
         settings.gridColumns = to
+        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
     }
 
     private fun settle(cols: Int) {
@@ -237,7 +248,8 @@ class GridPinch(private val state: LazyGridState, private val scope: CoroutineSc
 fun rememberGridPinch(state: LazyGridState): GridPinch {
     val settings = LocalContext.current.graph.settings
     val scope = rememberCoroutineScope()
-    return remember(state) { GridPinch(state, scope, settings) }
+    val haptics = LocalHapticFeedback.current
+    return remember(state) { GridPinch(state, scope, settings, haptics) }
 }
 
 /** The pinch gesture; put it before [dragSelect] and [pinchScale] last in the grid's modifiers. */
@@ -286,7 +298,7 @@ fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier, h
     marks = {
         yearMarks(layout.totalEntries + headerCount, layout.starts.indices.asSequence().map { (layout.starts[it] + headerCount) to layout.year(it) })
     },
-    labelAt = { layout.labels.getOrNull(layout.monthOfEntry(max(0, it - headerCount))) ?: "" },
+    labelAt = { layout.monthLabel(layout.monthOfEntry(max(0, it - headerCount))) },
     modifier = modifier,
 )
 
@@ -321,6 +333,8 @@ fun Scrubber(
         snapshotFlow { target.intValue }.collectLatest { if (it >= 0) state.scrollToItem(it) }
     }
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    var lastLabel by remember { mutableStateOf("") }
     val handle = 48.dp
     BoxWithConstraints(modifier.fillMaxHeight().width(120.dp).alpha(alpha)) {
         val trackPx = with(density) { (maxHeight - handle).toPx() }.coerceAtLeast(1f)
@@ -360,7 +374,7 @@ fun Scrubber(
                 .semantics { contentDescription = "Date scrubber" }
                 .pointerInput(key) {
                     detectVerticalDragGestures(
-                        onDragStart = { dragFraction = fraction(); dragging = true },
+                        onDragStart = { dragFraction = fraction(); dragging = true; lastLabel = "" },
                         onDragEnd = { dragging = false },
                         onDragCancel = { dragging = false },
                     ) { change, dy ->
@@ -368,6 +382,11 @@ fun Scrubber(
                         dragFraction = (dragFraction + dy / trackPx).coerceIn(0f, 1f)
                         val entry = (dragFraction * (total - 1)).toInt()
                         if (abs(entry - target.intValue) > 0) target.intValue = entry
+                        val label = labelAt(entry)
+                        if (label != lastLabel) {
+                            if (lastLabel.isNotEmpty()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            lastLabel = label
+                        }
                     }
                 },
         ) {

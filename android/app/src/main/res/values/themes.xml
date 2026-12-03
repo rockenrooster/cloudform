@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Compose draws everything; this only sets the dark window behind it (no white flash on start). -->
-    <style name="Theme.Cloudform" parent="android:Theme.Material.NoActionBar">
+    <!-- Compose draws everything; this only sets the dark window behind it (no white flash on start).
+         AppCompat parent with an opaque colorPrimary: the Cast device dialogs (MediaRouter) read them. -->
+    <style name="Theme.Cloudform" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#FF4F8EF7</item>
+        <item name="colorPrimaryDark">@color/window_background</item>
+        <item name="colorAccent">#FF4F8EF7</item>
         <item name="android:windowBackground">@color/window_background</item>
         <item name="android:windowSplashScreenBackground">@color/window_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>

@@ -10,11 +10,14 @@ timestamps are milliseconds since the Unix epoch (UTC), errors are `ApiError { e
 | Web app | `cf_session` cookie (HttpOnly, SameSite=Lax, Secure on HTTPS), set by `/auth/login` or `/auth/mfa` |
 | Phone / CLI | `Authorization: Bearer <device token>` from `/pair` or a device login |
 | Share page | `cf_share_<id>` cookie after a share password is entered |
+| TV (Google Cast) | `?cast=<key>` on media URLs, from `POST /api/v1/cast` (see Casting) |
 
 - Every mutating request (POST/PUT/PATCH/DELETE) with a cookie must send `X-Cloudform: 1`
   (CSRF guard). Bearer-token requests don't need it.
-- Device tokens may: back up, browse, read media, add to albums (including "move into a folder").
-  They can never delete, rename or move arbitrary files, or reach admin routes.
+- Device tokens may: back up, browse, read media, add to albums (including "move into a folder"),
+  and rename, set the cover of or delete the curated albums their own account made (a curated album
+  is only a list; its photos never move). They can never delete, rename or move arbitrary files, or
+  reach admin routes.
 - **home** = request comes from a home network / VPN range (settings `home_networks`). Admin routes
   answer only at home.
 - Every account uses an authenticator app (TOTP), and every sign-in asks for its code. A browser
@@ -161,6 +164,20 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 
 `<img>` tags in the web app work through the session cookie. Phones send the bearer token.
 
+## Casting (device token)
+
+A TV (Chromecast, Google TV: the Default Media Receiver) fetches photos and videos itself and can't
+send a phone's token, so the phone puts a cast key in the URLs it hands the TV.
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| POST | `/api/v1/cast` | D | → `CastKey { key, expires_at }` (valid a day; ask again once half of it is gone) |
+| DELETE | `/api/v1/cast` | D | → 204 (stopped casting: this phone's keys stop working) |
+
+`?cast=<key>` works only on GET/HEAD of `/api/v1/media/{uid}/thumb|preview|original` and
+`/api/v1/files/thumb|download`, and sees what the phone's account sees. Elsewhere a key counts for
+nothing (401). Only the key's hash is stored; a revoked phone's keys stop with it.
+
 ## Albums
 
 | Method | Path | Auth | Body → Response |
@@ -169,10 +186,10 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | POST | `/api/v1/albums` | S | `AlbumCreate` → `AlbumSummary` |
 | GET | `/api/v1/albums/{id}` | S | → `AlbumDetail` (folder albums: `subalbums` are its subfolders; with any, `items` are only the folder's own) |
 | POST | `/api/v1/albums/folders` | S | `FolderLink` → `AlbumSummary` (show a folder in Albums as it is; nothing on disk changes) |
-| PATCH | `/api/v1/albums/{id}` | W | `AlbumPatch` → `AlbumSummary` |
+| PATCH | `/api/v1/albums/{id}` | S (devices: curated albums their own account made) | `AlbumPatch` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/items` | S (devices: add only) | `AlbumItemsChange` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/convert` | W | `AlbumConvert` → `AlbumSummary` |
-| DELETE | `/api/v1/albums/{id}` | W (linked folders: S) | → 204 (folder albums: photos move back to the year folder; a linked folder only leaves Albums, by whoever added it or an admin). Linked folders and sub-albums can't be renamed, filled, converted or dissolved (400) |
+| DELETE | `/api/v1/albums/{id}` | S (devices: curated albums their own account made, and linked folders) | → 204 (a curated album: only the list goes, its photos stay; folder albums: photos move back to the year folder, from a browser only; a linked folder only leaves Albums, by whoever added it or an admin). Linked folders and sub-albums can't be renamed, filled, converted or dissolved (400) |
 
 ## Files (browser sessions and phones)
 

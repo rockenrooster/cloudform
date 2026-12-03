@@ -67,15 +67,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.media3.common.MediaItem as ExoItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
+import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.describe
@@ -292,16 +289,8 @@ private fun Backdrop(item: MediaItem, server: String) {
 @Composable
 private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted: Boolean, progress: Animatable<Float, *>?, onEnded: () -> Unit) {
     val ctx = LocalContext.current
-    val g = ctx.graph
     val ended by rememberUpdatedState(onEnded)
-    val player = remember(item.uid) {
-        val http = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(g.session.token?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap())
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
-            setMediaItem(ExoItem.fromUri(originalUrl(server, item.uid)))
-            prepare()
-        }
-    }
+    val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid)) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {

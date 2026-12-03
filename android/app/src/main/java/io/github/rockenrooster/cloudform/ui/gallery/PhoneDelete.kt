@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +21,8 @@ import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
+import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.LocalSnack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -29,25 +30,30 @@ import kotlinx.coroutines.withContext
 /**
  * Deleting mistaken pictures from this phone, for the viewer and the selection bar. Only photos this
  * phone backed up in the last 30 days qualify (the PC checks); their PC copies go to the Trash there
- * (Settings → Trash puts them back), then Android asks before this phone's own copies go to its trash.
+ * (Albums → Trash puts them back), then Android asks before this phone's own copies go to its trash.
  * Returns the function to call with the uids picked; [onDone] runs once something was deleted.
  */
 @Composable
 fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     val ctx = LocalContext.current
     val g = ctx.graph
+    val nav = LocalNav.current
+    val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     val done by rememberUpdatedState(onDone)
     var asking by remember { mutableStateOf<DeleteAsk?>(null) }
     var count by remember { mutableIntStateOf(1) } // how many the last delete took, for its message
 
-    fun say(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
+    fun say(text: String) = snack.show(text)
+
+    /** Deleted: where to put it back is one tap away. */
+    fun saidDeleted(text: String) = snack.show(text, "Trash") { nav.navigate("trash") }
 
     val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-        say(
+        saidDeleted(
             if (r.resultCode == Activity.RESULT_OK) deleted(count)
-            else if (count == 1) "In the Trash on your PC (Settings → Trash). The phone's copy stays."
-            else "In the Trash on your PC (Settings → Trash). The phone's copies stay.",
+            else if (count == 1) "In the Trash on your PC. The phone's copy stays."
+            else "In the Trash on your PC. The phone's copies stay.",
         )
         done()
     }
@@ -75,7 +81,7 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
                             val request = MediaStore.createTrashRequest(ctx.contentResolver, local, true)
                             phoneTrash.launch(IntentSenderRequest.Builder(request.intentSender).build())
                         } else {
-                            say(deleted(count))
+                            saidDeleted(deleted(count))
                             done()
                         }
                     } catch (e: FfiException) {
@@ -117,7 +123,7 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
 }
 
 private fun deleted(n: Int) =
-    if (n == 1) "Deleted. You can put it back from Settings → Trash." else "Deleted $n. You can put them back from Settings → Trash."
+    if (n == 1) "Deleted. You can put it back from the Trash." else "Deleted $n. You can put them back from the Trash."
 
 private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun title(): String {
@@ -135,10 +141,10 @@ private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun text(): String {
         val one = items.size == 1
         val main = if (one) {
-            "It moves to the Trash on your PC, where you can put it back (Settings → Trash). " +
+            "It moves to the Trash on your PC, where you can put it back (Albums → Trash). " +
                 "If it's still on this phone, Android asks about this phone's copy next."
         } else {
-            "They move to the Trash on your PC, where you can put them back (Settings → Trash). " +
+            "They move to the Trash on your PC, where you can put them back (Albums → Trash). " +
                 "Android then asks about this phone's copies."
         }
         val rest = when (others) {

@@ -452,6 +452,48 @@ curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/admin/libraries/$FLIB") == 204 ]] && [[ -f "$FL/Papers/notes.txt" ]]   || fail "removing a Files library leaves its files where they are"
 pass "Files libraries: never in Photos or backups; pictures, safe opening, zips, folder links that follow renames"
 
+# Albums from a phone: its own curated albums renamed, given a cover and deleted (only the list goes,
+# never a photo); nobody else's, not even from an admin's phone; folder albums are folders on disk,
+# so renaming or dissolving them waits for a browser.
+PA=$(curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Phone picks\",\"items\":$UIDS}" | J "print(d['id'])" | tr -d '\r') || fail "a phone makes an album"
+COV=$(echo "$UIDS" | J "print(d[1])" | tr -d '\r')
+CODE=$(curl -s -o "$WORK/pa.json" -w "%{http_code}" "${P[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$PA" -d "{\"name\":\"Phone best\",\"cover\":\"$COV\"}")
+[[ $CODE == 200 ]] && J "assert d['name']=='Phone best' and d['cover']=='$COV', d" <"$WORK/pa.json" \
+  || fail "a phone renames its own album and picks its cover ($CODE $(cat "$WORK/pa.json"))"
+OA=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Browser picks\",\"items\":$UIDS}" | J "print(d['id'])" | tr -d '\r')
+KA=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d '{"name":"Kid picks","items":[]}' | J "print(d['id'])" | tr -d '\r')
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$KA" -d '{"name":"X"}')
+[[ $CODE == 403 || $CODE == 404 ]] || fail "an admin's phone must not rename someone else's album ($CODE)"
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" -X DELETE "$S/api/v1/albums/$KA")
+[[ $CODE == 403 || $CODE == 404 ]] || fail "an admin's phone must not delete someone else's album ($CODE)"
+FB=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Lake\",\"items\":$UIDS,\"move_into_folder\":true}" | J "print(d['id'])" | tr -d '\r')
+FBE=$(python -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FB" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$FBE" -d '{"name":"Y"}') == 403 ]] || fail "a phone must not rename a folder album"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" -X DELETE "$S/api/v1/albums/$FBE") == 403 ]] || fail "a phone must not dissolve a folder album"
+[[ -d "$WORK/lib/Media/2026/Lake" ]] || fail "the refused dissolve must leave the folder"
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$FBE" >/dev/null || fail "a browser dissolves the folder album"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" -X DELETE "$S/api/v1/albums/$PA") == 204 ]] || fail "a phone deletes its own album"
+curl -sf "${C[@]}" -o /dev/null "$S/api/v1/media/$COV/original" || fail "deleting an album must leave its photos"
+curl -sf "${C[@]}" "$S/api/v1/albums/$OA" | J "assert d['album']['count']==2, d['album']" || fail "the owner's browser album must be untouched"
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$OA" >/dev/null
+curl -sf "${K[@]}" -X DELETE "$S/api/v1/albums/$KA" >/dev/null
+pass "albums from a phone: its own renamed, given a cover and deleted, photos untouched; others' and folder albums wait for a browser"
+
+# Casting: a TV reads a phone's photos and videos with a key in their URLs, never the phone's token.
+# The key reads only media bytes, only what that phone's account sees, and stops when the phone stops.
+CK=$(curl -sf "${P[@]}" -X POST "$S/api/v1/cast" | J "assert d['expires_at'] > 0, d; print(d['key'])" | tr -d '\r') || fail "a phone gets a cast key"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "Range: bytes=0-9" "$S/api/v1/media/$V/original?cast=$CK") == 206 ]] || fail "a TV plays a video with the key, seeking too"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/media/$COV/preview?size=2160&cast=$CK") == 200 ]] || fail "a TV shows a photo with the key"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/timeline/buckets?cast=$CK") == 401 ]] || fail "a cast key must read nothing but media bytes"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "x-cloudform: 1" -X POST "$S/api/v1/cast?cast=$CK") == 401 ]] || fail "a cast key must not make more keys"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/media/$V/original?cast=made-up") == 401 ]] || fail "a made-up key gets nothing"
+KCK=$(curl -sf -H "Authorization: Bearer $KTOKEN" -X POST "$S/api/v1/cast" | J "print(d['key'])" | tr -d '\r') || fail "a family member's phone gets a key"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/media/$V/thumb?cast=$KCK") == $(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $KTOKEN" "$S/api/v1/media/$V/thumb") ]]   || fail "a key sees exactly what its phone's account sees"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/cast") == 403 ]] || fail "only phones make cast keys"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" -X DELETE "$S/api/v1/cast") == 204 ]] || fail "a phone stops casting"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/media/$COV/preview?size=2160&cast=$CK") == 401 ]] || fail "a key stops when its phone stops casting"
+pass "casting: a TV reads media with a key in the URL, nothing else, only what the phone's account sees, until the phone stops"
+
 # Upload links: anyone with the link sends files into the folder, never seeing it. A name is asked;
 # nothing is overwritten; the link's limit holds; from outside only over HTTPS; the owner gets the
 # files (theirs to delete), a log and an alert; photos sent into a photo library show in Photos.

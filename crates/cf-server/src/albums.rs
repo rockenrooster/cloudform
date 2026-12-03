@@ -704,9 +704,31 @@ async fn create(
     Ok(Json(summary(&app, &caller, &format!("c{id}")).await?))
 }
 
+/// A phone changes only curated albums its own account made (an admin's phone too), so a lost phone
+/// can't rearrange anyone else's. A curated album is only a list: its photos never move.
+async fn own_curated(app: &Arc<App>, caller: &Caller, n: i64) -> ApiResult<()> {
+    let owner: Option<i64> = app
+        .state
+        .read(move |c| {
+            Ok(
+                c.query_row("SELECT owner_id FROM albums WHERE id = ?1", [n], |r| {
+                    r.get(0)
+                })
+                .optional()?,
+            )
+        })
+        .await?;
+    if owner != Some(caller.user.id) {
+        return Err(AppError::forbidden(
+            "From a phone you can change only albums you made. Change this one in Cloudform in a browser.",
+        ));
+    }
+    Ok(())
+}
+
 async fn patch(
     State(app): S,
-    Web(caller): Web,
+    caller: Caller,
     Path(id): Path<String>,
     Json(p): Json<AlbumPatch>,
 ) -> ApiResult<Json<AlbumSummary>> {
@@ -714,6 +736,9 @@ async fn patch(
     changeable(&current)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
+            if caller.is_device() {
+                own_curated(&app, &caller, n).await?;
+            }
             let (name, cover) = (p.name.filter(|s| !s.trim().is_empty()), p.cover);
             app.state
                 .write(move |c| {
@@ -738,6 +763,12 @@ async fn patch(
             let Some(new_name) = p.name.filter(|s| !s.trim().is_empty()) else {
                 return Ok(Json(current));
             };
+            // Renaming a folder album renames the folder on disk: that waits for a browser.
+            if caller.is_device() {
+                return Err(AppError::forbidden(
+                    "Rename folder albums in Cloudform in a browser.",
+                ));
+            }
             let lib = writable_lib(&app, lib_id).await?;
             let parent = dir
                 .rsplit_once('/')
@@ -899,19 +930,24 @@ async fn remove(State(app): S, caller: Caller, Path(id): Path<String>) -> ApiRes
             .await;
         return Ok(StatusCode::NO_CONTENT);
     }
-    if caller.is_device() {
-        return Err(AppError::forbidden(
-            "Delete albums in Cloudform in a browser.",
-        ));
-    }
     changeable(&current)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
+            // Only the list goes; its photos stay where they are. Phones: their own account's albums.
+            if caller.is_device() {
+                own_curated(&app, &caller, n).await?;
+            }
             app.state
                 .write(move |c| Ok(c.execute("DELETE FROM albums WHERE id = ?1", [n])?))
                 .await?;
         }
         Id::Folder(lib, dir) => {
+            // Dissolving moves the photos back to their year folders on disk: that waits for a browser.
+            if caller.is_device() {
+                return Err(AppError::forbidden(
+                    "Delete folder albums in Cloudform in a browser.",
+                ));
+            }
             dissolve_folder(&app, &caller, lib, &dir).await?;
         }
     }

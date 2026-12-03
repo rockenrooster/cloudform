@@ -3,7 +3,6 @@ package io.github.rockenrooster.cloudform.ui.files
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -42,7 +41,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +69,27 @@ import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.Banner
+import io.github.rockenrooster.cloudform.ui.GroupHeader
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.ui.RefreshBox
+import io.github.rockenrooster.cloudform.data.isPicture
+import io.github.rockenrooster.cloudform.data.isVideo
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
@@ -85,14 +104,50 @@ import kotlinx.coroutines.withContext
 /** A folder in a library on the PC (Cloud side of Files). */
 fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
 
+private class FileKind(val icon: ImageVector, val color: Color)
+
+private val Pdf = FileKind(Icons.Outlined.PictureAsPdf, Color(0xFFE5534B))
+private val Doc = FileKind(Icons.Outlined.Description, Color(0xFF4C8DF6))
+private val Sheet = FileKind(Icons.Outlined.TableChart, Color(0xFF2DA44E))
+private val Slides = FileKind(Icons.Outlined.Slideshow, Color(0xFFE8772E))
+private val Zip = FileKind(Icons.Outlined.FolderZip, Color(0xFFC9A227))
+private val Audio = FileKind(Icons.Outlined.AudioFile, Color(0xFF9B6BDF))
+private val Movie = FileKind(Icons.Outlined.Videocam, Color(0xFFD6589A))
+private val Picture = FileKind(Icons.Outlined.Image, Color(0xFF1FA2A6))
+private val Code = FileKind(Icons.Outlined.Code, Color(0xFF7D8CA3))
+private val App = FileKind(Icons.Outlined.Android, Color(0xFF3DDC84))
+private val Other = FileKind(Icons.AutoMirrored.Outlined.InsertDriveFile, Color(0xFF7D8CA3))
+
+private fun kindOf(name: String, mime: String?): FileKind {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        ext == "pdf" || mime == "application/pdf" -> Pdf
+        ext in setOf("doc", "docx", "odt", "rtf", "txt", "md", "pages") || mime?.startsWith("text/plain") == true -> Doc
+        ext in setOf("xls", "xlsx", "ods", "csv", "numbers") -> Sheet
+        ext in setOf("ppt", "pptx", "odp", "key") -> Slides
+        ext in setOf("zip", "7z", "rar", "tar", "gz", "bz2", "xz") -> Zip
+        ext in setOf("mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac") || mime?.startsWith("audio/") == true -> Audio
+        isVideo(name) || mime?.startsWith("video/") == true -> Movie
+        isPicture(name) || mime?.startsWith("image/") == true -> Picture
+        ext in setOf("html", "htm", "svg", "json", "xml", "js", "ts", "css", "py", "kt", "rs", "sh", "ps1") -> Code
+        ext == "apk" -> App
+        else -> Other
+    }
+}
+
+/**
+ * A file's or folder's picture in a list: a tile tinted by kind (PDFs red, documents blue, sheets green,
+ * ...), so a folder of files reads at a glance. [content] draws over it (a thumbnail, when there is one).
+ */
 @Composable
-internal fun Section(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = Tokens.Space.lg, top = Tokens.Space.lg, bottom = Tokens.Space.xs).semantics { heading() },
-    )
+internal fun FileTile(name: String, isDir: Boolean, mime: String? = null, content: @Composable () -> Unit = {}) {
+    val k = if (isDir) FileKind(Icons.Outlined.Folder, MaterialTheme.colorScheme.primary) else kindOf(name, mime)
+    Surface(shape = MaterialTheme.shapes.medium, color = k.color.copy(alpha = 0.16f), modifier = Modifier.size(48.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(k.icon, null, tint = k.color)
+            content()
+        }
+    }
 }
 
 /**
@@ -104,7 +159,12 @@ internal fun Section(title: String) {
 fun FilesScreen(padding: PaddingValues) {
     val g = LocalContext.current.graph
     var side by remember { mutableStateOf(g.settings.filesSide) }
-    Scaffold(modifier = Modifier.padding(bottom = padding.calculateBottomPadding()), topBar = { TopAppBar(title = { Text("Files") }) }) { pad ->
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
+    val bottom = padding.calculateBottomPadding()
+    Scaffold(
+        modifier = Modifier.padding(bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom)).nestedScroll(bar.nestedScrollConnection),
+        topBar = { TopAppBar(title = { Text("Files") }, scrollBehavior = bar) },
+    ) { pad ->
         Column(Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize()) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs)) {
                 listOf("cloud" to "Cloud", "phone" to "This phone").forEachIndexed { i, (key, label) ->
@@ -131,6 +191,7 @@ private fun CloudSide() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
+    val snack = LocalSnack.current
     var reload by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     val uploads by FileUploads.items.collectAsStateWithLifecycle()
@@ -141,13 +202,13 @@ private fun CloudSide() {
                 g.syncListing()
             } catch (e: FfiException) {
                 g.session.check(e)
-                Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show()
+                snack.show(e.plain())
             }
         }
         value = withContext(Dispatchers.IO) { runCatching { g.core.libraries() }.getOrDefault(emptyList()) }
         refreshing = false
     }
-    PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.fillMaxSize()) {
+    RefreshBox(refreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.fillMaxSize()) {
         val libs = libraries
         when {
             libs == null -> Loading()
@@ -221,7 +282,7 @@ private fun PhoneSide() {
     }
     val canSee = PhoneMedia.access(ctx) != MediaAccess.None
     LazyColumn(Modifier.fillMaxSize()) {
-        item(key = "media") { Section("Photos and videos") }
+        item(key = "media") { GroupHeader("Photos and videos") }
         if (!canSee) {
             item(key = "media-access") {
                 ListItem(
@@ -253,9 +314,12 @@ fun UploadsScreen() {
     val nav = LocalNav.current
     LaunchedEffect(Unit) { FileUploads.load(ctx) }
     val items by FileUploads.items.collectAsStateWithLifecycle()
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                scrollBehavior = bar,
                 title = { Text("Sending to Cloud") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {

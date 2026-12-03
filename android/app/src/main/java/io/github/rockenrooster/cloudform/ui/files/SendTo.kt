@@ -24,7 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -49,6 +49,7 @@ import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.data.joinPath
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -129,7 +130,7 @@ fun CloudPicker(
                 Modifier.padding(pad), "Close", onCancel,
             )
             l == null -> LazyColumn(Modifier.padding(pad).fillMaxSize()) {
-                item { Section("Pick where they go") }
+                item { GroupHeader("Pick where they go") }
                 items(libraries, key = { it.id }) { x ->
                     ListItem(
                         leadingContent = { Icon(if (x.kind == "files") Icons.Outlined.Folder else Icons.Outlined.PhotoLibrary, null) },

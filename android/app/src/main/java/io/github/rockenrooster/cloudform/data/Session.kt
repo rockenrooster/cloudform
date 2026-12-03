@@ -36,6 +36,8 @@ class Settings(context: Context) {
     /** The server's other addresses (public HTTPS, home network), tried when [serverUrl] can't be reached. */
     var altUrls by stringSet("alt_urls", emptySet())
     var tokenEncrypted by string("token_enc", "")
+    /** The paired server's id: a plain-HTTP address must answer with it before the token goes there. */
+    var serverId by string("server_id", "")
     var serverName by string("server_name", "")
     var userName by string("user_name", "")
     var deviceId by long("device_id", 0)
@@ -68,6 +70,10 @@ class Settings(context: Context) {
     var theme by string("theme", "dark") // dark | light | system
     /** Files: which side was open last, `cloud` or `phone`. */
     var filesSide by string("files_side", "cloud")
+    /** Files: `name`, `newest` or `size` (folders always come first). */
+    var filesSort by string("files_sort", "name")
+    /** Search: the last few searches, newest first, one a line. */
+    var recentSearches by string("recent_searches", "")
 
     // Updates
     var unknownSourcesExplained by bool("unknown_sources_explained", false)
@@ -81,7 +87,7 @@ class Settings(context: Context) {
     }
 
     fun clearSession() = p.edit {
-        listOf("server_url", "alt_urls", "token_enc", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
+        listOf("server_url", "alt_urls", "token_enc", "server_id", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
             "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
     }.also { reloadAll() }
 
@@ -142,6 +148,7 @@ class Session(private val g: Graph) {
             s.clearSession()
             return
         }
+        g.core.setServerId(s.serverId.ifEmpty { null })
         runCatching { g.core.setSession(s.serverUrl, t, s.altUrls.toList()) }.onFailure { Log.w(TAG, "setSession failed", it); return }
         token = t
         _state.value = State.Paired(s.serverUrl, s.serverName, s.userName)
@@ -149,8 +156,10 @@ class Session(private val g: Graph) {
 
     fun save(p: Pairing) {
         val s = g.settings
+        g.core.setServerId(p.serverId.ifEmpty { null })
         g.core.setSession(p.serverUrl, p.token, p.altUrls)
         s.serverUrl = p.serverUrl
+        s.serverId = p.serverId
         s.altUrls = p.altUrls.toSet()
         s.tokenEncrypted = TokenCrypto.encrypt(p.token)
         s.serverName = p.serverName
@@ -180,6 +189,18 @@ class Session(private val g: Graph) {
         if (urls.toSet() == s.altUrls) return
         s.altUrls = urls.toSet()
         runCatching { g.core.setSession(s.serverUrl, t, urls) }
+    }
+
+    /**
+     * Paired before the app kept the server's id: learn it from the address that just took this
+     * phone's token (trust on first use, once).
+     */
+    suspend fun learnServerId() {
+        if (g.settings.serverId.isNotEmpty()) return
+        val url = serverUrl ?: return
+        val id = runCatching { g.core.serverInfo(url).serverId }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
+        g.settings.serverId = id
+        g.core.setServerId(id)
     }
 
     /** Central handling for errors from the core: a revoked token sends the app back to pairing. */

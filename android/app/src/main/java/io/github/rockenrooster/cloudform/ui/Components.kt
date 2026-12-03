@@ -57,7 +57,39 @@ import io.github.rockenrooster.cloudform.R
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -101,6 +133,171 @@ fun Loading(modifier: Modifier = Modifier, label: String? = null) {
             if (label != null) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+// --- rows, groups, hints ----------------------------------------------------------
+
+/**
+ * Material's list row without a box of its own: it takes the colour of what it sits on (the page, a
+ * card or a sheet), so lists never end in a visible edge.
+ */
+@Composable
+fun ListItem(
+    headlineContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    overlineContent: (@Composable () -> Unit)? = null,
+    supportingContent: (@Composable () -> Unit)? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+    colors: ListItemColors = ListItemDefaults.colors(containerColor = Color.Transparent),
+) = androidx.compose.material3.ListItem(
+    headlineContent = headlineContent,
+    modifier = modifier,
+    overlineContent = overlineContent,
+    supportingContent = supportingContent,
+    leadingContent = leadingContent,
+    trailingContent = trailingContent,
+    colors = colors,
+)
+
+/** The title over a group of rows on a list page (Settings, Files, a folder's subfolders): small and blue. */
+@Composable
+fun GroupHeader(title: String, modifier: Modifier = Modifier) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.fillMaxWidth()
+            .padding(start = Tokens.Space.lg, end = Tokens.Space.lg, top = Tokens.Space.lg, bottom = Tokens.Space.sm)
+            .semantics { heading() },
+    )
+}
+
+/** Helper text under a setting or over a list: one size and colour everywhere. */
+@Composable
+fun Hint(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs),
+    )
+}
+
+/** Rows that belong together, on one rounded card a step up from the page. */
+@Composable
+fun CardGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        modifier = modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md),
+    ) {
+        Column(Modifier.padding(vertical = Tokens.Space.xs), content = content)
+    }
+}
+
+// --- the frame around screens ----------------------------------------------------
+
+/**
+ * Short messages at the foot of the screen, above the tab bar and the viewer's buttons, with an
+ * action where one helps ("Undo", "View"). One at a time: a new one replaces the last.
+ */
+@Stable
+class Snack(private val scope: CoroutineScope) {
+    val host = SnackbarHostState()
+
+    fun show(text: String, action: String? = null, onAction: () -> Unit = {}) {
+        scope.launch {
+            host.currentSnackbarData?.dismiss()
+            val long = action != null || text.length > 60
+            if (host.showSnackbar(text, action, duration = if (long) SnackbarDuration.Long else SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                onAction()
+            }
+        }
+    }
+}
+
+val LocalSnack = staticCompositionLocalOf<Snack> { error("No snackbar host") }
+
+/** What screens tell the frame around them: while photos are picked, their action bar takes the tab bar's place. */
+@Stable
+class Chrome {
+    var selectionBars by mutableIntStateOf(0)
+}
+
+val LocalChrome = staticCompositionLocalOf { Chrome() }
+
+/** The shared-element scope and the screen's own enter/exit scope, for covers that grow into their screen. */
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalShared = staticCompositionLocalOf<SharedTransitionScope?> { null }
+val LocalScreenScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/** Marks a picture that moves between two screens (an album's cover into the album's header). */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.sharedPicture(key: String, shape: Shape): Modifier {
+    val shared = LocalShared.current ?: return this
+    val scope = LocalScreenScope.current ?: return this
+    return with(shared) {
+        this@sharedPicture.sharedElement(
+            rememberSharedContentState(key),
+            scope,
+            clipInOverlayDuringTransition = OverlayClip(shape),
+        )
+    }
+}
+
+/** Pull to refresh, with a light tick when the pull is far enough to let go. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RefreshBox(refreshing: Boolean, onRefresh: () -> Unit, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    val state = rememberPullToRefreshState()
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(state) {
+        snapshotFlow { state.distanceFraction >= 1f }.distinctUntilChanged().collect { ready ->
+            if (ready) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+        }
+    }
+    PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = modifier, state = state, content = content)
+}
+
+/** One choice of a few, as a chip: the chosen one gets a check, so "on" never rests on colour alone. */
+@Composable
+fun ChoiceChip(selected: Boolean, label: String, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Filled.Done, null, Modifier.size(FilterChipDefaults.IconSize)) }
+        } else null,
+    )
+}
+
+// --- marks on pictures -------------------------------------------------------------
+
+/** The one video mark for every grid: a dark pill with ▶ and the length when it's known. */
+@Composable
+fun VideoBadge(durationMs: Long?, modifier: Modifier = Modifier) {
+    Row(
+        modifier.padding(Tokens.Space.xs)
+            .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.small)
+            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
+        if (durationMs != null) Text(formatDuration(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** A small status mark on a picture (backed up or not), on the same dark pill so it reads on any photo. */
+@Composable
+fun PictureMark(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
+    Icon(
+        icon, null,
+        modifier.padding(Tokens.Space.xs).background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(3.dp).size(14.dp),
+        tint = tint,
+    )
 }
 
 /** A thin banner at the top of a screen (offline, paused, warnings). */
@@ -198,6 +395,16 @@ fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle
 fun formatDay(takenAt: Long, tzMinutes: Int?): String {
     val zone = tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()
     return DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withZone(zone).format(Instant.ofEpochMilli(takenAt))
+}
+
+private val dayThisYear = DateTimeFormatter.ofPattern("EEE, MMM d")
+private val dayOtherYear = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
+
+/** A day's title in a grid: "Today", "Yesterday", "Sat, Nov 28", or "Sat, Nov 28, 2024" in another year. */
+fun dayTitle(day: LocalDate, today: LocalDate = LocalDate.now()): String = when (day) {
+    today -> "Today"
+    today.minusDays(1) -> "Yesterday"
+    else -> (if (day.year == today.year) dayThisYear else dayOtherYear).format(day)
 }
 
 fun relativeTime(ms: Long): String {

@@ -39,6 +39,7 @@ data class PhoneItem(
     val modifiedAt: Long = 0,
     val dateTaken: Long? = null,
     val sourceDir: String? = null,
+    val durationMs: Long? = null,
 ) {
     val localId: String get() = uri.toString()
 
@@ -181,7 +182,7 @@ object PhoneMedia {
                 MediaStore.Files.getContentUri(volume),
                 arrayOf(
                     FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DATE_TAKEN, FileColumns.DATE_MODIFIED, FileColumns.SIZE,
-                    FileColumns.DISPLAY_NAME, FileColumns.MIME_TYPE, FileColumns.RELATIVE_PATH,
+                    FileColumns.DISPLAY_NAME, FileColumns.MIME_TYPE, FileColumns.RELATIVE_PATH, FileColumns.DURATION,
                 ),
                 "$COLLECTION_TYPES AND ${FileColumns.BUCKET_ID} IN (${buckets.joinToString(",") { "?" }})",
                 buckets.toTypedArray(), null,
@@ -199,6 +200,7 @@ object PhoneMedia {
                         modifiedAt = c.getLong(3) * 1000,
                         dateTaken = taken,
                         sourceDir = c.getString(7)?.trimEnd('/'),
+                        durationMs = if (c.isNull(8)) null else c.getLong(8).takeIf { it > 0 },
                     )
                 }
             }

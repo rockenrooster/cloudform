@@ -2,6 +2,8 @@ package io.github.rockenrooster.cloudform
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -17,6 +19,8 @@ import io.github.rockenrooster.cloudform.data.LocalThumbFetcher
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.work.BackupRunner
+import io.github.rockenrooster.cloudform.data.Casting
+import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.work.Notifications
 import io.github.rockenrooster.cloudform.work.Scheduler
@@ -26,10 +30,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class CloudformApp : Application(), SingletonImageLoader.Factory {
@@ -38,11 +44,25 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Debug builds check, on every start, which addresses get the device token (see under()).
+        if (BuildConfig.DEBUG) {
+            check(under("https://cloud.example.com/api/v1/x", "https://cloud.example.com"))
+            check(under("https://cloud.example.com", "https://cloud.example.com"))
+            check(under("https://cloud.example.com/x", "https://cloud.example.com/"))
+            check(!under("https://cloud.example.com.other.net/x", "https://cloud.example.com"))
+            check(!under("http://192.168.1.2:84201/x", "http://192.168.1.2:8420"))
+        }
         TlsInit.install(this)
         graph = Graph(this)
         Notifications.createChannels(this)
         FileUploads.createChannel(this)
+        Downloads.createChannel(this)
         graph.session.restore()
+        // Another network: plain-HTTP addresses are asked who they are again before the token goes there.
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = graph.core.networkChanged()
+            override fun onLost(network: Network) = graph.core.networkChanged()
+        })
         // Files left going up when the app last stopped carry on.
         if (graph.session.isPaired) FileUploads.start(this)
         // Copies of PC files opened or sent to other apps: kept a day, then cleared.
@@ -69,6 +89,13 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
 
 val Context.graph: Graph get() = (applicationContext as CloudformApp).graph
 
+/**
+ * Whether [url] is on the server at [base]: the same address, then a path, query or nothing. A bare
+ * prefix isn't enough ("https://cloud.example.com.other.net" starts with "https://cloud.example.com").
+ */
+internal fun under(url: String, base: String): Boolean =
+    url.startsWith(base) && (base.endsWith('/') || url.length == base.length || url[base.length] in "/?#")
+
 /** App-wide singletons. Plain fields instead of a DI framework: there is one of each. */
 class Graph(val app: Application) {
     val settings = Settings(app)
@@ -80,8 +107,14 @@ class Graph(val app: Application) {
 
     val session = Session(this)
 
+    /** Google Cast: the TV shows what the viewer shows (nothing where Play services is missing). */
+    val casting = Casting(this)
+
     /** Bumped when the local listing changes (a sync brought changes, or photos were deleted here), so lists reload. */
     val listingChanged = MutableStateFlow(0)
+
+    /** Bumped when an album is made, renamed, given a cover or deleted here, so the Albums list reloads. */
+    val albumsChanged = MutableStateFlow(0)
 
     private val syncLock = Mutex()
 
@@ -93,7 +126,10 @@ class Graph(val app: Application) {
 
     val backup = BackupRunner(this)
 
-    /** Adds the device token to requests for the paired server only. */
+    /**
+     * Adds the device token to requests for the paired server only, sent to an address known to be
+     * it (HTTPS, or a plain-HTTP one that answered with the server's id on this network).
+     */
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -101,10 +137,11 @@ class Graph(val app: Application) {
             val req = chain.request()
             val token = session.token
             val url = req.url.toString()
-            val base = session.serverUrls.firstOrNull { url.startsWith(it) }
+            val base = session.serverUrls.firstOrNull { under(url, it) }
             if (token != null && base != null) {
                 // URLs built before a failover still point at the old address: send them to the live one.
-                val active = session.serverUrl ?: base
+                val active = core.verifiedServerUrl() ?: runBlocking { core.ensureVerifiedServerUrl() }
+                    ?: throw IOException("Your PC can't be reached from this network.")
                 chain.proceed(req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build())
             } else {
                 chain.proceed(req)

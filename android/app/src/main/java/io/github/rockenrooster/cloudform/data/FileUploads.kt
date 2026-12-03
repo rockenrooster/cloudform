@@ -127,12 +127,21 @@ object FileUploads {
         gone.forEach { dropCopy(ctx, it) }
         _items.update { it - gone.toSet() }
         save(ctx)
+        dropNoticeIfIdle(ctx)
     }
 
     fun cancel(ctx: Context, id: String) {
         _items.value.firstOrNull { it.id == id }?.let { dropCopy(ctx, it) }
         _items.update { list -> list.filterNot { it.id == id } }
         save(ctx)
+        dropNoticeIfIdle(ctx)
+    }
+
+    /** A "waiting" or "didn't go" notice mustn't outlive the files it was about. */
+    private fun dropNoticeIfIdle(ctx: Context) {
+        if (_items.value.none { it.state == State.Queued || it.state == State.Sending || it.state == State.Failed }) {
+            ctx.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+        }
     }
 
     private fun dropCopy(ctx: Context, it: Item) {
@@ -170,19 +179,24 @@ object FileUploads {
     /**
      * Sends every queued file, one at a time. Returns false if the PC couldn't be reached (or had a
      * hiccup) with files still waiting: they stay queued, with what the PC has, for the next try.
+     * With nothing queued it does nothing, quietly (every backup pass asks).
      */
     suspend fun runAll(ctx: Context): Boolean = lock.withLock {
         load(ctx)
         val g = ctx.graph
         var reached = true
+        var tried = 0
+        var sent = 0
         while (true) {
             val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
+            tried++
             update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
             notify(ctx)
             try {
                 val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
                 update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
                 dropCopy(ctx, next)
+                sent++
             } catch (e: CancellationException) {
                 update(ctx, next.id) { it.copy(state = State.Queued) }
                 throw e
@@ -201,8 +215,9 @@ object FileUploads {
                 break
             }
         }
-        g.listingChanged.value++
-        notify(ctx, finished = reached)
+        if (tried == 0) return@withLock true
+        if (sent > 0) g.listingChanged.value++
+        notify(ctx, finished = reached, sent = sent)
         reached
     }
 
@@ -285,10 +300,10 @@ object FileUploads {
             .createNotificationChannel(NotificationChannel(CHANNEL, "Files going to Cloud", NotificationManager.IMPORTANCE_LOW))
     }
 
-    fun notification(ctx: Context, finished: Boolean = false): Notification {
+    /** [sent]: how many went in the run that just [finished] (older ones may still be listed). */
+    fun notification(ctx: Context, finished: Boolean = false, sent: Int = 0): Notification {
         val all = _items.value
         val active = all.filter { it.state == State.Queued || it.state == State.Sending }
-        val done = all.count { it.state == State.Done }
         val failed = all.count { it.state == State.Failed }
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_photo)
@@ -300,21 +315,21 @@ object FileUploads {
         } else if (!finished && active.isNotEmpty()) {
             val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
             val total = active.sumOf { it.size } + 1
-            val sent = active.sumOf { it.sent }
+            val bytes = active.sumOf { it.sent }
             b.setContentTitle("Sending ${active.size} file${if (active.size == 1) "" else "s"} to Cloud")
                 .setContentText(cur.name)
-                .setProgress(1000, (sent * 1000 / total).toInt(), false)
+                .setProgress(1000, (bytes * 1000 / total).toInt(), false)
                 .setOngoing(true)
         } else {
-            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to Cloud" else "Sent $done file${if (done == 1) "" else "s"} to Cloud")
+            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to Cloud" else "Sent $sent file${if (sent == 1) "" else "s"} to Cloud")
                 .setContentText(if (failed > 0) "Tap to try them again." else "They're in Files.")
                 .setAutoCancel(true)
         }
         return b.build()
     }
 
-    private fun notify(ctx: Context, finished: Boolean = false) {
-        runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished)) }
+    private fun notify(ctx: Context, finished: Boolean = false, sent: Int = 0) {
+        runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished, sent)) }
     }
 }
 
@@ -325,6 +340,10 @@ class FileUploadJobService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val g = graph
+        // A fresh process hasn't read the list yet; and Android may run the job again after the
+        // files were taken off it: then there's nothing to send or show.
+        FileUploads.load(this)
+        if (FileUploads.items.value.none { it.state == FileUploads.State.Queued }) return false
         FileUploads.createChannel(this)
         setNotification(params, FileUploads.NOTIFICATION_ID, FileUploads.notification(this), JOB_END_NOTIFICATION_POLICY_DETACH)
         job = g.scope.launch {

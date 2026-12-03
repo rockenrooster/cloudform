@@ -21,6 +21,8 @@ data class CloudEntry(
     val modifiedAt: Long,
     val uid: String?,
     val thumbV: Long?,
+    /** A folder: how many things are directly in it (newer PCs say; up to 10,000). */
+    val items: Int? = null,
 )
 
 data class CloudListing(val libraryId: Long, val path: String, val writable: Boolean, val entries: List<CloudEntry>)
@@ -72,6 +74,14 @@ object Cloud {
 
     private fun post(g: Graph, path: String, json: JSONObject) = call(g, "POST", path, json.toString().toRequestBody(JSON))
 
+    /** A key the TV reads media with while this phone casts (the PC's cast.rs): the key, and when it ends. */
+    fun castKey(g: Graph): Pair<String, Long> = JSONObject(post(g, "/api/v1/cast", JSONObject())).let { it.getString("key") to it.getLong("expires_at") }
+
+    /** Stopped casting: the keys stop working now. */
+    fun endCast(g: Graph) {
+        call(g, "DELETE", "/api/v1/cast")
+    }
+
     suspend fun list(g: Graph, lib: Long, path: String): CloudListing = withContext(Dispatchers.IO) {
         val o = JSONObject(call(g, "GET", "/api/v1/files?library_id=$lib&path=${enc(path)}"))
         val a = o.getJSONArray("entries")
@@ -83,6 +93,7 @@ object Cloud {
                     e.getString("name"), e.getBoolean("is_dir"), e.optLong("size"), e.optLong("modified_at"),
                     e.optString("uid").takeIf { e.has("uid") && !e.isNull("uid") && it.isNotEmpty() },
                     if (e.has("thumb_v") && !e.isNull("thumb_v")) e.getLong("thumb_v") else null,
+                    if (e.has("items") && !e.isNull("items")) e.getInt("items") else null,
                 )
             },
         )

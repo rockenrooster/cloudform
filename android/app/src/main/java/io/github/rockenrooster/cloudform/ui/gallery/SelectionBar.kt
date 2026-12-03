@@ -1,9 +1,22 @@
 package io.github.rockenrooster.cloudform.ui.gallery
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -13,31 +26,82 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.rockenrooster.cloudform.ui.LocalChrome
+import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
+import io.github.rockenrooster.cloudform.ui.albums.albumRoute
+import io.github.rockenrooster.cloudform.ui.grouped
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 
 /**
- * The top bar while photos are picked, on every photo grid: how many, clear (Back clears too), and
- * what to do with them: share, add to an album, delete (set apart, so a stray tap misses it).
- * [onDeleted] runs after a delete, for screens that show a list of their own.
+ * The top bar while things are picked, on every grid: how many (the number rolls as it changes) and
+ * clear (Back clears too). [actions] go on the right (Select all, say).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SelectionBar(selection: MutableMap<String, Boolean>, onDeleted: () -> Unit = {}) {
-    val ctx = LocalContext.current
+fun SelectionBar(count: Int, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    BackHandler(onBack = onClear)
+    TopAppBar(
+        title = {
+            AnimatedContent(
+                targetState = count,
+                transitionSpec = {
+                    val up = targetState > initialState
+                    (slideInVertically(tween(Tokens.Motion.slow)) { if (up) it else -it } + fadeIn()) togetherWith
+                        (slideOutVertically(tween(Tokens.Motion.slow)) { if (up) -it else it } + fadeOut())
+                },
+                label = "count",
+            ) { n -> Text("${grouped(n.toLong())} selected") }
+        },
+        navigationIcon = { IconButton(onClick = onClear) { Icon(Icons.Filled.Close, "Clear selection") } },
+        actions = actions,
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            scrolledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            titleContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            navigationIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            actionIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+    )
+}
+
+@Composable
+fun SelectionBar(selection: MutableMap<String, Boolean>) = SelectionBar(selection.size, onClear = { selection.clear() })
+
+/**
+ * The action bar under picked photos, in the tab bar's place (it steps aside while this shows):
+ * Share, Add to album, and Delete set apart past a divider so a stray tap misses it. [onDeleted] runs
+ * after a delete, for screens that show a list of their own.
+ */
+@Composable
+fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Unit = {}) {
+    val nav = LocalNav.current
+    val snack = LocalSnack.current
+    val chrome = LocalChrome.current
+    DisposableEffect(Unit) {
+        chrome.selectionBars++
+        onDispose { chrome.selectionBars-- }
+    }
     var sharing by remember { mutableStateOf<List<String>?>(null) }
     var adding by remember { mutableStateOf<List<String>?>(null) }
     val delete = rememberPhoneDelete(onDone = {
@@ -45,24 +109,53 @@ fun SelectionBar(selection: MutableMap<String, Boolean>, onDeleted: () -> Unit =
         onDeleted()
     })
     val picked = selection.keys.toList()
-    BackHandler { selection.clear() }
-    TopAppBar(
-        title = { Text("${picked.size} selected") },
-        navigationIcon = { IconButton(onClick = { selection.clear() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-        actions = {
-            IconButton(onClick = { sharing = picked }) { Icon(Icons.Outlined.Share, "Share") }
-            IconButton(onClick = { adding = picked }) { Icon(Icons.Outlined.LibraryAdd, "Add to album") }
-            VerticalDivider(Modifier.height(24.dp).padding(horizontal = Tokens.Space.xs))
-            IconButton(onClick = { delete(picked) }) { Icon(Icons.Outlined.Delete, "Delete") }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    )
+    ActionBar {
+        BarAction(Icons.Outlined.Share, "Share") { sharing = picked }
+        BarAction(Icons.Outlined.LibraryAdd, "Add to album") { adding = picked }
+        VerticalDivider(Modifier.height(32.dp).padding(horizontal = Tokens.Space.xs))
+        BarAction(Icons.Outlined.Delete, "Delete", danger = true) { delete(picked) }
+    }
     sharing?.let { uids -> ShareSheet(uids, null, null) { sharing = null } }
     adding?.let { uids ->
-        AddToAlbumSheet(uids, onDismiss = { adding = null }) { done ->
+        AddToAlbumSheet(uids, onDismiss = { adding = null }) { done, albumId ->
             adding = null
             selection.clear()
-            Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
+            if (albumId != null) snack.show(done, "View") { nav.navigate(albumRoute(albumId)) } else snack.show(done)
+        }
+    }
+}
+
+/** A bar of labelled actions at the foot of the screen, above the navigation bar. */
+@Composable
+fun ActionBar(content: @Composable RowScope.() -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+/** One labelled action in an [ActionBar]: an icon over its name, plainly lit while pressed. */
+@Composable
+fun RowScope.BarAction(icon: ImageVector, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        danger -> LocalExtraColors.current.danger
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = MaterialTheme.shapes.large,
+        color = Color.Transparent,
+        contentColor = tint,
+        modifier = Modifier.weight(1f).height(60.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, null, Modifier.size(24.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

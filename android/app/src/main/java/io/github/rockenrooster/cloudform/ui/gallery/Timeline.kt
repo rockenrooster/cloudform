@@ -2,26 +2,29 @@ package io.github.rockenrooster.cloudform.ui.gallery
 
 import android.app.Application
 import android.os.SystemClock
-import androidx.compose.foundation.lazy.grid.LazyGridScope
-import java.time.LocalDate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -33,10 +36,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.preferredFrameRate
@@ -51,50 +56,80 @@ import io.github.rockenrooster.cloudform.core.MonthCount
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalViewer
+import io.github.rockenrooster.cloudform.ui.dayTitle
 import io.github.rockenrooster.cloudform.ui.isUnmetered
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Arrays
 import kotlin.math.max
 import kotlin.math.min
 
-/** Month sections over the listing: one header entry plus `count` cells per month, newest first. */
-class TimelineLayout(months: List<MonthCount>) {
-    private val n = months.size
-    /** Grid index of each month header. */
+/** Grids with this many columns or fewer get a title for each day; denser ones, one for each month. */
+const val DAY_COLUMNS = 4
+
+private val monthTitle = DateTimeFormatter.ofPattern("LLLL yyyy")
+
+/**
+ * Sections over a listing, in the listing's order: one header entry plus `count` cells per section.
+ * A section key is a day (`YYYY-MM-DD`), a month (`YYYY-MM`) or, for a list that isn't by date, its
+ * title. Day titles read "Today", "Yesterday", "Sat, Nov 28".
+ */
+class TimelineLayout(sections: List<MonthCount>, today: LocalDate = LocalDate.now()) {
+    private val n = sections.size
+    /** Grid index of each section header. */
     val starts = IntArray(n)
-    /** Global item offset of each month's first item. */
+    /** Global item offset of each section's first item. */
     val itemStarts = IntArray(n)
-    private val yyyymm = IntArray(n)
+    /** yyyymm or yyyymmdd (0 when the key isn't a date): stable keys and the year. */
+    private val dates = IntArray(n)
+    private val days = BooleanArray(n)
     val labels: Array<String>
     val totalItems: Int
     val totalEntries: Int
+    /** Keys from dates stay put across reloads; a list with a date twice (another order) numbers its sections. */
+    private val dateKeys: Boolean
 
     init {
-        val fmt = DateTimeFormatter.ofPattern("LLLL yyyy")
         var e = 0
         var o = 0
         val l = Array(n) { "" }
-        months.forEachIndexed { i, m ->
+        sections.forEachIndexed { i, s ->
             starts[i] = e
             itemStarts[i] = o
-            val ym = runCatching { YearMonth.parse(m.key) }.getOrNull()
-            yyyymm[i] = ym?.let { it.year * 100 + it.monthValue } ?: 0
-            l[i] = ym?.format(fmt) ?: "Undated"
-            e += 1 + m.count.toInt()
-            o += m.count.toInt()
+            val day = if (s.key.length == 10) runCatching { LocalDate.parse(s.key) }.getOrNull() else null
+            val month = if (day == null && s.key.length == 7) runCatching { YearMonth.parse(s.key) }.getOrNull() else null
+            when {
+                day != null -> {
+                    days[i] = true
+                    dates[i] = day.year * 10000 + day.monthValue * 100 + day.dayOfMonth
+                    l[i] = dayTitle(day, today)
+                }
+                month != null -> {
+                    dates[i] = month.year * 100 + month.monthValue
+                    l[i] = month.format(monthTitle)
+                }
+                else -> l[i] = s.key.ifEmpty { "Undated" }
+            }
+            e += 1 + s.count.toInt()
+            o += s.count.toInt()
         }
         labels = l
         totalEntries = e
         totalItems = o
+        dateKeys = dates.all { it != 0 } && dates.distinct().size == n
     }
 
     private fun floorIndex(a: IntArray, v: Int): Int {
@@ -102,24 +137,62 @@ class TimelineLayout(months: List<MonthCount>) {
         return if (r >= 0) r else -r - 2
     }
 
+    /** The section an entry is in (a month or a day). */
     fun monthOfEntry(entry: Int) = floorIndex(starts, entry).coerceAtLeast(0)
     fun isHeader(entry: Int) = n > 0 && starts[monthOfEntry(entry)] == entry
-    fun itemOfEntry(entry: Int): Int { val m = monthOfEntry(entry); return itemStarts[m] + entry - starts[m] - 1 }
-    fun entryOfItem(item: Int): Int { val m = floorIndex(itemStarts, item).coerceAtLeast(0); return starts[m] + 1 + item - itemStarts[m] }
-    fun year(month: Int) = yyyymm[month] / 100
+    // An empty layout (a folder of only subfolders, a filter that matches nothing) has no sections to index.
+    fun itemOfEntry(entry: Int): Int { if (n == 0) return 0; val m = monthOfEntry(entry); return itemStarts[m] + entry - starts[m] - 1 }
+    fun entryOfItem(item: Int): Int { if (n == 0) return 0; val m = floorIndex(itemStarts, item).coerceAtLeast(0); return starts[m] + 1 + item - itemStarts[m] }
+    fun year(section: Int) = if (days[section]) dates[section] / 10000 else dates[section] / 100
 
-    /** Stable keys that don't need the data loaded: month + position in month. */
-    fun key(entry: Int): Long { val m = monthOfEntry(entry); return yyyymm[m] * 1_000_000L + (entry - starts[m]) }
+    /** "November 2026" for a day's or a month's section: what the scrubber and the floating date say. */
+    fun monthLabel(section: Int): String {
+        if (section !in 0 until n) return ""
+        val d = dates[section]
+        return if (days[section]) YearMonth.of(d / 10000, d / 100 % 100).format(monthTitle) else labels[section]
+    }
+
+    /** Stable keys that don't need the data loaded: the section + the position in it. */
+    fun key(entry: Int): Long {
+        val m = monthOfEntry(entry)
+        return (if (dateKeys) dates[m].toLong() else m.toLong()) * 1_000_000L + (entry - starts[m])
+    }
+}
+
+/** Months from days (both newest first): the month layout without asking the core twice. */
+fun monthsOf(days: List<MonthCount>): List<MonthCount> {
+    val out = ArrayList<MonthCount>()
+    for (d in days) {
+        val m = d.key.take(7)
+        val last = out.lastOrNull()
+        if (last != null && last.key == m) out[out.lastIndex] = MonthCount(m, last.count + d.count) else out += MonthCount(m, d.count)
+    }
+    return out
+}
+
+/** What a sectioned photo grid shows: its sections (by day or by month) and the items in them. */
+@Stable
+interface GridSource {
+    fun layout(days: Boolean): TimelineLayout
+    fun item(offset: Int): MediaItem?
+    suspend fun uids(from: Int, to: Int): List<String>
+    fun prefetch(from: Int, to: Int) {}
 }
 
 /**
  * Paged access to the local listing copy. Pages load on IO (with their thumbhash placeholders decoded there);
  * composition only reads state. Each page is its own state, so a load recomposes just that page's cells.
  */
+/** The phone's own UTC offset in minutes: photos with none of their own (most videos) count by the phone's day. */
+fun localOffsetMinutes(): Int = java.time.ZonedDateTime.now().offset.totalSeconds / 60
+
 @Stable
-class TimelineSource(private val g: Graph, private val scope: CoroutineScope, val filter: ListFilter = ListFilter(null, false, null, null)) {
-    var layout by mutableStateOf(TimelineLayout(emptyList()))
-        private set
+class TimelineSource(private val g: Graph, private val scope: CoroutineScope, filter: ListFilter = ListFilter()) : GridSource {
+    val filter: ListFilter = if (filter.localTz != null) filter else filter.copy(localTz = localOffsetMinutes())
+    private var dayLayout by mutableStateOf(TimelineLayout(emptyList()))
+    private var monthLayout by mutableStateOf(TimelineLayout(emptyList()))
+    override fun layout(days: Boolean) = if (days) dayLayout else monthLayout
+    val totalItems: Int get() = monthLayout.totalItems
     var loaded by mutableStateOf(false)
         private set
     private var generation = 0
@@ -134,8 +207,8 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, va
     }
 
     /** Main thread only. Returns null (and starts a load) when the page isn't here yet. */
-    fun item(offset: Int): MediaItem? {
-        if (offset < 0 || offset >= layout.totalItems) return null
+    override fun item(offset: Int): MediaItem? {
+        if (offset < 0 || offset >= totalItems) return null
         val p = offset / PAGE
         val page = pages.getOrPut(p) { Page(mutableStateOf(null)) }
         if (page.gen != generation && !page.loading) load(p, page)
@@ -143,8 +216,8 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, va
     }
 
     /** Loads the pages covering [from, to] ahead of a fling. */
-    fun prefetch(from: Int, to: Int) {
-        val last = min(to, layout.totalItems - 1)
+    override fun prefetch(from: Int, to: Int) {
+        val last = min(to, totalItems - 1)
         if (last < 0) return
         for (p in max(0, from) / PAGE..last / PAGE) item(p * PAGE)
     }
@@ -165,16 +238,17 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, va
         }
     }
 
-    /** The uids of items [from, to) (a whole month, say), read from the listing copy. */
-    suspend fun uids(from: Int, to: Int): List<String> = withContext(Dispatchers.IO) {
+    /** The uids of items [from, to) (a whole section, say), read from the listing copy. */
+    override suspend fun uids(from: Int, to: Int): List<String> = withContext(Dispatchers.IO) {
         runCatching { g.core.items(filter, from.toULong(), (to - from).coerceAtLeast(0).toUInt()).map { it.uid } }.getOrDefault(emptyList())
     }
 
-    /** Re-reads month counts; cached pages stay visible until their refresh lands. */
+    /** Re-reads the day counts (months come from them); cached pages stay visible until their refresh lands. */
     suspend fun reload() {
-        val months = withContext(Dispatchers.IO) { runCatching { g.core.monthCounts(filter) }.getOrNull() } ?: return
+        val days = withContext(Dispatchers.IO) { runCatching { g.core.dayCounts(filter) }.getOrNull() } ?: return
         generation++
-        layout = TimelineLayout(months)
+        dayLayout = TimelineLayout(days)
+        monthLayout = TimelineLayout(monthsOf(days))
         loaded = true
     }
 
@@ -184,9 +258,51 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, va
     }
 }
 
-class TimelineViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * A list already in memory (search results, an album, a folder) as sections by day or month, in the
+ * list's own order. [flatTitle] makes it one section under that title (a list that isn't by date).
+ */
+@Stable
+class ListSource(val items: List<MediaItem>, flatTitle: String? = null) : GridSource {
+    private val dayRuns = if (flatTitle != null) emptyList() else runs { localDate(it.takenAt, it.tz).toString() }
+    private val days = if (flatTitle != null) flat(flatTitle) else TimelineLayout(dayRuns)
+    private val months = if (flatTitle != null) days else TimelineLayout(monthsOf(dayRuns))
+    override fun layout(days: Boolean) = if (days) this.days else months
+    override fun item(offset: Int): MediaItem? = items.getOrNull(offset)
+    override suspend fun uids(from: Int, to: Int): List<String> {
+        val a = from.coerceIn(0, items.size)
+        return items.subList(a, to.coerceIn(a, items.size)).map { it.uid }
+    }
+
+    private fun flat(title: String) = TimelineLayout(if (items.isEmpty()) emptyList() else listOf(MonthCount(title, items.size.toULong())))
+
+    private fun runs(keyOf: (MediaItem) -> String): List<MonthCount> {
+        val out = ArrayList<MonthCount>()
+        var key: String? = null
+        var count = 0uL
+        for (i in items) {
+            val k = keyOf(i)
+            if (k != key) {
+                if (key != null) out += MonthCount(key, count)
+                key = k
+                count = 0uL
+            }
+            count++
+        }
+        if (key != null) out += MonthCount(key, count)
+        return out
+    }
+}
+
+/** The day a photo was taken where it was taken (the phone's zone when that isn't known). */
+fun localDate(takenAt: Long, tzMinutes: Int?): LocalDate =
+    Instant.ofEpochMilli(takenAt).atZone(tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()).toLocalDate()
+
+class TimelineViewModel(app: Application, private val filter: ListFilter) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, ListFilter())
+
     private val g = app.graph
-    val source = TimelineSource(g, viewModelScope)
+    val source = TimelineSource(g, viewModelScope, filter)
     var syncing by mutableStateOf(false)
         private set
     var syncError by mutableStateOf<String?>(null)
@@ -216,19 +332,25 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A sync unless one finished in the last half minute (screens call this whenever they show). */
     fun refresh() {
-        if (memoriesDay != LocalDate.now()) viewModelScope.launch { loadMemories() } // a new day: new memories
+        if (memoriesDay != LocalDate.now()) {
+            // A new day: new memories, and "Today" and "Yesterday" move on.
+            viewModelScope.launch {
+                source.reload()
+                loadMemories()
+            }
+        }
         if (SystemClock.elapsedRealtime() - syncedAt > 30_000) sync()
     }
 
     private var memoriesDay: LocalDate? = null
 
     private suspend fun loadMemories() {
-        if (source.filter != ListFilter(null, false, null, null)) return // only the main timeline has them
         val today = LocalDate.now()
-        val items = withContext(Dispatchers.IO) {
-            runCatching { g.core.onThisDay(today.monthValue.toUInt(), today.dayOfMonth.toUInt(), today.year) }.getOrDefault(emptyList())
-        }
         memoriesDay = today
+        if (filter != ListFilter()) return // only the main timeline has them
+        val items = withContext(Dispatchers.IO) {
+            runCatching { g.core.onThisDay(today.monthValue.toUInt(), today.dayOfMonth.toUInt(), today.year, localOffsetMinutes()) }.getOrDefault(emptyList())
+        }
         memories = memoriesOf(items, today)
     }
 
@@ -251,30 +373,50 @@ class TimelineViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-/** The timeline grid: month headers, pinch for density, long-press + drag selection, fast scrubber. */
+/** A photo grid's scroll state, composing ahead of a fling as far as the preload setting says. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberPhotoGridState(): LazyGridState {
+    val ctx = LocalContext.current
+    val ahead = remember { aheadScreens(ctx) }
+    return rememberLazyGridState(cacheWindow = LazyLayoutCacheWindow(aheadFraction = max(0.5f, ahead.toFloat()), behindFraction = 0.5f))
+}
+
+private fun aheadScreens(ctx: android.content.Context): Int {
+    val s = ctx.graph.settings
+    return (if (isUnmetered(ctx)) s.prefetchWifi else s.prefetchMobile).coerceIn(0, 5)
+}
+
+/**
+ * Every photo grid: titles by day (or by month in a dense grid), pinch for density, long-press + drag
+ * selection, the fast scrubber and a floating date while scrolling. [header] rows come first
+ * ([headerCount] of them: memories, sub-albums, folders); [footer] rows come after the photos.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TimelineGrid(
-    source: TimelineSource,
+    source: GridSource,
     selection: MutableMap<String, Boolean>,
     server: String,
     modifier: Modifier = Modifier,
     pickMode: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    /** Rows above the months (the memories); [headerCount] says how many. */
+    state: LazyGridState = rememberPhotoGridState(),
     headerCount: Int = 0,
     header: LazyGridScope.() -> Unit = {},
+    footer: LazyGridScope.() -> Unit = {},
 ) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val settings = ctx.graph.settings
+    val ctx = LocalContext.current
     val viewer = LocalViewer.current
     val haptics = LocalHapticFeedback.current
-    val layout = source.layout
-    val prefetchScreens = remember { (if (isUnmetered(ctx)) settings.prefetchWifi else settings.prefetchMobile).coerceIn(0, 5) }
-    // Compose ahead of the fling (thumbnails start loading early); behind keeps a little for reversals.
-    val state = rememberLazyGridState(cacheWindow = LazyLayoutCacheWindow(aheadFraction = max(0.5f, prefetchScreens.toFloat()), behindFraction = 0.5f))
+    val prefetchScreens = remember { aheadScreens(ctx) }
     val pinch = rememberGridPinch(state)
     val columns = pinch.columns
+    val layout = source.layout(columns <= DAY_COLUMNS)
+    // Crossing between day and month titles moves every row: keep the photo under the fingers in place.
+    SideEffect {
+        pinch.remap = { index, from, to -> remapEntry(source, index - headerCount, from, to)?.plus(headerCount) ?: index }
+    }
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var width by remember { mutableIntStateOf(1080) }
     val px = cellPx(width, columns)
@@ -310,7 +452,7 @@ fun TimelineGrid(
                 .pinchColumns(pinch)
                 .dragSelect(state, selection, haptics, layout to headerCount) { i ->
                     val e = i - headerCount
-                    if (e < 0 || layout.isHeader(e)) null else source.item(layout.itemOfEntry(e))?.uid
+                    if (e < 0 || e >= layout.totalEntries || layout.isHeader(e)) null else source.item(layout.itemOfEntry(e))?.uid
                 }
                 .pinchScale(pinch),
         ) {
@@ -323,7 +465,7 @@ fun TimelineGrid(
             ) { entry ->
                 val m = layout.monthOfEntry(entry)
                 if (layout.starts[m] == entry) {
-                    // While picking, the month's title picks or unpicks the whole month.
+                    // While picking, a section's title picks or unpicks all of it.
                     val end = if (m + 1 < layout.starts.size) layout.itemStarts[m + 1] else layout.totalItems
                     val all = selecting && (layout.itemStarts[m] until end).all { o -> source.item(o)?.uid?.let(selection::containsKey) == true }
                     SectionHeader(layout.labels[m], picked = if (selecting) all else null) {
@@ -361,11 +503,52 @@ fun TimelineGrid(
                     )
                 }
             }
+            footer()
         }
+        FloatingDate(state, layout, headerCount, Modifier.align(Alignment.TopCenter).padding(contentPadding).padding(top = Tokens.Space.sm))
         Scrubber(state, layout, Modifier.align(Alignment.TopEnd).padding(contentPadding), headerCount)
     }
     // Rows that appear above an untouched grid (memories load after the months) show, not scroll off.
     LaunchedEffect(headerCount) {
         if (headerCount > 0 && state.firstVisibleItemIndex <= headerCount && state.firstVisibleItemScrollOffset == 0) state.scrollToItem(0)
+    }
+}
+
+/** Where entry [e] of the [from]-column layout is in the [to]-column one (they differ across [DAY_COLUMNS]). */
+private fun remapEntry(source: GridSource, e: Int, from: Int, to: Int): Int? {
+    val a = source.layout(from <= DAY_COLUMNS)
+    val b = source.layout(to <= DAY_COLUMNS)
+    if (a === b || e < 0 || e >= a.totalEntries || b.totalItems == 0) return null
+    val item = if (a.isHeader(e)) a.itemStarts[a.monthOfEntry(e)] else a.itemOfEntry(e)
+    return b.entryOfItem(item.coerceIn(0, b.totalItems - 1))
+}
+
+/** The month of the rows at the top, shown while the grid scrolls (titles scroll away; this stays). */
+@Composable
+private fun FloatingDate(state: LazyGridState, layout: TimelineLayout, headerCount: Int, modifier: Modifier) {
+    val scrolling = state.isScrollInProgress
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(scrolling) {
+        if (scrolling) shown = true else { delay(1000); shown = false }
+    }
+    val label by remember(layout, headerCount) {
+        derivedStateOf {
+            val e = state.firstVisibleItemIndex - headerCount
+            // Not at the very top, where the first title is right there.
+            if (e < 0 || layout.totalEntries == 0 || (e == 0 && state.firstVisibleItemScrollOffset == 0)) null
+            else layout.monthLabel(layout.monthOfEntry(min(e, layout.totalEntries - 1)))
+        }
+    }
+    val alpha by animateFloatAsState(if (shown && label != null) 1f else 0f, label = "date")
+    if (alpha > 0f) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = MaterialTheme.shapes.extraLarge,
+            shadowElevation = 3.dp,
+            modifier = modifier.alpha(alpha),
+        ) {
+            Text(label.orEmpty(), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs + Tokens.Space.xxs))
+        }
     }
 }

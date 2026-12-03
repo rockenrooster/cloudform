@@ -1,6 +1,6 @@
 package io.github.rockenrooster.cloudform.ui.settings
 
-import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -28,7 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -55,13 +55,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem as ExoItem
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.ui.viewer.VideoBarColor
+import io.github.rockenrooster.cloudform.ui.viewer.ChromeAction
+import io.github.rockenrooster.cloudform.ui.viewer.DismissableViewer
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerActions
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerHeader
+import io.github.rockenrooster.cloudform.ui.viewer.ZoomPhoto
+import io.github.rockenrooster.cloudform.ui.viewer.barEnter
+import io.github.rockenrooster.cloudform.ui.viewer.barExit
+import io.github.rockenrooster.cloudform.ui.Hint
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.ui.VideoBadge
+import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
+import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
 import io.github.rockenrooster.cloudform.data.plain
@@ -79,6 +89,8 @@ import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
+import io.github.rockenrooster.cloudform.ui.viewer.FreeRotationOnClose
+import io.github.rockenrooster.cloudform.ui.viewer.RotateButton
 
 /** A picture of a deleted file, made on the PC: small for the list, viewer-sized when opened. */
 private fun trashPicture(server: String, id: Long, size: Int) = "$server/api/v1/trash/$id/preview?size=$size"
@@ -96,6 +108,7 @@ fun TrashScreen() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
+    val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     val server = g.session.serverUrl
     var rows by remember { mutableStateOf<List<TrashRow>?>(null) }
@@ -119,25 +132,28 @@ fun TrashScreen() {
         scope.launch {
             try {
                 g.core.restoreTrash(t.id)
-                Toast.makeText(ctx, "Put back in ${t.folder.ifEmpty { "its library" }}", Toast.LENGTH_LONG).show()
+                snack.show("Put back in ${t.folder.ifEmpty { "its library" }}")
                 open = null
                 runCatching { g.core.syncListing() }
                 g.listingChanged.value++
                 reload++
             } catch (e: FfiException) {
                 g.session.check(e)
-                Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show()
+                snack.show(e.plain())
             } finally {
                 busy = null
             }
         }
     }
 
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             TopAppBar(
                 title = { Text("Trash") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                scrollBehavior = bar,
             )
         },
     ) { pad ->
@@ -159,12 +175,7 @@ fun TrashScreen() {
                 )
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
                 item {
-                    Text(
-                        "What you deleted waits here, on your PC, until its time runs out. Tap one to see it; Restore puts it back where it was.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
-                    )
+                    Hint("What you deleted waits here, on your PC, until its time runs out. Tap one to see it; Restore puts it back where it was.")
                 }
                 items(list, key = { it.id }) { t ->
                     val days = ((t.purgeAt - System.currentTimeMillis() + 86_399_999L) / 86_400_000L).coerceAtLeast(0)
@@ -213,7 +224,7 @@ private fun Thumb(server: String, t: TrashRow) {
     ) {
         Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         AsyncImage(trashPicture(server, t.id, 360), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-        if (t.isVideo) Icon(Icons.Filled.PlayCircle, null, Modifier.size(24.dp), tint = Color.White)
+        if (t.isVideo) VideoBadge(null, Modifier.align(Alignment.TopEnd))
     }
 }
 
@@ -221,71 +232,44 @@ private fun Thumb(server: String, t: TrashRow) {
 @Composable
 private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRestore: () -> Unit, onClose: () -> Unit) {
     val g = LocalContext.current.graph
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            var row by remember { mutableIntStateOf(0) } // the Restore row's height: a video's time bar sits on it
-            if (t.isVideo) {
-                TrashVideo(trashOriginal(server, t.id), g.session.token, row)
-            } else {
-                val image = rememberZoomableImageState(rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f)))
-                var failed by remember { mutableStateOf(false) }
-                if (failed) {
-                    Column(Modifier.align(Alignment.Center).padding(Tokens.Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Outlined.Image, null, Modifier.size(48.dp), tint = Color.White.copy(alpha = 0.7f))
-                        Text("No picture of this file. Restore it to open it on your PC.", color = Color.White, textAlign = TextAlign.Center)
-                    }
-                } else if (!image.isImageDisplayed) {
-                    AsyncImage(trashPicture(server, t.id, 360), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, onError = { failed = true })
+    // The photo viewer's own pieces: the same header, tiles and drag-down-to-close.
+    var zoomed by remember { mutableStateOf(false) }
+    DismissableViewer(onClose, dismissEnabled = !zoomed) {
+        var row by remember { mutableIntStateOf(0) } // the Restore row's height: a video's time bar sits on it
+        var bars by remember { mutableStateOf(true) } // the header and Restore: a tap flips them
+        FreeRotationOnClose()
+        if (t.isVideo) {
+            TrashVideo(trashOriginal(server, t.id), row, bars) { bars = it }
+        } else {
+            var failed by remember { mutableStateOf(false) }
+            if (failed) {
+                Column(Modifier.align(Alignment.Center).padding(Tokens.Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Outlined.Image, null, Modifier.size(48.dp), tint = Color.White.copy(alpha = 0.7f))
+                    Text("No picture of this file. Restore it to open it on your PC.", color = Color.White, textAlign = TextAlign.Center)
                 }
-                ZoomableAsyncImage(
-                    model = trashPicture(server, t.id, 2160),
-                    contentDescription = t.name,
-                    state = image,
-                    imageLoader = g.viewerLoader,
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
-            Row(
-                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).statusBarsPadding()
-                    .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
-                Text(t.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            }
-            Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(if (t.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f)) // one panel with the time bar
-                    .onSizeChanged { row = it.height }
-                    .navigationBarsPadding().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Deleted ${relativeTime(t.deletedAt)} · in the Trash on your PC",
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(onClick = onRestore, enabled = canRestore) { Text("Restore") }
+            ZoomPhoto(
+                trashPicture(server, t.id, 2160), trashPicture(server, t.id, 360), t.name,
+                onTap = { bars = !bars }, onZoomed = { zoomed = it }, onError = { failed = true },
+            )
+        }
+        AnimatedVisibility(bars, enter = barEnter(top = true), exit = barExit(top = true)) {
+            ViewerHeader(t.name, "Deleted ${relativeTime(t.deletedAt)} · in the Trash on your PC", onClose) { RotateButton() }
+        }
+        AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = barEnter(top = false), exit = barExit(top = false)) {
+            ViewerActions(if (t.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f), onHeight = { row = it }) {
+                ChromeAction(Icons.Outlined.RestoreFromTrash, "Restore", enabled = canRestore, onClick = onRestore)
             }
         }
     }
 }
 
-/** Streams the deleted video from the PC with the device token (seeking uses Range requests). */
+/** Streams the deleted video from the PC. */
 @Composable
-private fun TrashVideo(url: String, token: String?, row: Int) {
+private fun TrashVideo(url: String, row: Int, bars: Boolean, onBars: (Boolean) -> Unit) {
     val ctx = LocalContext.current
-    val player = remember(url) {
-        val http = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(token?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap())
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
-            setMediaItem(ExoItem.fromUri(url))
-            prepare()
-            playWhenReady = true
-        }
-    }
+    val player = remember(url) { pcPlayer(ctx, url).apply { playWhenReady = true } }
     DisposableEffect(player) { onDispose { player.release() } }
     // Centered on the screen; only the time bar is lifted, onto the Restore row below it.
-    VideoSurface(player, rowHeight = row)
+    VideoSurface(player, rowHeight = row, shown = bars, onShown = onBars)
 }

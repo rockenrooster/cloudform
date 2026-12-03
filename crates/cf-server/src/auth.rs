@@ -422,6 +422,9 @@ impl FromRequestParts<Arc<App>> for Caller {
             });
         }
         let Some(tok) = cookie(parts, SESSION_COOKIE) else {
+            if let Some(key) = cast_key(parts) {
+                return cast_caller(app, client, key).await;
+            }
             return Err(AppError::unauthorized());
         };
         let sid = hash_token(tok);
@@ -492,6 +495,64 @@ impl FromRequestParts<Arc<App>> for Caller {
             trueform: false,
         })
     }
+}
+
+/// A TV's request with a cast key (`?cast=`, see cast.rs): only reading photo, video and file
+/// bytes. Anything else with a key is a request without credentials.
+fn cast_key(parts: &Parts) -> Option<&str> {
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        return None;
+    }
+    let path = parts.uri.path();
+    let path = path.strip_prefix("/api/v1").unwrap_or(path);
+    let media = path
+        .strip_prefix("/media/")
+        .and_then(|r| r.split_once('/'))
+        .is_some_and(|(uid, what)| {
+            !uid.is_empty() && matches!(what, "thumb" | "preview" | "original")
+        });
+    if !(media || path == "/files/download" || path == "/files/thumb") {
+        return None;
+    }
+    parts
+        .uri
+        .query()?
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("cast="))
+        .filter(|k| !k.is_empty())
+}
+
+/// The phone that asked for the key, as its caller: what its account sees, nothing more.
+async fn cast_caller(app: &Arc<App>, client: net::Client, key: &str) -> Result<Caller, AppError> {
+    let (h, now) = (hash_token(key), now_ms());
+    let found = app
+        .state
+        .read(move |c| {
+            let row: Option<(i64, i64)> = c
+                .query_row(
+                    "SELECT d.id, d.user_id FROM cast_keys k JOIN devices d ON d.id = k.device_id JOIN users u ON u.id = d.user_id
+                     WHERE k.key_hash = ?1 AND k.expires_at > ?2 AND d.revoked_at IS NULL AND u.disabled = 0",
+                    params![h, now],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((device_id, user_id)) = row else { return Ok(None) };
+            let Some(user) = load_user(c, user_id)? else { return Ok(None) };
+            let libs = granted_libraries(c, &user)?;
+            Ok(Some((device_id, user, libs)))
+        })
+        .await?;
+    let Some((device_id, user, libs)) = found else {
+        return Err(AppError::unauthorized());
+    };
+    Ok(Caller {
+        user,
+        device_id: Some(device_id),
+        session_id: None,
+        client,
+        libs,
+        trueform: false,
+    })
 }
 
 fn raw_bearer(parts: &Parts) -> Option<String> {

@@ -32,6 +32,8 @@ pub struct Core {
     pub store: Store,
     client: RwLock<Option<Client>>,
     app: RwLock<Option<(String, i64)>>,
+    /// The paired server's id: plain-HTTP addresses must answer with it before the token goes there.
+    server_id: RwLock<Option<String>>,
     cancel: AtomicBool,
     running: AtomicBool,
 }
@@ -43,6 +45,7 @@ impl Core {
             store: Store::open(&data_dir.join("cloudform-core.db"))?,
             client: RwLock::new(None),
             app: RwLock::new(None),
+            server_id: RwLock::new(None),
             cancel: AtomicBool::new(false),
             running: AtomicBool::new(false),
         })
@@ -60,7 +63,14 @@ impl Core {
 
     /// `alternates` are the server's other addresses (from pairing and heartbeats).
     pub fn set_session(&self, server_url: &str, token: &str, alternates: &[String]) -> Result<()> {
-        let mut c = Client::new(server_url, Some(token.to_string()))?.with_alternates(alternates);
+        let id = self
+            .server_id
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut c = Client::new(server_url, Some(token.to_string()))?
+            .with_alternates(alternates)
+            .with_server_id(id);
         if let Some((v, code)) = self.app.read().unwrap_or_else(|p| p.into_inner()).clone() {
             c = c.with_app(&v, code);
         }
@@ -68,8 +78,40 @@ impl Core {
         Ok(())
     }
 
+    /// The paired server's id (from pairing): the session checks plain-HTTP addresses against it.
+    pub fn set_server_id(&self, id: Option<String>) {
+        *self.server_id.write().unwrap_or_else(|p| p.into_inner()) = id.clone();
+        let mut c = self.client.write().unwrap_or_else(|p| p.into_inner());
+        if let Some(cl) = c.take() {
+            *c = Some(cl.with_server_id(id));
+        }
+    }
+
+    /// The phone moved to another network: plain-HTTP addresses are checked again before use.
+    pub fn network_changed(&self) {
+        if let Some(c) = self
+            .client
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            c.network_changed();
+        }
+    }
+
+    /// The address in use, when the token may go there now (HTTPS, or checked on this network).
+    pub fn verified_server_url(&self) -> Option<String> {
+        self.client.read().ok()?.as_ref()?.verified_base_url()
+    }
+
+    /// Like [`Self::verified_server_url`], checking (and failing over) first when it has to.
+    pub async fn ensure_verified_server_url(&self) -> Option<String> {
+        self.client().ok()?.ensure_verified_base_url().await
+    }
+
     pub fn clear_session(&self) -> Result<()> {
         *self.client.write().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.server_id.write().unwrap_or_else(|p| p.into_inner()) = None;
         self.store.reset_listing()
     }
 

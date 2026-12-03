@@ -78,12 +78,24 @@ async fn list(
     let rd =
         std::fs::read_dir(&dir).map_err(|_| AppError::not_found("That folder doesn't exist."))?;
     let mut entries = vec![];
+    let mut counted = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if rel.is_empty() && name.eq_ignore_ascii_case(INTERNAL) {
             continue;
         }
         let Ok(md) = e.metadata() else { continue };
+        // What's in each subfolder, for "12 items" under its name. Bounded, so a folder of
+        // folders full of files still lists quickly.
+        // ponytail: one read_dir per subfolder (first 200, up to 10,000 each); cache counts if lists get slow.
+        let items = if md.is_dir() && counted < 200 {
+            counted += 1;
+            std::fs::read_dir(e.path())
+                .ok()
+                .map(|r| r.take(10_000).count() as u32)
+        } else {
+            None
+        };
         entries.push(FileEntry {
             name,
             is_dir: md.is_dir(),
@@ -91,6 +103,7 @@ async fn list(
             modified_at: fsutil::mtime_ms(&md),
             uid: None,
             thumb_v: None,
+            items,
         });
     }
     // Attach gallery ids so photos show thumbnails.

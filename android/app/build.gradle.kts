@@ -208,6 +208,12 @@ dependencies {
     implementation(libs.telephoto.coil3)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+    // Videos stream through the app's own HTTP client: one place adds the token, to a checked address.
+    implementation(libs.media3.datasource.okhttp)
+    // Google Cast: the TV shows what the viewer shows (Default Media Receiver; it fetches from the PC).
+    // AppCompat only for the theme the Cast device dialogs read.
+    implementation(libs.media3.cast)
+    implementation(libs.androidx.appcompat)
     implementation(libs.zxing.core)
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
 

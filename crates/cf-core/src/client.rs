@@ -1,9 +1,10 @@
 //! Typed HTTP client for the Cloudform API.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cf_proto::*;
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -23,6 +24,10 @@ enum Payload {
 
 /// API client. A server can have several addresses (home network, public HTTPS); when the current
 /// one can't be reached, requests fail over to the next and stay there while it works.
+///
+/// The token goes to a plain-HTTP address only once that address has answered with the paired
+/// server's id on the network the phone is on now: away from home, the same home address can be
+/// someone else's machine. HTTPS addresses are vouched for by their certificate.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -31,6 +36,15 @@ pub struct Client {
     token: Option<String>,
     /// App version name and code, reported on every request (heartbeat shows it in the web app).
     app: Option<(String, i64)>,
+    /// The paired server's id (None: not known yet, so nothing is checked).
+    server_id: Option<String>,
+    /// Bumped when the phone changes network: plain-HTTP addresses are checked again after it.
+    epoch: Arc<AtomicU64>,
+    /// Address index → the network epoch it last answered with the paired server's id in.
+    checked: Arc<Mutex<HashMap<usize, u64>>>,
+    /// One check at a time (a screenful of thumbnails asks at once). Holds each address's last
+    /// failed check (when, and whether anything answered) for the callers that waited on it.
+    tries: Arc<tokio::sync::Mutex<HashMap<usize, (Instant, bool)>>>,
 }
 
 fn parse_base(s: &str) -> Result<Url> {
@@ -67,7 +81,112 @@ impl Client {
             active: Arc::new(AtomicUsize::new(0)),
             token,
             app: None,
+            server_id: None,
+            epoch: Arc::new(AtomicU64::new(0)),
+            checked: Arc::new(Mutex::new(HashMap::new())),
+            tries: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// The paired server's id: plain-HTTP addresses must answer with it before the token goes there.
+    pub fn with_server_id(mut self, id: Option<String>) -> Self {
+        self.server_id = id.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// The phone is on another network now: plain-HTTP addresses are checked again before use.
+    pub fn network_changed(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether address `i` must answer with the server's id before the token goes to it.
+    fn needs_check(&self, i: usize) -> bool {
+        self.server_id.is_some()
+            && self.token.is_some()
+            && self.bases[i].scheme() == "http"
+            && self
+                .checked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&i)
+                != Some(&self.epoch.load(Ordering::Relaxed))
+    }
+
+    /// Asks address `i` who it is, without the token. Ok(false): something answered, but not this
+    /// server; Err: nothing answered (unreachable).
+    async fn confirm(&self, i: usize) -> Result<bool> {
+        let asked = Instant::now();
+        let mut tries = self.tries.lock().await;
+        if !self.needs_check(i) {
+            return Ok(true); // another caller checked it meanwhile
+        }
+        if let Some(&(at, answered)) = tries.get(&i)
+            && at >= asked
+        {
+            // It failed while this caller waited: the same answer, without waiting again.
+            return if answered {
+                Ok(false)
+            } else {
+                Err(CoreError::Network(format!(
+                    "{} can't be reached",
+                    self.bases[i]
+                )))
+            };
+        }
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        let url = self.bases[i]
+            .join("api/v1/info")
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+        let resp = match self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if e.is_connect() || e.is_timeout() => {
+                tries.insert(i, (Instant::now(), false));
+                return Err(e.into());
+            }
+            Err(_) => {
+                tries.insert(i, (Instant::now(), true));
+                return Ok(false);
+            }
+        };
+        let ours = match resp.json::<ServerInfo>().await {
+            Ok(info) => Some(&info.server_id) == self.server_id.as_ref(),
+            Err(_) => false, // not Cloudform at all
+        };
+        if ours {
+            self.checked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(i, epoch);
+        } else {
+            tries.insert(i, (Instant::now(), true));
+        }
+        Ok(ours)
+    }
+
+    /// The address in use, when the token may go there now (HTTPS, or checked on this network).
+    pub fn verified_base_url(&self) -> Option<String> {
+        let i = self.active.load(Ordering::Relaxed) % self.bases.len();
+        (!self.needs_check(i)).then(|| self.base_url())
+    }
+
+    /// Like [`Self::verified_base_url`], checking (and failing over) first when it has to.
+    pub async fn ensure_verified_base_url(&self) -> Option<String> {
+        let n = self.bases.len();
+        let start = self.active.load(Ordering::Relaxed) % n;
+        for k in 0..n {
+            let i = (start + k) % n;
+            if !self.needs_check(i) || matches!(self.confirm(i).await, Ok(true)) {
+                self.active.store(i, Ordering::Relaxed);
+                return Some(self.base_url());
+            }
+        }
+        None
     }
 
     /// Other addresses of the same server, tried when the current one can't be reached.
@@ -137,8 +256,30 @@ impl Client {
         let n = self.bases.len();
         let start = self.active.load(Ordering::Relaxed) % n;
         let mut last = None;
+        let mut strangers = 0;
         for k in 0..n {
             let i = (start + k) % n;
+            if self.needs_check(i) {
+                match self.confirm(i).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::warn!(
+                            "{} answers, but isn't this server here; skipping it",
+                            self.bases[i]
+                        );
+                        strangers += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::info!(
+                            "{} unreachable ({e}); trying the next address",
+                            self.bases[i]
+                        );
+                        last = Some(e);
+                        continue;
+                    }
+                }
+            }
             let mut rb = self
                 .request(&self.bases[i], method.clone(), path)?
                 .timeout(timeout);
@@ -159,14 +300,18 @@ impl Client {
                         "{} unreachable ({e}); trying the next address",
                         self.bases[i]
                     );
-                    last = Some(e);
+                    last = Some(e.into());
                 }
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(last
-            .map(CoreError::from)
-            .unwrap_or_else(|| CoreError::Network("no server address".into())))
+        Err(last.unwrap_or_else(|| {
+            CoreError::Network(if strangers > 0 {
+                "Your PC can't be reached from this network.".into()
+            } else {
+                "no server address".into()
+            })
+        }))
     }
 
     async fn ensure_ok(resp: reqwest::Response) -> Result<reqwest::Response> {
@@ -399,6 +544,17 @@ impl Client {
         self.post("/api/v1/albums", req).await
     }
 
+    /// Renames an album or sets its cover (phones: curated albums their own account made).
+    pub async fn patch_album(&self, id: &str, patch: &AlbumPatch) -> Result<AlbumSummary> {
+        self.call(
+            Method::PATCH,
+            &format!("/api/v1/albums/{}", url_escape(id)),
+            Payload::Json(serde_json::to_value(patch)?),
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
     pub async fn change_album_items(
         &self,
         id: &str,
@@ -561,6 +717,81 @@ mod tests {
         assert_eq!(c.info().await.unwrap().server_id, "s");
         assert_eq!(c.base_url(), format!("http://127.0.0.1:{port}"));
         assert_eq!(c.base_urls().len(), 2);
+    }
+
+    /// A fake server answering every request with `/api/v1/info` as server `id`; counts requests
+    /// that carried a token.
+    /// A server answering every request with its info: counts requests with a token, and all.
+    async fn fake(id: &'static str) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tokens = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (seen, all) = (tokens.clone(), asked.clone());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = listener.accept().await {
+                all.fetch_add(1, Ordering::Relaxed);
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if String::from_utf8_lossy(&buf[..n])
+                    .to_lowercase()
+                    .contains("authorization:")
+                {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+                let body = format!(
+                    r#"{{"server_id":"{id}","name":"n","version":"0","api":1,"needs_setup":false,"home":true,"min_app_version_code":0}}"#
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        (port, tokens, asked)
+    }
+
+    #[tokio::test]
+    async fn the_token_skips_a_plain_http_address_that_isnt_this_server() {
+        let (stranger, stranger_tokens, _) = fake("someone-else").await;
+        let (ours, our_tokens, _) = fake("s").await;
+        let c = Client::new(&format!("http://127.0.0.1:{stranger}"), Some("t".into()))
+            .unwrap()
+            .with_alternates(&[format!("http://127.0.0.1:{ours}")])
+            .with_server_id(Some("s".into()));
+        assert_eq!(c.info().await.unwrap().server_id, "s");
+        assert_eq!(
+            stranger_tokens.load(Ordering::Relaxed),
+            0,
+            "the token went to a stranger"
+        );
+        assert_eq!(our_tokens.load(Ordering::Relaxed), 1);
+        assert_eq!(c.base_url(), format!("http://127.0.0.1:{ours}"));
+        // Checked once per network: no new question until the phone moves.
+        assert_eq!(c.verified_base_url(), Some(c.base_url()));
+        c.network_changed();
+        assert_eq!(c.verified_base_url(), None);
+        assert_eq!(
+            c.ensure_verified_base_url().await,
+            Some(format!("http://127.0.0.1:{ours}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn callers_waiting_on_a_check_share_its_answer() {
+        let (stranger, _, asked) = fake("someone-else").await;
+        let c = Client::new(&format!("http://127.0.0.1:{stranger}"), Some("t".into()))
+            .unwrap()
+            .with_server_id(Some("s".into()));
+        let (a, b, d) = tokio::join!(
+            c.ensure_verified_base_url(),
+            c.ensure_verified_base_url(),
+            c.ensure_verified_base_url()
+        );
+        assert_eq!((a, b, d), (None, None, None));
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "asked once for all three");
     }
 
     #[test]

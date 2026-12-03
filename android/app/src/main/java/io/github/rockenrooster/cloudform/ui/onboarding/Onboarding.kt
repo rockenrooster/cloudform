@@ -50,7 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -98,6 +98,12 @@ import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.AppMark
+import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
+import io.github.rockenrooster.cloudform.ui.backup.toneColor
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -117,12 +123,15 @@ fun Onboarding(pendingLink: MutableState<String?>) {
     val paired = session is Session.State.Paired
     var step by rememberSaveable { mutableStateOf(if (paired) Step.Permissions else Step.Welcome) }
     var pasted by rememberSaveable { mutableStateOf("") }
+    // Scanned here: pair at once. From a link (any website or app can open one): show where it goes first.
+    var scanned by rememberSaveable { mutableStateOf(false) }
 
     // A cloudform://pair link (QR scanned by the camera app, or tapped) lands here.
     val link = pendingLink.value
     LaunchedEffect(link) {
         if (link != null && link.startsWith("cloudform://pair") && !paired) {
             pasted = link
+            scanned = false
             step = Step.Paste
         }
         pendingLink.value = null
@@ -147,15 +156,15 @@ fun Onboarding(pendingLink: MutableState<String?>) {
                 onPaste = { step = Step.Paste },
                 onSignIn = { step = Step.SignIn },
             )
-            Step.Scan -> ScanStep(onBack = { step = Step.Welcome }, onPaste = { step = Step.Paste }) { pasted = it; step = Step.Paste }
-            Step.Paste -> PasteStep(initial = pasted, onBack = { step = Step.Welcome })
+            Step.Scan -> ScanStep(onBack = { step = Step.Welcome }, onPaste = { scanned = false; step = Step.Paste }) { pasted = it; scanned = true; step = Step.Paste }
+            Step.Paste -> PasteStep(initial = pasted, auto = scanned, onBack = { step = Step.Welcome })
             Step.SignIn -> SignInStep(onBack = { step = Step.Welcome })
             Step.Permissions -> PermissionsStep { step = Step.Battery }
-            Step.Battery -> Page(title = "Keep backups running", onBack = { step = Step.Permissions }) {
+            Step.Battery -> Page(title = "Keep backups running", onBack = { step = Step.Permissions }, step = 3) {
                 BatteryChecklist()
                 Button(onClick = { step = Step.Folders }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             }
-            Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }) {
+            Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }, step = 4) {
                 PhoneFolderPicker(saveLabel = "Start backing up", emptyLabel = "Continue without backups") {
                     Scheduler.ensure(ctx)
                     Scheduler.backUpNow(ctx) // the first backlog runs as a user-initiated transfer
@@ -167,13 +176,35 @@ fun Onboarding(pendingLink: MutableState<String?>) {
     }
 }
 
-/** Scrollable onboarding page with a title and optional back arrow. */
+/** The four steps of setting up: connect, permissions, battery, folders. */
+private const val STEPS = 4
+
+/** Where setup is: one bar per step, the done ones and this one filled, and "Step 2 of 4" for TalkBack. */
 @Composable
-private fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+private fun StepBar(step: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Tokens.Space.xs).clearAndSetSemantics { contentDescription = "Step $step of $STEPS" },
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 1..STEPS) {
+            Box(
+                Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(50))
+                    .background(if (i <= step) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh),
+            )
+        }
+        Text("$step of $STEPS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = Tokens.Space.sm))
+    }
+}
+
+/** Scrollable onboarding page with a title, optional back arrow, and where it is in setup ([step]). */
+@Composable
+private fun Page(title: String, onBack: (() -> Unit)? = null, step: Int? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.md),
     ) {
+        if (step != null) StepBar(step)
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
@@ -225,7 +256,7 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
     var handled by remember { mutableStateOf(false) }
-    Page("Scan the pairing code", onBack) {
+    Page("Scan the pairing code", onBack, step = 1) {
         Text(
             "In Cloudform on your PC, open Devices → Pair a phone, then point the camera at the code.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -252,7 +283,7 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
 }
 
 @Composable
-private fun PasteStep(initial: String, onBack: () -> Unit) {
+private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val scope = rememberCoroutineScope()
@@ -275,18 +306,20 @@ private fun PasteStep(initial: String, onBack: () -> Unit) {
             }
         }
     }
-    // A scanned or tapped link pairs straight away.
-    LaunchedEffect(Unit) { if (initial.startsWith("cloudform://pair")) pair() }
-    Page("Pair this phone", onBack) {
+    // A code scanned here pairs straight away; a link from elsewhere waits for Pair, with its server shown.
+    LaunchedEffect(Unit) { if (auto && initial.startsWith("cloudform://pair")) pair() }
+    val host = runCatching { Uri.parse(Uri.parse(text.trim()).getQueryParameter("server")).host }.getOrNull()
+    Page("Pair this phone", onBack, step = 1) {
         Text("Paste the link shown under the QR code in the web app. It starts with cloudform://pair", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(
             value = text, onValueChange = { text = it }, label = { Text("Pairing link") },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
         )
+        if (host != null && !auto) Notice("This pairs with Cloudform at $host. Pair only with your own PC: this phone's photos back up to it.")
         error?.let { Notice(it, warning = true) }
         Button(enabled = !busy && text.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Pair")
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(host?.let { "Pair with $it" } ?: "Pair")
         }
     }
 }
@@ -339,7 +372,7 @@ private fun SignInStep(onBack: () -> Unit) {
     }
 
     val token = mfaToken
-    Page(if (token == null) "Sign in" else "Two-step sign-in", onBack = { if (token != null) mfaToken = null else onBack() }) {
+    Page(if (token == null) "Sign in" else "Two-step sign-in", onBack = { if (token != null) mfaToken = null else onBack() }, step = 1) {
         if (token == null) {
             OutlinedTextField(
                 server, { server = it }, label = { Text("Server address") }, singleLine = true,
@@ -422,7 +455,7 @@ private fun PermissionsStep(onNext: () -> Unit) {
     val allGood = access == MediaAccess.Full && location && notifications
     fun openAppSettings() = ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
 
-    Page("Let Cloudform see your photos") {
+    Page("Let Cloudform see your photos", step = 2) {
         PermissionRow(
             Icons.Outlined.PhotoLibrary, "Photos and videos", "Needed to back them up.",
             when (access) { MediaAccess.Full -> "Allowed"; MediaAccess.Partial -> "Only some"; MediaAccess.None -> "Not allowed" },
@@ -544,6 +577,23 @@ private fun DoneStep(backingUp: Boolean, onDone: () -> Unit) {
             else "Nothing on this phone backs up for now. Choose folders any time under Backup.",
             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // The first backup, live: what it's doing and how far it is.
+        if (backingUp) {
+            val h = rememberBackupHeadline()
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
+                Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                        Icon(h.icon, null, tint = toneColor(h.tone))
+                        Text(h.title, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(h.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    when {
+                        h.progress != null -> LinearProgressIndicator(progress = { h.progress }, modifier = Modifier.fillMaxWidth())
+                        h.tone == BackupHeadline.Tone.Busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
         Button(onClick = onDone, modifier = Modifier.widthIn(min = 240.dp).height(52.dp)) { Text("Open my photos") }
     }
 }

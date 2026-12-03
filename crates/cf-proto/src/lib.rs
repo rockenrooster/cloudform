@@ -668,6 +668,14 @@ pub struct UploadStart {
     pub source_dir: Option<String>,
 }
 
+/// `POST /api/v1/cast`: what a TV reads this phone's photos and videos with, as `?cast=` on
+/// their URLs (the TV can't send the phone's token). Ask again once half of it is gone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CastKey {
+    pub key: String,
+    pub expires_at: i64,
+}
+
 /// Returned by start and by each chunk `PUT /api/v1/backup/uploads/{id}?offset=N`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadState {
@@ -969,6 +977,9 @@ pub struct FileEntry {
     /// Set when the file is a photo or video known to the gallery.
     pub uid: Option<Uid>,
     pub thumb_v: Option<u32>,
+    /// A folder: how many things are directly in it (counted up to 10,000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<u32>,
 }
 
 /// `GET /api/v1/files?library_id=&path=`.

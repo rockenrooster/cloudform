@@ -1,8 +1,11 @@
 package io.github.rockenrooster.cloudform.ui.share
 
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -12,8 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +50,8 @@ import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.core.ShareLink
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.ui.ChoiceChip
+import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.originalUrl
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -81,6 +87,8 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
     var link by remember { mutableStateOf<ShareLink?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<Pair<Int, Int>?>(null) } // done, of
+    val snack = LocalSnack.current
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg).padding(bottom = Tokens.Space.xl), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
@@ -101,9 +109,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                 if (options) {
                     Text("Expires", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-                        EXPIRY.forEach { (label, days) ->
-                            FilterChip(selected = expiryDays == days, onClick = { expiryDays = days }, label = { Text(label) })
-                        }
+                        EXPIRY.forEach { (label, days) -> ChoiceChip(expiryDays == days, label) { expiryDays = days } }
                     }
                     OutlinedTextField(
                         value = password, onValueChange = { password = it },
@@ -178,11 +184,42 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                         }
                     }
                 }) {
-                    Icon(Icons.Outlined.Send, null)
+                    Icon(Icons.AutoMirrored.Outlined.Send, null)
                     Text("  Send to other apps (full quality)")
                 }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            // The originals into this phone's own gallery, dated as taken (not for a whole album).
+            if (albumId == null && uids.isNotEmpty() && made == null) {
+                OutlinedButton(enabled = !busy, onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        try {
+                            val items = withContext(Dispatchers.IO) { uids.mapNotNull { runCatching { g.core.item(it) }.getOrNull() } }
+                            if (items.isEmpty()) throw IOException("This phone's copy of your library doesn't have these yet. Pull down on Photos to refresh, then try again.")
+                            val n = saveToPhone(ctx, items) { done -> saving = done to items.size }
+                            onDismiss()
+                            val where = if (items.all { it.isVideo }) "Movies/Cloudform" else if (items.none { it.isVideo }) "Pictures/Cloudform" else "Pictures and Movies/Cloudform"
+                            snack.show(if (n == items.size) "Saved ${plural(n, "item")} in $where" else "Saved $n of ${items.size} in $where")
+                        } catch (e: Exception) {
+                            error = e.plain()
+                        } finally {
+                            busy = false
+                            saving = null
+                        }
+                    }
+                }) {
+                    Icon(Icons.Outlined.Download, null)
+                    Text(if (uids.size == 1) "  Save to this phone" else "  Save ${uids.size} to this phone")
+                }
+            }
+            val sv = saving
+            if (sv != null) {
+                Text("Saving ${sv.first + 1} of ${sv.second}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LinearProgressIndicator(progress = { sv.first.toFloat() / sv.second.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+            } else if (busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             error?.let { Text(it, color = LocalExtraColors.current.danger) }
         }
     }
@@ -204,6 +241,50 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
     val send = Intent(Intent.ACTION_SEND).setType(item.mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}
+
+/**
+ * Saves originals into the phone's gallery (Pictures/Cloudform, videos in Movies/Cloudform); returns
+ * how many made it. Android dates each from the file's own record (a camera's photo shows on its day;
+ * one without a date shows as saved today). Phone folders back up only when picked, so these don't go
+ * back to the PC on their own (and the PC would know them anyway).
+ */
+private suspend fun saveToPhone(ctx: Context, items: List<MediaItem>, onProgress: (Int) -> Unit): Int {
+    val g = ctx.graph
+    val server = g.session.serverUrl ?: throw IOException("This phone isn't paired yet.")
+    var saved = 0
+    items.forEachIndexed { i, item ->
+        onProgress(i)
+        val ok = withContext(Dispatchers.IO) {
+            val video = item.isVideo
+            val r = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, item.path.substringAfterLast('/').ifEmpty { item.uid })
+                put(MediaStore.MediaColumns.MIME_TYPE, item.mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/Cloudform")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = r.insert(collection, values) ?: return@withContext false
+            try {
+                g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IOException("Your PC couldn't send this file (error ${resp.code}).")
+                    val out = r.openOutputStream(uri) ?: throw IOException("This phone wouldn't take the file.")
+                    out.use { o -> resp.body!!.byteStream().use { it.copyTo(o) } }
+                }
+                r.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                true
+            } catch (e: IOException) {
+                // Our own half-written entry: it never was a photo on this phone.
+                runCatching { r.delete(uri, null, null) }
+                if (items.size == 1) throw e
+                false
+            }
+        }
+        if (ok) saved++
+    }
+    return saved
 }
 
 /** A link that works only at home: localhost, or a private or link-local network address. */

@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,7 +37,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -64,7 +63,13 @@ import androidx.navigation.NavHostController
 import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.data.PhoneFolders
 import io.github.rockenrooster.cloudform.data.joinPath
+import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.Loading
+import io.github.rockenrooster.cloudform.ui.LocalSnack
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
@@ -79,7 +84,7 @@ fun phoneDocsRoute(tree: String, doc: String, name: String) =
 
 /** This phone's other files: the folders picked so far, and a way to add one. */
 internal fun phoneDocumentFolders(scope: LazyListScope, ctx: Context, nav: NavHostController) {
-    scope.item(key = "docs") { Section("Other files") }
+    scope.item(key = "docs") { GroupHeader("Other files") }
     scope.item(key = "docs-list") { PickedFolders(nav) }
 }
 
@@ -129,6 +134,7 @@ private fun PickedFolders(nav: NavHostController) {
 fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
     val ctx = LocalContext.current
     val nav = LocalNav.current
+    val snack = LocalSnack.current
     val tree = remember(treeUri) { Uri.parse(treeUri) }
     val atRoot = docId == PhoneFolders.rootId(tree)
     var reload by remember { mutableIntStateOf(0) }
@@ -140,20 +146,22 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
         failed = docs == null
     }
     val sel = remember { mutableStateMapOf<String, PhoneFolders.Doc>() }
-    BackHandler(sel.isNotEmpty()) { sel.clear() }
     var menu by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf<String?>(null) } // "upload" | "backup"
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
             if (sel.isNotEmpty()) {
-                TopAppBar(
-                    title = { Text("${sel.size} selected") },
-                    navigationIcon = { IconButton(onClick = { sel.clear() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    actions = { TextButton(onClick = { choosing = "upload" }) { Icon(Icons.Outlined.CloudUpload, null); Text("  Upload to Cloud") } },
-                )
+                SelectionBar(sel.size, onClear = { sel.clear() }) {
+                    TextButton(onClick = { choosing = "upload" }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
+                        Icon(Icons.Outlined.CloudUpload, null)
+                        Text("  Upload to Cloud")
+                    }
+                }
             } else {
                 TopAppBar(
+                    scrollBehavior = bar,
                     title = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                     actions = {
@@ -170,13 +178,13 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                                         menu = false
                                         PhoneFolders.setBackup(ctx, treeUri, null, "", "")
                                         picked = PhoneFolders.all(ctx).firstOrNull { it.uri == treeUri }
-                                        Toast.makeText(ctx, "“$name” doesn't back up any more. What's in Cloud stays.", Toast.LENGTH_LONG).show()
+                                        snack.show("“$name” doesn't back up any more. What's in Cloud stays.")
                                     })
                                 }
                                 DropdownMenuItem(text = { Text("Remove from Files") }, leadingIcon = { Icon(Icons.Outlined.FolderOff, null) }, onClick = {
                                     menu = false
                                     PhoneFolders.remove(ctx, treeUri)
-                                    Toast.makeText(ctx, "“$name” is off the list. Nothing on this phone or in Cloud changed.", Toast.LENGTH_LONG).show()
+                                    snack.show("“$name” is off the list. Nothing on this phone or in Cloud changed.")
                                     nav.popBackStack()
                                 })
                             }
@@ -204,19 +212,19 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                 items(list, key = { it.id }) { d ->
                     val selected = sel.containsKey(d.id)
                     ListItem(
-                        leadingContent = { Icon(if (d.isDir) Icons.Outlined.Folder else if (d.mime.startsWith("text/") || d.mime.contains("pdf")) Icons.Outlined.Description else Icons.Outlined.InsertDriveFile, null, tint = if (d.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        leadingContent = { FileTile(d.name, d.isDir, d.mime) },
                         headlineContent = { Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { if (d.modified > 0) Text(relativeTime(d.modified) + if (d.isDir) "" else " · ${formatBytes(d.size)}") },
                         trailingContent = if (sel.isNotEmpty() && !d.isDir) {
                             { Icon(if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, modifier = Modifier.size(24.dp)) }
                         } else null,
-                        colors = ListItemDefaults.colors(containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface),
+                        colors = ListItemDefaults.colors(containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
                         modifier = Modifier.combinedClickable(
                             onClick = {
                                 when {
                                     sel.isNotEmpty() && !d.isDir -> if (sel.remove(d.id) == null) sel[d.id] = d
                                     d.isDir -> nav.navigate(phoneDocsRoute(treeUri, d.id, d.name))
-                                    else -> openDoc(ctx, PhoneFolders.docUri(tree, d.id), d.mime, d.name)
+                                    else -> openDoc(ctx, PhoneFolders.docUri(tree, d.id), d.mime, d.name) { snack.show(it) }
                                 }
                             },
                             onLongClick = { if (!d.isDir && sel.remove(d.id) == null) sel[d.id] = d },
@@ -233,7 +241,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                 CloudPicker("Upload to Cloud", plural(sel.size, "file"), "Send here", onCancel = { choosing = null }) { lib, at ->
                     val files = sel.values.map { Triple(PhoneFolders.docUri(tree, it.id), it.name, it.size) }
                     FileUploads.add(ctx, lib.id, at, files)
-                    Toast.makeText(ctx, "Sending ${plural(files.size, "file")} to Cloud. You can leave the app.", Toast.LENGTH_LONG).show()
+                    snack.show("Sending ${plural(files.size, "file")} to Cloud. You can leave the app.", "See") { nav.navigate("uploads") }
                     sel.clear()
                     choosing = null
                 }
@@ -244,7 +252,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                     picked = PhoneFolders.all(ctx).firstOrNull { it.uri == treeUri }
                     val n = PhoneFolders.queueChanges(ctx)
                     FileUploads.start(ctx)
-                    Toast.makeText(ctx, "“$name” backs up to ${lib.name}/$dest. ${if (n > 0) "Sending ${plural(n, "file")} now; then" else "From now on,"} new and changed files go up on the backup schedule.", Toast.LENGTH_LONG).show()
+                    snack.show("“$name” backs up to ${lib.name}/$dest. ${if (n > 0) "Sending ${plural(n, "file")} now; then" else "From now on,"} new and changed files go up on the backup schedule.")
                     choosing = null
                 }
             }
@@ -252,12 +260,12 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
     }
 }
 
-/** Opens a document on this phone in whatever app handles it. */
-private fun openDoc(ctx: Context, uri: Uri, mime: String, name: String) {
+/** Opens a document on this phone in whatever app handles it ([say] tells when none does). */
+private fun openDoc(ctx: Context, uri: Uri, mime: String, name: String, say: (String) -> Unit) {
     val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifEmpty { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     try {
         ctx.startActivity(Intent.createChooser(intent, "Open “$name” with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(ctx, "No app on this phone opens this kind of file.", Toast.LENGTH_LONG).show()
+        say("No app on this phone opens this kind of file.")
     }
 }

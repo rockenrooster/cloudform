@@ -201,6 +201,7 @@ class BackupRunner(private val g: Graph) {
         }
         device.value = st
         g.session.updateAlternates(st.altUrls)
+        g.session.learnServerId()
         val s = g.settings
         s.pausedReason = if (st.backupReady) "" else st.backupBlockedReason ?: "Backups are paused on your PC."
         st.lastBackupAt?.let { if (it > s.lastBackupAt) s.lastBackupAt = it }
