@@ -16,7 +16,10 @@ import io.github.rockenrooster.cloudform.core.DeviceHello
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.Pairing
 import io.github.rockenrooster.cloudform.work.Scheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.StateFlow
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -201,6 +204,26 @@ class Session(private val g: Graph) {
         val id = runCatching { g.core.serverInfo(url).serverId }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
         g.settings.serverId = id
         g.core.setServerId(id)
+    }
+
+    private val confirming = AtomicBoolean(false)
+
+    /**
+     * A request with this phone's token was refused (401) outside the core: files, downloads,
+     * pictures. The core, which knows it's talking to the paired PC, asks once; only its "signed
+     * out" signs this phone out. Many refusals at once ask once.
+     */
+    fun confirmSignedOut() {
+        if (!isPaired || !confirming.compareAndSet(false, true)) return
+        g.scope.launch(Dispatchers.IO) {
+            try {
+                g.core.deviceStatus()
+            } catch (e: FfiException) {
+                check(e)
+            } finally {
+                confirming.set(false)
+            }
+        }
     }
 
     /** Central handling for errors from the core: a revoked token sends the app back to pairing. */

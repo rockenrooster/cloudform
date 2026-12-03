@@ -135,6 +135,7 @@ class Graph(val app: Application) {
                 val active = core.verifiedServerUrl() ?: runBlocking { core.ensureVerifiedServerUrl() }
                     ?: throw IOException("Your PC can't be reached from this network.")
                 chain.proceed(req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build())
+                    .also { if (it.code == 401) session.confirmSignedOut() } // refused: the core says whether we're signed out
             } else {
                 chain.proceed(req)
             }
