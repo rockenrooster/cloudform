@@ -368,9 +368,11 @@ impl FromRequestParts<Arc<App>> for Caller {
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(|t| hash_token(t.trim()));
         if let Some(th) = bearer {
+            // Looked up on a read connection: a screenful of thumbnails during a backup doesn't
+            // queue behind the backup's writes. The writer only for "last seen", now and then.
             let found = app
                 .state
-                .write(move |c| {
+                .read(move |c| {
                     let row: Option<(i64, i64, Option<i64>, String)> = c
                         .query_row(
                             "SELECT d.id, d.user_id, d.last_seen_at, d.app FROM devices d JOIN users u ON u.id = d.user_id
@@ -380,18 +382,26 @@ impl FromRequestParts<Arc<App>> for Caller {
                         )
                         .optional()?;
                     let Some((device_id, user_id, seen, app)) = row else { return Ok(None) };
-                    let now = now_ms();
-                    if seen.map(|s| now - s > TOUCH_EVERY_MS).unwrap_or(true) {
-                        c.execute("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![device_id, now])?;
-                    }
                     let user = load_user(c, user_id)?.ok_or_else(|| anyhow::anyhow!("user vanished"))?;
                     let libs = granted_libraries(c, &user)?;
-                    Ok(Some((device_id, user, libs, app == "trueform")))
+                    Ok(Some((device_id, user, libs, app == "trueform", seen)))
                 })
                 .await?;
-            let Some((device_id, user, libs, trueform)) = found else {
+            let Some((device_id, user, libs, trueform, seen)) = found else {
                 return Err(AppError::unauthorized());
             };
+            let now = now_ms();
+            if seen.map(|s| now - s > TOUCH_EVERY_MS).unwrap_or(true) {
+                app.state
+                    .write(move |c| {
+                        c.execute(
+                            "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
+                            params![device_id, now],
+                        )?;
+                        Ok(())
+                    })
+                    .await?;
+            }
             if trueform {
                 let path = parts.uri.path();
                 let path = path.strip_prefix("/api/v1").unwrap_or(path);
@@ -429,9 +439,11 @@ impl FromRequestParts<Arc<App>> for Caller {
         };
         let sid = hash_token(tok);
         let sid2 = sid.clone();
+        // Read first, like a device token; the writer only to end an idle session or to note
+        // "last seen" now and then.
         let found = app
             .state
-            .write(move |c| {
+            .read(move |c| {
                 let row: Option<(i64, i64)> = c
                     .query_row(
                         "SELECT user_id, last_seen_at FROM sessions WHERE id = ?1",
@@ -442,30 +454,42 @@ impl FromRequestParts<Arc<App>> for Caller {
                 let Some((user_id, seen)) = row else {
                     return Ok(None);
                 };
-                let now = now_ms();
-                if now - seen > SESSION_IDLE_MS {
-                    c.execute("DELETE FROM sessions WHERE id = ?1", [&sid2])?;
-                    return Ok(None);
-                }
-                if now - seen > TOUCH_EVERY_MS {
-                    c.execute(
-                        "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",
-                        params![sid2, now],
-                    )?;
-                }
                 let Some(user) = load_user(c, user_id)? else {
                     return Ok(None);
                 };
-                if user.disabled {
-                    return Ok(None);
-                }
                 let libs = granted_libraries(c, &user)?;
-                Ok(Some((user, libs)))
+                Ok(Some((user, libs, seen)))
             })
             .await?;
-        let Some((user, libs)) = found else {
+        let Some((user, libs, seen)) = found else {
             return Err(AppError::unauthorized());
         };
+        let now = now_ms();
+        if now - seen > SESSION_IDLE_MS {
+            let sid3 = sid.clone();
+            app.state
+                .write(move |c| {
+                    Ok(c.execute("DELETE FROM sessions WHERE id = ?1", [&sid3])
+                        .map(|_| ())?)
+                })
+                .await?;
+            return Err(AppError::unauthorized());
+        }
+        if user.disabled {
+            return Err(AppError::unauthorized());
+        }
+        if now - seen > TOUCH_EVERY_MS {
+            let sid3 = sid.clone();
+            app.state
+                .write(move |c| {
+                    c.execute(
+                        "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",
+                        params![sid3, now],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+        }
         if !user.has_totp
             && !ALLOWED_BEFORE_TOTP
                 .iter()
