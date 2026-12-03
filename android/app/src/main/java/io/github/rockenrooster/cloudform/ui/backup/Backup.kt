@@ -129,7 +129,6 @@ import io.github.rockenrooster.cloudform.ui.gallery.pinchScale
 import io.github.rockenrooster.cloudform.ui.gallery.rememberGridPinch
 import io.github.rockenrooster.cloudform.ui.grouped
 import io.github.rockenrooster.cloudform.ui.isUnmetered
-import io.github.rockenrooster.cloudform.ui.onboarding.Notice
 import io.github.rockenrooster.cloudform.ui.onboarding.PhoneFolderPicker
 import io.github.rockenrooster.cloudform.ui.onboarding.isBatteryExempt
 import io.github.rockenrooster.cloudform.ui.plural
@@ -147,6 +146,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.Callout
+import io.github.rockenrooster.cloudform.ui.Tone
 
 /**
  * What the backup is doing right now, in plain words. Shared by the status screen and the Photos top bar.
@@ -326,16 +327,10 @@ fun BackupStatusScreen() {
             }
             // Backups stall when Android stops the app: say so up here, with the way to fix it.
             if (!isBatteryExempt(ctx)) {
-                Surface(color = LocalExtraColors.current.warning.copy(alpha = 0.14f), shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(Tokens.Space.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
-                        Icon(Icons.Outlined.BatteryAlert, null, tint = LocalExtraColors.current.warning)
-                        Column(Modifier.weight(1f)) {
-                            Text("Android may stop backups", style = MaterialTheme.typography.titleSmall)
-                            Text("Background use is limited for Cloudform, so new photos can wait until you open the app.", style = MaterialTheme.typography.bodySmall)
-                        }
-                        FilledTonalButton(onClick = { nav.navigate("battery") }) { Text("Fix") }
-                    }
-                }
+                Callout(
+                    "Background use is limited for Cloudform, so new photos can wait until you open the app.",
+                    Tone.Warning, title = "Android may stop backups", icon = Icons.Outlined.BatteryAlert, action = "Fix",
+                ) { nav.navigate("battery") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                 Button(enabled = idle, onClick = { started("Starting… It keeps going if you leave the app."); Scheduler.backUpNow(ctx) }) {
@@ -354,7 +349,7 @@ fun BackupStatusScreen() {
                     }) { Text("Retry ${grouped(failed)} failed") }
                 }
             }
-            note?.let { (text, problem) -> Notice(text, warning = problem) }
+            note?.let { (text, problem) -> Callout(text, if (problem) Tone.Warning else Tone.Info) }
 
             val q = queue
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
@@ -617,8 +612,8 @@ internal class FreeUp {
 
     @Composable
     fun Notices() {
-        busy?.let { Notice(it, modifier = Modifier.padding(Tokens.Space.md)) }
-        message?.let { Notice(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
+        busy?.let { Callout(it, modifier = Modifier.padding(Tokens.Space.md)) }
+        message?.let { Callout(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
     }
 }
 

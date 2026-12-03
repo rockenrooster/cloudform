@@ -388,8 +388,14 @@ private fun PhotosScreen(padding: PaddingValues) {
                         vm.source, vm.selection, server,
                         modifier = Modifier.testTag("timeline"),
                         contentPadding = PaddingValues(bottom = Tokens.Space.xl + pad.calculateBottomPadding()),
-                        headerCount = if (memories.isEmpty()) 0 else 1,
+                        // A sync error is the grid's first row, in the flow: never over the photos.
+                        headerCount = (if (err != null) 1 else 0) + (if (memories.isEmpty()) 0 else 1),
                         header = {
+                            if (err != null) {
+                                fullWidth("sync-error") {
+                                    Callout(err, Tone.Warning, Modifier.padding(Tokens.Space.md), action = "Try again") { vm.sync() }
+                                }
+                            }
                             if (memories.isNotEmpty()) {
                                 fullWidth("memories") {
                                     MemoriesLane(memories, server) { m -> story = memories.indexOf(m) }
@@ -397,9 +403,6 @@ private fun PhotosScreen(padding: PaddingValues) {
                             }
                         },
                     )
-                    if (err != null) {
-                        Banner(err, extra.warning, Modifier.padding(Tokens.Space.md)) { vm.sync() }
-                    }
                 }
             }
         }

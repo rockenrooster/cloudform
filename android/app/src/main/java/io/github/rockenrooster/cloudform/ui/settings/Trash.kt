@@ -76,7 +76,6 @@ import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.TrashRow
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.Banner
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
@@ -91,6 +90,8 @@ import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import io.github.rockenrooster.cloudform.ui.viewer.FreeRotationOnClose
 import io.github.rockenrooster.cloudform.ui.viewer.RotateButton
+import io.github.rockenrooster.cloudform.ui.Callout
+import io.github.rockenrooster.cloudform.ui.Tone
 
 /** A picture of a deleted file, made on the PC: small for the list, viewer-sized when opened. */
 private fun trashPicture(server: String, id: Long, size: Int) = "$server/api/v1/trash/$id/preview?size=$size"
@@ -159,21 +160,25 @@ fun TrashScreen() {
     ) { pad ->
         val list = rows
         val err = error
-        if (list != null && err != null) {
-            // Showing the last list; a reload (after a restore) didn't reach the PC.
-            Banner(err, LocalExtraColors.current.warning, Modifier.padding(pad)) { reload++ }
+        // Showing the last list when a reload (after a restore) didn't reach the PC: said in the list's flow.
+        val stale: @Composable () -> Unit = {
+            if (list != null && err != null) {
+                Callout(err, Tone.Warning, Modifier.padding(Tokens.Space.md), action = "Try again") { reload++ }
+            }
         }
         when {
             list == null && err != null ->
                 StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, Modifier.padding(pad), action = "Try again") { reload++ }
             list == null -> Loading(Modifier.padding(pad))
-            list.isEmpty() ->
+            list.isEmpty() -> Column(Modifier.padding(pad)) {
+                stale()
                 StateMessage(
                     Icons.Outlined.Delete, "Trash is empty",
                     "Photos you delete wait here, on your PC, for a while, so you can put them back.",
-                    Modifier.padding(pad),
                 )
+            }
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
+                if (err != null) item(key = "stale") { stale() }
                 item {
                     Hint("What you deleted waits here, on your PC, until its time runs out. Tap one to see it; Restore puts it back where it was.")
                 }

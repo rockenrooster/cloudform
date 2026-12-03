@@ -96,6 +96,12 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material3.FilledTonalButton
+import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 
 /** Designed empty / error / offline state: icon, one-line title, plain-words body, optional action. */
 @Composable
@@ -301,17 +307,50 @@ fun PictureMark(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
 }
 
 /** A thin banner at the top of a screen (offline, paused, warnings). */
+/** How a [Callout] reads: news, something to see to, or something wrong. */
+enum class Tone { Info, Warning, Error }
+
+/**
+ * The one boxed message the app writes inline: notices, warnings and errors alike. An icon for
+ * its [tone] (or [icon]), an optional [title], the [text], and an optional [action] button.
+ * Opaque, so it never shows the screen through it; it sits in the screen's flow, never over it.
+ */
 @Composable
-fun Banner(text: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+fun Callout(
+    text: String,
+    tone: Tone = Tone.Info,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    icon: ImageVector? = null,
+    action: String? = null,
+    onAction: () -> Unit = {},
+) {
+    val accent = when (tone) {
+        Tone.Info -> MaterialTheme.colorScheme.primary
+        Tone.Warning -> LocalExtraColors.current.warning
+        Tone.Error -> MaterialTheme.colorScheme.error
+    }
     Surface(
-        color = color.copy(alpha = 0.16f),
+        color = accent.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.surface),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.medium,
-        onClick = onClick ?: {},
-        enabled = onClick != null,
-        modifier = modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
+        shape = MaterialTheme.shapes.large,
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Tokens.Space.md))
+        Row(Modifier.padding(Tokens.Space.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+            Icon(
+                icon ?: when (tone) {
+                    Tone.Info -> Icons.Outlined.Info
+                    Tone.Warning -> Icons.Outlined.Warning
+                    Tone.Error -> Icons.Outlined.ErrorOutline
+                },
+                null, tint = accent,
+            )
+            Column(Modifier.weight(1f)) {
+                title?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
+                Text(text, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (action != null) FilledTonalButton(onClick = onAction) { Text(action) }
+        }
     }
 }
 

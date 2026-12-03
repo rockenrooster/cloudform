@@ -44,7 +44,6 @@ import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.onboarding.Notice
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.Scheduler
@@ -54,6 +53,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.Callout
+import io.github.rockenrooster.cloudform.ui.Tone
 
 fun phoneFolderRoute(id: String, name: String) = "phone-folder/${Uri.encode(id)}?name=${Uri.encode(name)}"
 
@@ -158,7 +159,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
     ) { pad ->
         Column(Modifier.padding(pad)) {
             freeUp.Notices()
-            message?.let { Notice(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
+            message?.let { Callout(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
             when {
                 items == null -> Loading()
                 list.isEmpty() -> StateMessage(Icons.Outlined.PhoneAndroid, "Nothing here", "This folder has no photos or videos.")

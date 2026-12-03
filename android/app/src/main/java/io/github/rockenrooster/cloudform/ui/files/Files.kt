@@ -68,7 +68,6 @@ import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.Banner
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.RefreshBox
@@ -100,6 +99,8 @@ import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.Callout
+import io.github.rockenrooster.cloudform.ui.Tone
 
 /** A folder in a library on the PC (Cloud side of Files). */
 fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
@@ -218,9 +219,11 @@ private fun CloudSide() {
                 val failed = uploads.count { it.state == FileUploads.State.Failed }
                 if (active > 0 || failed > 0) {
                     item(key = "uploads") {
-                        Banner(
-                            if (active > 0) "Sending ${plural(active, "file")} to Cloud…" else "${plural(failed, "file")} didn't go to Cloud. Tap to see.",
-                            if (failed > 0 && active == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        Callout(
+                            if (active > 0) "Sending ${plural(active, "file")} to Cloud…" else "${plural(failed, "file")} didn't go to Cloud.",
+                            if (failed > 0 && active == 0) Tone.Error else Tone.Info,
+                            Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
+                            action = "See",
                         ) { nav.navigate("uploads") }
                     }
                 }

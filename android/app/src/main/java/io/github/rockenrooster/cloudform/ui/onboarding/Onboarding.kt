@@ -111,6 +111,8 @@ import io.github.rockenrooster.cloudform.work.Scheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.Callout
+import io.github.rockenrooster.cloudform.ui.Tone
 
 private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
 
@@ -226,7 +228,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
             "Back up this phone to your own PC, and browse your whole library here.",
             style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (reason.isNotEmpty()) Notice(reason, warning = true)
+        if (reason.isNotEmpty()) Callout(reason, Tone.Warning)
         Spacer(Modifier.height(Tokens.Space.sm))
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
             Button(onClick = onScan, modifier = Modifier.fillMaxWidth().height(52.dp)) {
@@ -316,8 +318,8 @@ private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
         )
-        if (host != null && !auto) Notice("This pairs with Cloudform at $host. Pair only with your own PC: this phone's photos back up to it.")
-        error?.let { Notice(it, warning = true) }
+        if (host != null && !auto) Callout("This pairs with Cloudform at $host. Pair only with your own PC: this phone's photos back up to it.")
+        error?.let { Callout(it, Tone.Error) }
         Button(enabled = !busy && text.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(host?.let { "Pair with $it" } ?: "Pair")
         }
@@ -390,7 +392,7 @@ private fun SignInStep(onBack: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
-            error?.let { Notice(it, warning = true) }
+            error?.let { Callout(it, Tone.Error) }
             Button(
                 enabled = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty(),
                 onClick = { server = withScheme(server); run { g.core.login(server, user.trim(), pass, g.session.hello()) } },
@@ -407,7 +409,7 @@ private fun SignInStep(onBack: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
-            error?.let { Notice(it, warning = true) }
+            error?.let { Callout(it, Tone.Error) }
             Button(
                 enabled = !busy && code.isNotBlank(),
                 onClick = { run { g.core.loginMfa(server.trim(), token, if (recovery) "recovery" else "totp", code.trim()) } },
@@ -462,10 +464,10 @@ private fun PermissionsStep(onNext: () -> Unit) {
             ok = access == MediaAccess.Full,
         )
         if (access == MediaAccess.Partial) {
-            Notice(
+            Callout(
                 "Cloudform can only see the photos you picked. New photos won't be backed up. " +
                     "Tap Allow and choose \"Allow all\".",
-                warning = true,
+                Tone.Warning,
             )
         }
         PermissionRow(Icons.Outlined.Place, "Photo locations", "Keeps where each photo was taken in the backup.", if (location) "Allowed" else "Not allowed", location)
@@ -501,19 +503,6 @@ private fun PermissionRow(icon: androidx.compose.ui.graphics.vector.ImageVector,
     }
 }
 
-/** Inline notice card: warnings get the warning colour and icon. */
-@Composable
-fun Notice(text: String, warning: Boolean = false, modifier: Modifier = Modifier) {
-    val extra = LocalExtraColors.current
-    val color = if (warning) extra.warning else MaterialTheme.colorScheme.primary
-    Surface(color = color.copy(alpha = 0.14f), shape = MaterialTheme.shapes.medium, modifier = modifier.fillMaxWidth()) {
-        Row(Modifier.padding(Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-            Icon(if (warning) Icons.Outlined.Warning else Icons.Outlined.Info, null, tint = color)
-            Text(text, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
-}
-
 /** Which phone folders back up. Also used from Backup status → Folders. */
 @Composable
 fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier = Modifier, onSaved: () -> Unit) {
@@ -536,7 +525,7 @@ fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier 
                 if (g.settings.onboarded) "" else " Camera, screenshots and WhatsApp media are ticked for you.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (list.isEmpty()) Notice("No photos or videos on this phone yet. The camera and screenshot folders back up once they have some; you can change that later in Backup.")
+        if (list.isEmpty()) Callout("No photos or videos on this phone yet. The camera and screenshot folders back up once they have some; you can change that later in Backup.")
         list.forEach { b ->
             val on = b.id in chosen
             ListItem(
