@@ -669,13 +669,21 @@ pub async fn security_headers(
 
 /// CSRF guard: mutating API calls without a bearer token must carry `X-Cloudform: 1`
 /// (a header cross-site forms can't add).
+/// A request a page in a browser can't forge: it names a device token. Any other Authorization
+/// header (say Basic, which a browser can send by itself) still needs the CSRF header.
+fn bearer_only(h: &header::HeaderMap) -> bool {
+    h.get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Bearer "))
+}
+
 pub async fn csrf(req: Request, next: Next) -> Response {
     let mutating = matches!(
         *req.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
     if mutating && req.uri().path().starts_with("/api/") {
-        let bearer = req.headers().get(header::AUTHORIZATION).is_some();
+        let bearer = bearer_only(req.headers());
         let marked = req
             .headers()
             .get("x-cloudform")
@@ -696,6 +704,19 @@ pub async fn csrf(req: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bearer_token_skips_the_csrf_header() {
+        let with = |v: &str| {
+            let mut h = header::HeaderMap::new();
+            h.insert(header::AUTHORIZATION, v.parse().unwrap());
+            h
+        };
+        assert!(bearer_only(&with("Bearer abc")));
+        assert!(!bearer_only(&with("Basic dXNlcjpwYXNz")));
+        assert!(!bearer_only(&with("bearer-ish")));
+        assert!(!bearer_only(&header::HeaderMap::new()));
+    }
 
     #[test]
     fn passwords_roundtrip() {
