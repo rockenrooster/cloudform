@@ -328,8 +328,12 @@ object FileUploads {
         return b.build()
     }
 
+    /** The notice posted last: the job hands it back to Android as it ends (see FileUploadJobService). */
+    @Volatile var lastNotice: Notification? = null
+        private set
+
     private fun notify(ctx: Context, finished: Boolean = false, sent: Int = 0) {
-        runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished, sent)) }
+        runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished, sent).also { lastNotice = it }) }
     }
 }
 
@@ -351,8 +355,12 @@ class FileUploadJobService : JobService() {
             try {
                 // Couldn't reach the PC: Android runs the job again once there's a network.
                 again = !FileUploads.runAll(this@FileUploadJobService)
-                delay(300)
             } finally {
+                // Android keeps the job's own notice once it ends, and it can land after ours: make it
+                // the last one posted, or a sent file would still read "waiting".
+                FileUploads.lastNotice?.let {
+                    runCatching { setNotification(params, FileUploads.NOTIFICATION_ID, it, JOB_END_NOTIFICATION_POLICY_DETACH) }
+                }
                 jobFinished(params, again)
             }
         }
