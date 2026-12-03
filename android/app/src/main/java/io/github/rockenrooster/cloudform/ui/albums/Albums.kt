@@ -141,6 +141,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import io.github.rockenrooster.cloudform.ui.IconLabel
+import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
 
 /** Load state for screens that need the server. */
 sealed interface Load<out T> {
@@ -265,8 +266,8 @@ private fun Collections() {
     val accent = MaterialTheme.colorScheme.tertiary
     LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         item { CollectionTile(Icons.Filled.Favorite, accent, "Favorites", counts?.first?.let { plural(it, "item") }) { nav.navigate("favorites") } }
-        item { CollectionTile(Icons.Outlined.SmartDisplay, Color(0xFF9B6BDF), "Videos", counts?.second?.let { plural(it, "video") }) { nav.navigate("videos") } }
-        item { CollectionTile(Icons.Outlined.NewReleases, Color(0xFF1FA2A6), "Recently added", "Newest first") { nav.navigate("recent") } }
+        item { CollectionTile(Icons.Outlined.SmartDisplay, LocalKindColors.current.movie, "Videos", counts?.second?.let { plural(it, "video") }) { nav.navigate("videos") } }
+        item { CollectionTile(Icons.Outlined.NewReleases, LocalKindColors.current.picture, "Recently added", "Newest first") { nav.navigate("recent") } }
         item { CollectionTile(Icons.Outlined.PhoneAndroid, MaterialTheme.colorScheme.primary, "On this phone", "Free up space") { nav.navigate("phone") } }
         item { CollectionTile(Icons.Outlined.Delete, MaterialTheme.colorScheme.onSurfaceVariant, "Trash", "Put things back") { nav.navigate("trash") } }
     }

@@ -31,6 +31,34 @@ data class ExtraColors(val success: Color, val warning: Color, val danger: Color
 
 val LocalExtraColors = staticCompositionLocalOf { darkExtra }
 
+/**
+ * Colours by kind of file, for the Files tab's tiles and the Albums tiles: each at least 3:1 on its
+ * own tinted tile (16% of itself over the background), in both themes.
+ */
+data class KindColors(
+    val pdf: Color,
+    val doc: Color,
+    val sheet: Color,
+    val slides: Color,
+    val zip: Color,
+    val audio: Color,
+    val movie: Color,
+    val picture: Color,
+    val code: Color,
+    val app: Color,
+)
+
+private val darkKinds = KindColors(
+    pdf = Color(0xFFE5534B), doc = Color(0xFF4C8DF6), sheet = Color(0xFF2DA44E), slides = Color(0xFFE8772E), zip = Color(0xFFC9A227),
+    audio = Color(0xFF9B6BDF), movie = Color(0xFFD6589A), picture = Color(0xFF1FA2A6), code = Color(0xFF7D8CA3), app = Color(0xFF3DDC84),
+)
+private val lightKinds = KindColors(
+    pdf = Color(0xFFCE4B44), doc = Color(0xFF4179D4), sheet = Color(0xFF268A42), slides = Color(0xFFBA5F25), zip = Color(0xFF91751C),
+    audio = Color(0xFF8F62CD), movie = Color(0xFFC14F8B), picture = Color(0xFF198588), code = Color(0xFF6E7B8F), app = Color(0xFF268852),
+)
+
+val LocalKindColors = staticCompositionLocalOf { darkKinds }
+
 private val darkExtra = Tokens.Dark.run { ExtraColors(success, warning, danger, selection, scrim) }
 private val lightExtra = Tokens.Light.run { ExtraColors(success, warning, danger, selection, scrim) }
 
@@ -119,6 +147,7 @@ fun CloudformTheme(mode: String, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {
         CompositionLocalProvider(
             LocalExtraColors provides if (dark) darkExtra else lightExtra,
+            LocalKindColors provides if (dark) darkKinds else lightKinds,
             LocalRippleConfiguration provides ripple,
             content = content,
         )

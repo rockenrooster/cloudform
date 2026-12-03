@@ -101,23 +101,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
+import io.github.rockenrooster.cloudform.ui.theme.KindColors
+import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
 
 /** A folder in a library on the PC (Cloud side of Files). */
 fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
 
-private class FileKind(val icon: ImageVector, val color: Color)
+/** A kind of file: its icon, and its colour from the theme's [KindColors] (light or dark). */
+private class FileKind(val icon: ImageVector, val color: (KindColors) -> Color)
 
-private val Pdf = FileKind(Icons.Outlined.PictureAsPdf, Color(0xFFE5534B))
-private val Doc = FileKind(Icons.Outlined.Description, Color(0xFF4C8DF6))
-private val Sheet = FileKind(Icons.Outlined.TableChart, Color(0xFF2DA44E))
-private val Slides = FileKind(Icons.Outlined.Slideshow, Color(0xFFE8772E))
-private val Zip = FileKind(Icons.Outlined.FolderZip, Color(0xFFC9A227))
-private val Audio = FileKind(Icons.Outlined.AudioFile, Color(0xFF9B6BDF))
-private val Movie = FileKind(Icons.Outlined.Videocam, Color(0xFFD6589A))
-private val Picture = FileKind(Icons.Outlined.Image, Color(0xFF1FA2A6))
-private val Code = FileKind(Icons.Outlined.Code, Color(0xFF7D8CA3))
-private val App = FileKind(Icons.Outlined.Android, Color(0xFF3DDC84))
-private val Other = FileKind(Icons.AutoMirrored.Outlined.InsertDriveFile, Color(0xFF7D8CA3))
+private val Pdf = FileKind(Icons.Outlined.PictureAsPdf) { it.pdf }
+private val Doc = FileKind(Icons.Outlined.Description) { it.doc }
+private val Sheet = FileKind(Icons.Outlined.TableChart) { it.sheet }
+private val Slides = FileKind(Icons.Outlined.Slideshow) { it.slides }
+private val Zip = FileKind(Icons.Outlined.FolderZip) { it.zip }
+private val Audio = FileKind(Icons.Outlined.AudioFile) { it.audio }
+private val Movie = FileKind(Icons.Outlined.Videocam) { it.movie }
+private val Picture = FileKind(Icons.Outlined.Image) { it.picture }
+private val Code = FileKind(Icons.Outlined.Code) { it.code }
+private val App = FileKind(Icons.Outlined.Android) { it.app }
+private val Other = FileKind(Icons.AutoMirrored.Outlined.InsertDriveFile) { it.code }
 
 private fun kindOf(name: String, mime: String?): FileKind {
     val ext = name.substringAfterLast('.', "").lowercase()
@@ -142,10 +145,11 @@ private fun kindOf(name: String, mime: String?): FileKind {
  */
 @Composable
 internal fun FileTile(name: String, isDir: Boolean, mime: String? = null, content: @Composable () -> Unit = {}) {
-    val k = if (isDir) FileKind(Icons.Outlined.Folder, MaterialTheme.colorScheme.primary) else kindOf(name, mime)
-    Surface(shape = MaterialTheme.shapes.medium, color = k.color.copy(alpha = 0.16f), modifier = Modifier.size(48.dp)) {
+    val k = if (isDir) null else kindOf(name, mime)
+    val color = k?.color?.invoke(LocalKindColors.current) ?: MaterialTheme.colorScheme.primary
+    Surface(shape = MaterialTheme.shapes.medium, color = color.copy(alpha = 0.16f), modifier = Modifier.size(48.dp)) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(k.icon, null, tint = k.color)
+            Icon(k?.icon ?: Icons.Outlined.Folder, null, tint = color)
             content()
         }
     }
