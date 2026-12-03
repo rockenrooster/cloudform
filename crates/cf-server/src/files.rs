@@ -75,37 +75,44 @@ async fn list(
     let lib = lib_for(&app, &caller, q.library_id).await?;
     let rel = norm_rel(&q.path);
     let dir = safe_join(&lib.path, &rel)?;
-    let rd =
-        std::fs::read_dir(&dir).map_err(|_| AppError::not_found("That folder doesn't exist."))?;
-    let mut entries = vec![];
-    let mut counted = 0;
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if rel.is_empty() && name.eq_ignore_ascii_case(INTERNAL) {
-            continue;
+    // The disk is read on a blocking thread: a slow drive mustn't hold up other requests.
+    let top = rel.is_empty();
+    let mut entries = tokio::task::spawn_blocking(move || -> Option<Vec<FileEntry>> {
+        let rd = std::fs::read_dir(&dir).ok()?;
+        let mut entries = vec![];
+        let mut counted = 0;
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if top && name.eq_ignore_ascii_case(INTERNAL) {
+                continue;
+            }
+            let Ok(md) = e.metadata() else { continue };
+            // What's in each subfolder, for "12 items" under its name. Bounded, so a folder of
+            // folders full of files still lists quickly.
+            // ponytail: one read_dir per subfolder (first 200, up to 10,000 each); cache counts if lists get slow.
+            let items = if md.is_dir() && counted < 200 {
+                counted += 1;
+                std::fs::read_dir(e.path())
+                    .ok()
+                    .map(|r| r.take(10_000).count() as u32)
+            } else {
+                None
+            };
+            entries.push(FileEntry {
+                name,
+                is_dir: md.is_dir(),
+                size: if md.is_dir() { 0 } else { md.len() },
+                modified_at: fsutil::mtime_ms(&md),
+                uid: None,
+                thumb_v: None,
+                items,
+            });
         }
-        let Ok(md) = e.metadata() else { continue };
-        // What's in each subfolder, for "12 items" under its name. Bounded, so a folder of
-        // folders full of files still lists quickly.
-        // ponytail: one read_dir per subfolder (first 200, up to 10,000 each); cache counts if lists get slow.
-        let items = if md.is_dir() && counted < 200 {
-            counted += 1;
-            std::fs::read_dir(e.path())
-                .ok()
-                .map(|r| r.take(10_000).count() as u32)
-        } else {
-            None
-        };
-        entries.push(FileEntry {
-            name,
-            is_dir: md.is_dir(),
-            size: if md.is_dir() { 0 } else { md.len() },
-            modified_at: fsutil::mtime_ms(&md),
-            uid: None,
-            thumb_v: None,
-            items,
-        });
-    }
+        Some(entries)
+    })
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+    .ok_or_else(|| AppError::not_found("That folder doesn't exist."))?;
     // Attach gallery ids so photos show thumbnails.
     let (lib_id, r2) = (lib.id, rel.clone());
     let known: std::collections::HashMap<String, (String, u32)> = app
@@ -184,8 +191,11 @@ pub(crate) async fn file_picture(
     want: u32,
 ) -> ApiResult<Response> {
     let src = safe_join(&lib.path, rel)?;
-    let md =
-        std::fs::metadata(&src).map_err(|_| AppError::not_found("That file doesn't exist."))?;
+    let s2 = src.clone();
+    let md = tokio::task::spawn_blocking(move || std::fs::metadata(&s2))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .map_err(|_| AppError::not_found("That file doesn't exist."))?;
     if !md.is_file() || cf_media::kind_for(&src).is_none() {
         return Err(AppError::not_found("That file has no picture."));
     }
@@ -466,7 +476,10 @@ pub(crate) async fn trash_one(
         .join("trash")
         .join(&slot)
         .join(&name);
-    let (is_dir, size) = (from.is_dir(), tree_size(&from));
+    let f2 = from.clone();
+    let (is_dir, size) = tokio::task::spawn_blocking(move || (f2.is_dir(), tree_size(&f2)))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
     let (lib_id, rel2) = (lib.id, rel.to_string());
     let id = app.state
         .write(move |c| {
@@ -565,19 +578,26 @@ async fn not_theirs(
     let mut refused = vec![];
     for rel in rels {
         let p = safe_join(&lib.path, rel)?;
-        if !p.exists() {
-            continue;
-        }
-        let files: Vec<String> = if p.is_dir() {
-            walkdir::WalkDir::new(&p)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-                .filter_map(|e| library::rel_of(&lib.path, e.path()))
-                .collect()
-        } else {
-            vec![rel.clone()]
-        };
+        let (root, r2) = (lib.path.clone(), rel.clone());
+        // A folder's files, walked on a blocking thread; None when it's gone already.
+        let files = tokio::task::spawn_blocking(move || -> Option<Vec<String>> {
+            if !p.exists() {
+                return None;
+            }
+            Some(if p.is_dir() {
+                walkdir::WalkDir::new(&p)
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_file())
+                    .filter_map(|e| library::rel_of(&root, e.path()))
+                    .collect()
+            } else {
+                vec![r2]
+            })
+        })
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+        let Some(files) = files else { continue };
         let owned = added_by(app, lib.id, caller.user.id, rel).await?;
         if !files.iter().all(|f| owned.contains(f)) {
             refused.push(rel.clone());
