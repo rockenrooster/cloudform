@@ -310,6 +310,7 @@ private fun PhoneSide() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UploadsScreen() {
+    val snack = LocalSnack.current
     val ctx = LocalContext.current
     val nav = LocalNav.current
     LaunchedEffect(Unit) { FileUploads.load(ctx) }
@@ -367,7 +368,12 @@ fun UploadsScreen() {
                         trailingContent = {
                             when (u.state) {
                                 FileUploads.State.Failed -> IconButton(onClick = { FileUploads.retry(ctx, u.id) }) { Icon(Icons.Outlined.Refresh, "Try ${u.name} again") }
-                                FileUploads.State.Queued -> IconButton(onClick = { FileUploads.cancel(ctx, u.id) }) { Icon(Icons.Outlined.Close, "Don't send ${u.name}") }
+                                FileUploads.State.Queued -> IconButton(
+                                    onClick = {
+                                        // A kept-backed-up folder's file isn't skipped for good: say so.
+                                        if (FileUploads.cancel(ctx, u.id)) snack.show("Not now: it goes with the next backup.")
+                                    },
+                                ) { Icon(Icons.Outlined.Close, "Don't send ${u.name}") }
                                 else -> {}
                             }
                         },

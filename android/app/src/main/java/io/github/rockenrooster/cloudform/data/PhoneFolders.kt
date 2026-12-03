@@ -30,6 +30,7 @@ object PhoneFolders {
 
     private const val TAG = "PhoneFolders"
     private const val PREFS = "phone_folders"
+    private const val ADOPTED = "origins_adopted"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -108,21 +109,34 @@ object PhoneFolders {
         f.parentFile?.mkdirs()
         val o = JSONObject()
         m.forEach { (k, v) -> o.put(k, v) }
-        runCatching { f.writeText(o.toString()) }
+        runCatching { f.writeAtomically(o.toString()) }
     }
+
+    /** How a file was when it went: a change in either makes it go again. */
+    fun stamp(d: Doc) = "${d.size}:${d.modified}"
+
+    /**
+     * Whether a folder's file goes up now: it isn't on the list already (waiting, sending or failed:
+     * [waiting]), and it was never sent as it is now ([sent]: document id → stamp).
+     */
+    fun shouldQueue(d: Doc, sent: Map<String, String>, waiting: Set<String>): Boolean =
+        !d.isDir && d.id !in waiting && sent[d.id] != stamp(d)
 
     /**
      * Queues the new and changed files of every backed-up folder (a changed file goes up as a new
-     * copy; nothing on the PC is replaced or deleted). Returns how many it queued.
+     * copy; nothing on the PC is replaced or deleted). A file counts as sent only once its upload
+     * is done ([markSent]), so one cancelled or failed goes again with the next pass. Returns how
+     * many it queued.
      */
     fun queueChanges(ctx: Context): Int {
+        FileUploads.load(ctx)
         var queued = 0
         for (p in all(ctx)) {
             val lib = p.lib ?: continue
             val tree = Uri.parse(p.uri)
-            val mf = manifest(ctx, p.uri)
-            val sent = readManifest(mf)
-            val batch = mutableListOf<Pair<String, Triple<Uri, String, Long>>>() // dir on the PC → file
+            val sent = readManifest(manifest(ctx, p.uri))
+            val waiting = FileUploads.waitingFrom(p.uri)
+            val batch = mutableListOf<Triple<String, Triple<Uri, String, Long>, FileUploads.Origin>>() // dir on the PC, file, origin
             fun walk(id: String, rel: String, depth: Int) {
                 if (depth > 20) return
                 val kids = runCatching { children(ctx, tree, id) }.getOrElse {
@@ -131,17 +145,58 @@ object PhoneFolders {
                 }
                 for (d in kids) {
                     if (d.isDir) walk(d.id, joinPath(rel, d.name), depth + 1)
-                    else if (sent[d.id] != "${d.size}:${d.modified}") {
-                        batch += joinPath(p.dir, rel) to Triple(docUri(tree, d.id), d.name, d.size)
-                        sent[d.id] = "${d.size}:${d.modified}"
+                    else if (shouldQueue(d, sent, waiting)) {
+                        batch += Triple(joinPath(p.dir, rel), Triple(docUri(tree, d.id), d.name, d.size), FileUploads.Origin(p.uri, d.id, stamp(d)))
                     }
                 }
             }
             walk(rootId(tree), "", 0)
-            batch.groupBy({ it.first }, { it.second }).forEach { (dir, files) -> FileUploads.add(ctx, lib, dir, files, send = false) }
-            if (batch.isNotEmpty()) writeManifest(mf, sent)
+            batch.groupBy { it.first }.forEach { (dir, files) ->
+                FileUploads.add(ctx, lib, dir, files.map { it.second }, send = false, origins = files.map { it.third })
+            }
             queued += batch.size
         }
         return queued
+    }
+
+    /** These folder files arrived on the PC: they count as sent (in folders still kept backed up). */
+    fun markSent(ctx: Context, arrived: List<FileUploads.Origin>) {
+        val kept = all(ctx).filter { it.lib != null }.map { it.uri }.toSet()
+        arrived.groupBy { it.folder }.forEach { (folder, files) ->
+            if (folder !in kept) return@forEach // backup off: turned on again, it sends everything
+            val f = manifest(ctx, folder)
+            val m = readManifest(f)
+            files.forEach { m[it.doc] = it.stamp }
+            writeManifest(f, m)
+        }
+    }
+
+    /**
+     * Once: folder files still on the upload list from before a file counted as sent only on arrival.
+     * Each learns where it came from, and its folder stops counting it as sent. Null when there was
+     * nothing to do (or it was done before).
+     */
+    fun adopt(ctx: Context, items: List<FileUploads.Item>): List<FileUploads.Item>? {
+        val prefs = prefs(ctx)
+        if (prefs.getBoolean(ADOPTED, false)) return null
+        prefs.edit().putBoolean(ADOPTED, true).apply()
+        var out = items
+        for (p in all(ctx).filter { it.lib != null }) {
+            val tree = Uri.parse(p.uri)
+            val f = manifest(ctx, p.uri)
+            val m = readManifest(f)
+            var changed = false
+            out = out.map { item ->
+                if (item.origin != null || item.state == FileUploads.State.Done) return@map item
+                val doc = runCatching { DocumentsContract.getDocumentId(Uri.parse(item.uri)) }.getOrNull() ?: return@map item
+                val stamp = m[doc]
+                if (stamp == null || docUri(tree, doc).toString() != item.uri) return@map item
+                m.remove(doc)
+                changed = true
+                item.copy(origin = FileUploads.Origin(p.uri, doc, stamp))
+            }
+            if (changed) writeManifest(f, m)
+        }
+        return out.takeIf { it != items }
     }
 }

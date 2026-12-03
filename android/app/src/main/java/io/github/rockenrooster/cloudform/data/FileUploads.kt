@@ -56,7 +56,12 @@ object FileUploads {
         val error: String? = null,
         /** Where it landed on the PC. */
         val path: String? = null,
+        /** A kept-backed-up phone folder's file: it counts as sent there once this is done. */
+        val origin: Origin? = null,
     )
+
+    /** A file of a kept-backed-up phone folder ([PhoneFolders]): the folder, the file, and its "size:modified". */
+    data class Origin(val folder: String, val doc: String, val stamp: String)
 
     private const val TAG = "FileUploads"
     private const val CHUNK = 8 * 1024 * 1024
@@ -86,20 +91,27 @@ object FileUploads {
                     o.getString("id"), o.getString("uri"), o.getString("name"), o.getLong("size"), o.getLong("lib"), o.getString("dir"),
                     o.optString("upload_id").ifEmpty { null }, o.optLong("sent"), State.valueOf(o.optString("state", "Queued")),
                     o.optString("error").ifEmpty { null }, o.optString("path").ifEmpty { null },
+                    o.optString("origin_doc").ifEmpty { null }?.let { Origin(o.getString("origin_folder"), it, o.getString("origin_stamp")) },
                 ).let { if (it.state == State.Sending) it.copy(state = State.Queued) else it }
             }
         }.getOrDefault(emptyList())
+        // Once, after the update that made folders count a file as sent only when it is: the files
+        // still waiting learn where they came from, and their folders stop counting them as sent.
+        PhoneFolders.adopt(ctx, _items.value)?.let {
+            _items.value = it
+            save(ctx)
+        }
     }
 
     private fun save(ctx: Context) {
         val a = JSONArray()
         _items.value.forEach {
-            a.put(
-                JSONObject().put("id", it.id).put("uri", it.uri).put("name", it.name).put("size", it.size).put("lib", it.lib).put("dir", it.dir)
-                    .put("upload_id", it.uploadId ?: "").put("sent", it.sent).put("state", it.state.name).put("error", it.error ?: "").put("path", it.path ?: ""),
-            )
+            val o = JSONObject().put("id", it.id).put("uri", it.uri).put("name", it.name).put("size", it.size).put("lib", it.lib).put("dir", it.dir)
+                .put("upload_id", it.uploadId ?: "").put("sent", it.sent).put("state", it.state.name).put("error", it.error ?: "").put("path", it.path ?: "")
+            it.origin?.let { g -> o.put("origin_folder", g.folder).put("origin_doc", g.doc).put("origin_stamp", g.stamp) }
+            a.put(o)
         }
-        runCatching { file(ctx).writeText(a.toString()) }
+        runCatching { file(ctx).writeAtomically(a.toString()) }
     }
 
     private fun update(ctx: Context, id: String, persist: Boolean = true, f: (Item) -> Item) {
@@ -107,14 +119,21 @@ object FileUploads {
         if (persist) save(ctx)
     }
 
-    /** Queues files ([uri], name, size) for [dir] in library [lib], and (unless told not to) starts sending. */
-    fun add(ctx: Context, lib: Long, dir: String, files: List<Triple<Uri, String, Long>>, send: Boolean = true) {
+    /**
+     * Queues files ([uri], name, size) for [dir] in library [lib], and (unless told not to) starts
+     * sending. [origins], when given, line up with [files] (a kept-backed-up folder's files).
+     */
+    fun add(ctx: Context, lib: Long, dir: String, files: List<Triple<Uri, String, Long>>, send: Boolean = true, origins: List<Origin?> = emptyList()) {
         load(ctx)
         val now = System.nanoTime()
-        _items.update { it + files.mapIndexed { i, (u, n, s) -> Item("$now-$i-${n.hashCode()}", u.toString(), n, s, lib, dir) } }
+        _items.update { it + files.mapIndexed { i, (u, n, s) -> Item("$now-$i-${n.hashCode()}", u.toString(), n, s, lib, dir, origin = origins.getOrNull(i)) } }
         save(ctx)
         if (send) start(ctx)
     }
+
+    /** The files of phone folder [folder] still on the list, not yet sent (waiting, sending, or failed). */
+    fun waitingFrom(folder: String): Set<String> =
+        _items.value.filter { it.state != State.Done && it.origin?.folder == folder }.mapNotNull { it.origin?.doc }.toSet()
 
     fun retry(ctx: Context, id: String) {
         update(ctx, id) { it.copy(state = State.Queued, error = null) }
@@ -130,11 +149,14 @@ object FileUploads {
         dropNoticeIfIdle(ctx)
     }
 
-    fun cancel(ctx: Context, id: String) {
-        _items.value.firstOrNull { it.id == id }?.let { dropCopy(ctx, it) }
+    /** Takes a file off the list. True when it's a kept-backed-up folder's: the next backup sends it after all. */
+    fun cancel(ctx: Context, id: String): Boolean {
+        val item = _items.value.firstOrNull { it.id == id }
+        item?.let { dropCopy(ctx, it) }
         _items.update { list -> list.filterNot { it.id == id } }
         save(ctx)
         dropNoticeIfIdle(ctx)
+        return item?.origin != null
     }
 
     /** A "waiting" or "didn't go" notice mustn't outlive the files it was about. */
@@ -187,33 +209,48 @@ object FileUploads {
         var reached = true
         var tried = 0
         var sent = 0
-        while (true) {
-            val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
-            tried++
-            update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
-            notify(ctx)
-            try {
-                val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
-                update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
-                dropCopy(ctx, next)
-                sent++
-            } catch (e: CancellationException) {
-                update(ctx, next.id) { it.copy(state = State.Queued) }
-                throw e
-            } catch (e: CloudException) {
-                if (e.status >= 500 || e.status == 408 || e.status == 429) {
-                    // The PC is busy, full or restarting: try again later, from where it got to.
-                    update(ctx, next.id) { it.copy(state = State.Queued, error = e.message) }
+        // Folder files count as sent in their folder only now that they are: in batches, and at the end.
+        val arrived = mutableListOf<Origin>()
+        fun record() {
+            if (arrived.isEmpty()) return
+            PhoneFolders.markSent(ctx, arrived.toList())
+            arrived.clear()
+        }
+        try {
+            while (true) {
+                val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
+                tried++
+                update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
+                notify(ctx)
+                try {
+                    val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
+                    update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
+                    dropCopy(ctx, next)
+                    sent++
+                    next.origin?.let {
+                        arrived += it
+                        if (arrived.size >= 25) record()
+                    }
+                } catch (e: CancellationException) {
+                    update(ctx, next.id) { it.copy(state = State.Queued) }
+                    throw e
+                } catch (e: CloudException) {
+                    if (e.status >= 500 || e.status == 408 || e.status == 429) {
+                        // The PC is busy, full or restarting: try again later, from where it got to.
+                        update(ctx, next.id) { it.copy(state = State.Queued, error = e.message) }
+                        reached = false
+                        break
+                    }
+                    update(ctx, next.id) { it.copy(state = State.Failed, error = e.message) }
+                } catch (e: Exception) {
+                    // Lost connection and the like: back in the queue, keeping what the PC already has.
+                    update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
                     reached = false
                     break
                 }
-                update(ctx, next.id) { it.copy(state = State.Failed, error = e.message) }
-            } catch (e: Exception) {
-                // Lost connection and the like: back in the queue, keeping what the PC already has.
-                update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
-                reached = false
-                break
             }
+        } finally {
+            record()
         }
         if (tried == 0) return@withLock true
         if (sent > 0) g.listingChanged.value++
@@ -334,6 +371,16 @@ object FileUploads {
 
     private fun notify(ctx: Context, finished: Boolean = false, sent: Int = 0) {
         runCatching { Notifications.post(ctx, NOTIFICATION_ID, notification(ctx, finished, sent).also { lastNotice = it }) }
+    }
+}
+
+/** Replaces the file in one step (a temporary file, then a rename): a crash mid-write can't leave it half there. */
+internal fun File.writeAtomically(text: String) {
+    val tmp = File(parentFile, "$name.tmp")
+    tmp.writeText(text)
+    if (!tmp.renameTo(this)) {
+        delete()
+        tmp.renameTo(this)
     }
 }
 
