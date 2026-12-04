@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -134,6 +135,7 @@ fun Onboarding(pendingLink: MutableState<String?>) {
     var pasted by rememberSaveable { mutableStateOf("") }
     // Scanned here: pair at once. From a link (any website or app can open one): show where it goes first.
     var scanned by rememberSaveable { mutableStateOf(false) }
+    var folders by rememberSaveable { mutableStateOf<Set<String>?>(null) } // kept when you step back and come again
 
     // A cloudform://pair link (QR scanned by the camera app, or tapped) lands here.
     val link = pendingLink.value
@@ -173,8 +175,8 @@ fun Onboarding(pendingLink: MutableState<String?>) {
                 BatteryChecklist()
                 Button(onClick = { step = Step.Folders }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             }
-            Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }, step = 4) {
-                PhoneFolderPicker(saveLabel = "Start backing up", emptyLabel = "Continue without backups") {
+            Step.Folders -> Page(title = "Choose phone folders", onBack = { step = Step.Battery }, step = 4, scroll = false) {
+                PhoneFolderPicker(folders, { folders = it }, "Start backing up", "Continue without backups", Modifier.weight(1f)) {
                     Scheduler.ensure(ctx)
                     Scheduler.backUpNow(ctx) // the first backlog runs as a user-initiated transfer
                     step = Step.Done
@@ -208,9 +210,10 @@ private fun StepBar(step: Int) {
 
 /** Scrollable onboarding page with a title, optional back arrow, and where it is in setup ([step]). */
 @Composable
-private fun Page(title: String, onBack: (() -> Unit)? = null, step: Int? = null, content: @Composable ColumnScope.() -> Unit) {
+private fun Page(title: String, onBack: (() -> Unit)? = null, step: Int? = null, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
+        Modifier.fillMaxSize().then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.md),
     ) {
         if (step != null) StepBar(step)
@@ -520,15 +523,24 @@ private fun PermissionRow(icon: androidx.compose.ui.graphics.vector.ImageVector,
     }
 }
 
-/** Which phone folders back up. Also used from Backup status → Folders. */
+/**
+ * Which phone folders back up: in onboarding and Backup → Phone folders. The ticks ([selected], null
+ * until one changes) are kept by the screen; the folders scroll and the button stays at the bottom.
+ */
 @Composable
-fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier = Modifier, onSaved: () -> Unit) {
+fun PhoneFolderPicker(
+    selected: Set<String>?,
+    onSelect: (Set<String>) -> Unit,
+    saveLabel: String,
+    emptyLabel: String,
+    modifier: Modifier = Modifier,
+    onSaved: () -> Unit,
+) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val buckets by produceState<List<Bucket>?>(null) {
         value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.buckets(ctx) }.getOrDefault(emptyList()) }
     }
-    var selected by rememberSaveable { mutableStateOf<Set<String>?>(null) }
     val list = buckets
     if (list == null) {
         Box(modifier.fillMaxWidth().padding(Tokens.Space.xl), Alignment.Center) { CircularProgressIndicator() }
@@ -536,7 +548,8 @@ fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier 
     }
     // First time: the usual folders are ticked. Later: exactly what was saved (even none).
     val chosen = selected ?: if (g.settings.onboarded) g.settings.buckets else g.settings.buckets.ifEmpty { PhoneMedia.defaultBuckets(list) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+    Column(modifier) {
+      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         Text(
             "New photos and videos in the ticked folders back up automatically." +
                 if (g.settings.onboarded) "" else " Camera, screenshots and WhatsApp media are ticked for you.",
@@ -554,18 +567,28 @@ fun PhoneFolderPicker(saveLabel: String, emptyLabel: String, modifier: Modifier 
                 headlineContent = { Text(b.name) },
                 supportingContent = { Text(listOf(b.path, plural(b.count, "item")).filter { it.isNotEmpty() }.joinToString(" · ")) },
                 trailingContent = { Checkbox(checked = on, onCheckedChange = null) },
-                modifier = Modifier.clickable(role = Role.Checkbox) { selected = if (on) chosen - b.id else chosen + b.id },
+                // Ticked or not, as TalkBack says it.
+                modifier = Modifier.toggleable(on, role = Role.Checkbox) { onSelect(if (on) chosen - b.id else chosen + b.id) },
             )
         }
-        Button(onClick = {
-            if (chosen != g.settings.buckets) {
-                g.settings.buckets = chosen
-                g.settings.mediaGenerations = emptySet() // rescan everything in the new set (done items are skipped)
-            }
-            g.settings.autoFolders = list.isEmpty() // nothing to choose from yet: take the usual ones when they appear
-            onSaved()
-        }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (chosen.isEmpty() && list.isNotEmpty()) emptyLabel else saveLabel) }
+      }
+        Button(
+            onClick = {
+                saveFolders(g.settings, chosen, none = list.isEmpty())
+                onSaved()
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.md).height(52.dp),
+        ) { Text(if (chosen.isEmpty() && list.isNotEmpty()) emptyLabel else saveLabel) }
     }
+}
+
+/** Keeps the ticked phone folders. [none]: the phone has none yet, so the usual ones are taken when they appear. */
+fun saveFolders(s: io.github.rockenrooster.cloudform.data.Settings, chosen: Set<String>, none: Boolean) {
+    if (chosen != s.buckets) {
+        s.buckets = chosen
+        s.mediaGenerations = emptySet() // rescan everything in the new set (done items are skipped)
+    }
+    s.autoFolders = none
 }
 
 @Composable

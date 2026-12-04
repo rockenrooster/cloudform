@@ -155,6 +155,9 @@ import io.github.rockenrooster.cloudform.ui.DropdownRow
 import io.github.rockenrooster.cloudform.ui.NavRow
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.ui.semantics.heading
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.saveable.rememberSaveable
+import io.github.rockenrooster.cloudform.ui.onboarding.saveFolders
 
 /** What the backup is doing right now: one source for every screen (BackupRunner.headline). */
 @Composable
@@ -399,11 +402,17 @@ internal fun pace(sent: Long, elapsedMs: Long, left: Long): String? {
     return "${formatBytes(perSecond)}/s · $time"
 }
 
+/** Backup → Phone folders. Back with changes not saved asks: Save or Discard. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneFoldersScreen() {
     val ctx = LocalContext.current
+    val s = ctx.graph.settings
     val nav = LocalNav.current
+    var chosen by rememberSaveable { mutableStateOf<Set<String>?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    val changed = chosen.let { it != null && it != s.buckets }
+    BackHandler(enabled = changed) { asking = true }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
@@ -411,16 +420,35 @@ fun PhoneFoldersScreen() {
             TopAppBar(
                 scrollBehavior = bar,
                 title = { Text("Phone folders") },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = {
+                    IconButton(onClick = { if (changed) asking = true else nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(Tokens.Space.lg)) {
-            PhoneFolderPicker(saveLabel = "Save", emptyLabel = "Save: nothing backs up") {
-                Scheduler.reschedule(ctx)
-                nav.popBackStack()
-            }
+        PhoneFolderPicker(
+            chosen, { chosen = it }, "Save", "Save: nothing backs up",
+            Modifier.padding(pad).fillMaxSize().padding(Tokens.Space.lg),
+        ) {
+            Scheduler.reschedule(ctx)
+            nav.popBackStack()
         }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Save your changes?") },
+            text = { Text("The folders you ticked or unticked here aren't saved yet.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    chosen?.let { saveFolders(s, it, none = false) }
+                    Scheduler.reschedule(ctx)
+                    nav.popBackStack()
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false; nav.popBackStack() }) { Text("Discard") } },
+        )
     }
 }
 
