@@ -95,8 +95,6 @@ import io.github.rockenrooster.cloudform.ui.Toggle
 import io.github.rockenrooster.cloudform.ui.DropdownRow
 import io.github.rockenrooster.cloudform.ui.labelOf
 
-private val intervals = listOf("15" to "15 minutes", "60" to "1 hour", "120" to "2 hours", "360" to "6 hours", "1440" to "1 day")
-
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
 private val themes = listOf("dark" to "Dark", "light" to "Light", "system" to "Like the phone")
@@ -165,7 +163,7 @@ fun SettingsScreen() {
             NavRow(
                 Icons.Outlined.CloudSync, "Backup",
                 (if (s.backupMobileData) "Wi-Fi or mobile data" else "Wi-Fi only") + " · " + foldersSummary(s),
-            ) { nav.navigate("settings/backup") }
+            ) { nav.navigate("backup") }
             NavRow(
                 Icons.Outlined.Image, "Viewing",
                 "${labelOf(qualities, s.qualityWifi)} on Wi-Fi · ${labelOf(qualities, s.qualityMobile)} on mobile data",
@@ -208,46 +206,10 @@ fun SettingsScreen() {
 @Composable
 fun SettingsPage(page: String) {
     when (page) {
-        "backup" -> BackupPage()
         "viewing" -> ViewingPage()
         "appearance" -> AppearancePage()
         "storage" -> StoragePage()
         else -> AboutPage()
-    }
-}
-
-@Composable
-private fun BackupPage() {
-    val ctx = LocalContext.current
-    val s = ctx.graph.settings
-    val nav = LocalNav.current
-    Page("Backup") {
-        GroupHeader("When")
-        CardGroup {
-            Toggle("Back up over mobile data", "Off: backups wait for Wi-Fi.", s.backupMobileData) {
-                s.backupMobileData = it
-                Scheduler.reschedule(ctx)
-            }
-            Toggle("Only while charging", "Saves battery during big first backups. Back up now still runs any time.", s.backupChargingOnly) {
-                s.backupChargingOnly = it
-                Scheduler.reschedule(ctx)
-            }
-            DropdownRow("Also check for new photos every", intervals, s.backupEveryMinutes.toString()) {
-                s.backupEveryMinutes = it.toInt()
-                Scheduler.ensure(ctx)
-            }
-        }
-        Hint(
-            "New photos back up a minute or two after you take them, and anything waiting starts as soon as " +
-                (if (s.backupMobileData) "the phone is online" else "Wi-Fi connects") +
-                (if (s.backupChargingOnly) " and the phone charges" else "") + ". The check catches anything missed.",
-        )
-        GroupHeader("What")
-        CardGroup {
-            NavRow(Icons.Outlined.CloudSync, "Backup status", "What's backed up, what's waiting, and why") { nav.navigate("backup") }
-            NavRow(Icons.Outlined.Folder, "Phone folders", foldersSummary(s)) { nav.navigate("phone-folders") }
-            NavRow(Icons.Outlined.BatteryChargingFull, "Battery checklist", "Keep your phone from stopping backups") { nav.navigate("battery") }
-        }
     }
 }
 

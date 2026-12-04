@@ -150,6 +150,11 @@ import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import io.github.rockenrooster.cloudform.work.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.Toggle
+import io.github.rockenrooster.cloudform.ui.DropdownRow
+import io.github.rockenrooster.cloudform.ui.NavRow
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.ui.semantics.heading
 
 /** What the backup is doing right now: one source for every screen (BackupRunner.headline). */
 @Composable
@@ -318,38 +323,55 @@ fun BackupStatusScreen() {
                 )
             }
 
-            Text("Settings", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = Tokens.Space.sm))
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) { Column {
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Folder, null) },
-                    headlineContent = { Text("Phone folders") },
-                    supportingContent = { Text(foldersSummary(s)) },
-                    modifier = Modifier.clickable { nav.navigate("phone-folders") },
-                )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Tune, null) },
-                    headlineContent = { Text("When to back up") },
-                    supportingContent = {
-                        Text((if (s.backupMobileData) "Wi-Fi or mobile data" else "Wi-Fi only") + (if (s.backupChargingOnly) " · only while charging" else " · any battery level"))
-                    },
-                    modifier = Modifier.clickable { nav.navigate("settings/backup") },
-                )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.BatteryAlert, null) },
-                    headlineContent = { Text("Battery checklist") },
-                    supportingContent = { Text(if (isBatteryExempt(ctx)) "Background use allowed" else "Background use is limited: backups may stall") },
-                    modifier = Modifier.clickable { nav.navigate("battery") },
-                )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.PhoneAndroid, null) },
-                    headlineContent = { Text("On this phone") },
-                    supportingContent = { Text("See what's backed up, and free up space") },
-                    modifier = Modifier.clickable { nav.navigate("phone") },
-                )
-            } }
+            // When it runs (what was Settings → Backup), then what it takes.
+            Section("When")
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = Tokens.Space.xs)) {
+                    Toggle("Back up over mobile data", "Off: backups wait for Wi-Fi.", s.backupMobileData) {
+                        s.backupMobileData = it
+                        Scheduler.reschedule(ctx)
+                    }
+                    Toggle("Only while charging", "Saves battery during big first backups. Back up now still runs any time.", s.backupChargingOnly) {
+                        s.backupChargingOnly = it
+                        Scheduler.reschedule(ctx)
+                    }
+                    DropdownRow("Also check for new photos every", backupIntervals, s.backupEveryMinutes.toString()) {
+                        s.backupEveryMinutes = it.toInt()
+                        Scheduler.ensure(ctx)
+                    }
+                }
+            }
+            Text(
+                "New photos back up a minute or two after you take them, and anything waiting starts as soon as " +
+                    (if (s.backupMobileData) "the phone is online" else "Wi-Fi connects") +
+                    (if (s.backupChargingOnly) " and the phone charges" else "") + ". The check catches anything missed.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Section("What")
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = Tokens.Space.xs)) {
+                    NavRow(Icons.Outlined.Folder, "Phone folders", foldersSummary(s)) { nav.navigate("phone-folders") }
+                    NavRow(
+                        Icons.Outlined.BatteryChargingFull, "Battery checklist",
+                        if (isBatteryExempt(ctx)) "Background use allowed" else "Background use is limited: backups may stall",
+                    ) { nav.navigate("battery") }
+                }
+            }
             Box(Modifier.navigationBarsPadding().padding(bottom = Tokens.Space.lg))
         }
     }
+}
+
+/** How often the safety-net check runs, between the instant triggers (new photo, Wi-Fi back). */
+internal val backupIntervals = listOf("15" to "15 minutes", "60" to "1 hour", "120" to "2 hours", "360" to "6 hours", "1440" to "1 day")
+
+/** A group's name on the Backup screen. */
+@Composable
+private fun Section(title: String) {
+    Text(
+        title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = Tokens.Space.sm).semantics { heading() },
+    )
 }
 
 /** One number that matters, big, with what it counts under it. */
