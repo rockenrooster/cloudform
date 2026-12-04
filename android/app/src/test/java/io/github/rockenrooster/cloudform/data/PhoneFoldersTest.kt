@@ -74,6 +74,32 @@ class PhoneFoldersTest {
         assertFalse(goes(dir))
     }
 
+    private fun picked(lib: Long?, dir: String = "Docs", uri: String = "tree") = PhoneFolders.Picked(uri, "Docs", lib, "Family files", dir)
+
+    @Test
+    fun theRecordStaysOnlyForTheSamePlace() {
+        assertTrue(PhoneFolders.samePlace(picked(1), 1, "Docs"))
+        // Somewhere else, stopped, or kept backed up for the first time: the record starts over.
+        assertFalse(PhoneFolders.samePlace(picked(1), 1, "Papers"))
+        assertFalse(PhoneFolders.samePlace(picked(1), 2, "Docs"))
+        assertFalse(PhoneFolders.samePlace(picked(1), null, ""))
+        assertFalse(PhoneFolders.samePlace(picked(null, ""), 1, "Docs"))
+        assertFalse(PhoneFolders.samePlace(null, 1, "Docs"))
+    }
+
+    @Test
+    fun onlyFilesThatWentWhereTheirFolderBacksUpNowCountAsSent() {
+        fun done(doc: String, lib: Long = 1, dir: String = "Docs", folder: String = "tree") = FileUploads.Item(
+            doc, "content://docs/$doc", "$doc.txt", 10, lib, dir, state = FileUploads.State.Done, origin = FileUploads.Origin(folder, doc, "10:100"),
+        )
+        val folders = listOf(picked(1), picked(null, "", uri = "stopped"))
+        val sent = PhoneFolders.sentHere(
+            listOf(done("here"), done("sub", dir = "Docs/Taxes"), done("old", dir = "Old"), done("lib2", lib = 2), done("stopped", folder = "stopped"), done("gone", folder = "gone")),
+            folders,
+        )
+        assertEquals(listOf("here", "sub"), sent.map { it.doc })
+    }
+
     @Test
     fun theStampIsSizeAndTime() {
         assertEquals("10:100", PhoneFolders.stamp(file("a")))

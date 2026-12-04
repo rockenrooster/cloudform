@@ -135,23 +135,46 @@ object FileUploads {
     }
 
     /**
-     * What the list knows of a phone folder's files: those still to go ([waiting]: document ids of
-     * the waiting, sending and failed), and those that went ([sent]).
+     * What the list knows of a phone folder's files: those still to go where it backs up to ([waiting]:
+     * document ids of the waiting, sending and failed), and those that went ([sent]).
      */
     class FolderFiles(val waiting: Set<String>, val sent: Set<Went>)
 
     /** A folder file that went: the document, how it was then (its stamp), and where to on the PC. */
     data class Went(val doc: String, val stamp: String, val lib: Long, val dir: String)
 
-    /** Phone folder [folder]'s files as the list has them now. */
-    fun fromFolder(folder: String): FolderFiles = folderFiles(_items.value, folder)
+    /** Phone folder [folder]'s files as the list has them now; it backs up into [dir] of library [lib]. */
+    fun fromFolder(folder: String, lib: Long, dir: String): FolderFiles = folderFiles(_items.value, folder, lib, dir)
 
-    internal fun folderFiles(items: List<Item>, folder: String): FolderFiles {
+    internal fun folderFiles(items: List<Item>, folder: String, lib: Long, dir: String): FolderFiles {
         val (done, toGo) = items.filter { it.origin?.folder == folder }.partition { it.state == State.Done }
         return FolderFiles(
-            waiting = toGo.mapNotNull { it.origin?.doc }.toSet(),
+            // One still being sent to where the folder backed up to before goes to the new place too.
+            waiting = toGo.filter { goesInto(it, lib, dir) }.mapNotNull { it.origin?.doc }.toSet(),
             sent = done.mapNotNull { item -> item.origin?.let { Went(it.doc, it.stamp, item.lib, item.dir) } }.toSet(),
         )
+    }
+
+    /** Whether [item] goes into [dir] of library [lib], or into a folder in it. */
+    internal fun goesInto(item: Item, lib: Long, dir: String): Boolean =
+        item.lib == lib && (dir.isEmpty() || item.dir == dir || item.dir.startsWith("$dir/"))
+
+    /**
+     * Phone folder [folder]'s files waiting to go (or that failed) to a place it doesn't back up to
+     * any more: it backs up into [dir] of library [lib] now. One being sent finishes where it was going.
+     */
+    internal fun misplaced(items: List<Item>, folder: String, lib: Long, dir: String): List<Item> =
+        items.filter { it.origin?.folder == folder && (it.state == State.Queued || it.state == State.Failed) && !goesInto(it, lib, dir) }
+
+    /** Takes [misplaced] files off the list: the folder's pass then queues them for where it backs up now. */
+    fun dropMisplaced(ctx: Context, folder: String, lib: Long, dir: String): Int {
+        load(ctx)
+        val gone = misplaced(_items.value, folder, lib, dir)
+        if (gone.isEmpty()) return 0
+        gone.forEach { dropCopy(ctx, it) }
+        _items.update { it - gone.toSet() }
+        save(ctx)
+        return gone.size
     }
 
     fun retry(ctx: Context, id: String) {
@@ -232,10 +255,12 @@ object FileUploads {
         var tried = 0
         var sent = 0
         // Folder files count as sent in their folder only now that they are: in batches, and at the end.
-        val arrived = mutableListOf<Origin>()
+        // And only where the folder backs up to now (one that went on to the old place after "Back up
+        // somewhere else" goes again, to the new one).
+        val arrived = mutableListOf<Item>()
         fun record() {
             if (arrived.isEmpty()) return
-            PhoneFolders.markSent(ctx, arrived.toList())
+            PhoneFolders.keepSent(ctx, arrived.toList())
             arrived.clear()
         }
         try {
@@ -249,8 +274,8 @@ object FileUploads {
                     update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
                     dropCopy(ctx, next)
                     sent++
-                    next.origin?.let {
-                        arrived += it
+                    if (next.origin != null) {
+                        arrived += next
                         if (arrived.size >= 25) record()
                     }
                 } catch (e: CancellationException) {

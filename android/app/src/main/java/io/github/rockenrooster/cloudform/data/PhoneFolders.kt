@@ -73,11 +73,19 @@ object PhoneFolders {
         }
     }
 
-    /** Keeps [uri] backed up into [dir] in library [lib] (null stops it). */
+    /**
+     * Keeps [uri] backed up into [dir] in library [lib] (null stops it). The folder's record of what
+     * went is about one place: stopped, or backing up somewhere else now, it starts over, so the
+     * whole folder goes to the new place.
+     */
     fun setBackup(ctx: Context, uri: String, lib: Long?, libName: String, dir: String) = synchronized(records) {
+        val before = all(ctx).firstOrNull { it.uri == uri }
         save(ctx, all(ctx).map { if (it.uri == uri) it.copy(lib = lib, libName = libName, dir = dir) else it })
-        if (lib == null) manifest(ctx, uri).delete()
+        if (!samePlace(before, lib, dir)) manifest(ctx, uri).delete()
     }
+
+    /** Whether a folder that backed up as [before] still backs up to the same place, into [dir] of [lib]. */
+    internal fun samePlace(before: Picked?, lib: Long?, dir: String): Boolean = lib != null && before?.lib == lib && before.dir == dir
 
     fun rootId(tree: Uri): String = DocumentsContract.getTreeDocumentId(tree)
 
@@ -134,12 +142,14 @@ object PhoneFolders {
     /**
      * Queues the new and changed files of every backed-up folder (a changed file goes up as a new
      * copy; nothing on the PC is replaced or deleted). A file counts as sent only once its upload
-     * is done ([markSent]), so one cancelled or failed goes again with the next pass. Returns how
-     * many it queued.
+     * is done ([keepSent]), so one cancelled or failed goes again with the next pass. Files still
+     * waiting to go where a folder backed up to before go where it backs up now. Returns how many
+     * it queued.
      *
-     * The PC keeps every copy it's sent, so nothing may go twice. The folder's record is written in
-     * batches while files go up, and a pass can run meanwhile (or after the app was stopped
-     * mid-run): what the upload list shows as sent to the same place counts as much as the record.
+     * Nothing goes twice: the PC knows a file sent again, but only once it has come all the way.
+     * The folder's record is written in batches while files go up, and a pass can run meanwhile (or
+     * after the app was stopped mid-run): what the upload list shows as sent to the same place
+     * counts as much as the record.
      */
     fun queueChanges(ctx: Context): Int = synchronized(passes) {
         FileUploads.load(ctx)
@@ -147,8 +157,10 @@ object PhoneFolders {
         for (p in all(ctx)) {
             val lib = p.lib ?: continue
             val tree = Uri.parse(p.uri)
+            // Files still waiting to go where the folder backed up to before go where it backs up now.
+            FileUploads.dropMisplaced(ctx, p.uri, lib, p.dir)
             // The list before the record: a sent file leaves the list only once the record has it.
-            val listed = FileUploads.fromFolder(p.uri)
+            val listed = FileUploads.fromFolder(p.uri, lib, p.dir)
             val sent = readManifest(manifest(ctx, p.uri))
             val batch = mutableListOf<Triple<String, Triple<Uri, String, Long>, FileUploads.Origin>>() // dir on the PC, file, origin
             fun walk(id: String, rel: String, depth: Int) {
@@ -175,7 +187,7 @@ object PhoneFolders {
     }
 
     /** These folder files arrived on the PC: they count as sent (in folders still kept backed up). */
-    fun markSent(ctx: Context, arrived: List<FileUploads.Origin>) {
+    private fun markSent(ctx: Context, arrived: List<FileUploads.Origin>) {
         if (arrived.isEmpty()) return
         synchronized(records) {
             val kept = all(ctx).filter { it.lib != null }.map { it.uri }.toSet()
@@ -191,16 +203,22 @@ object PhoneFolders {
     }
 
     /**
-     * Finished uploads are leaving the upload list: from here on their folders' records are all that
-     * keeps them from going again, so they're written there now (the sender writes in batches, and
-     * the app can be stopped before it has). Only those that went where their folder backs up to now.
+     * These folder files are sent: their folders' records get them. The sender calls this in batches
+     * while it sends, and "Clear finished" before they leave the list (from then on the record is all
+     * that keeps them from going again). Only those that went where their folder backs up to now.
      */
     fun keepSent(ctx: Context, done: List<FileUploads.Item>) {
-        val kept = all(ctx).filter { it.lib != null }.associateBy { it.uri }
-        markSent(ctx, done.mapNotNull { item ->
+        if (done.isEmpty()) return
+        synchronized(records) { markSent(ctx, sentHere(done, all(ctx))) }
+    }
+
+    /** Of [done], the files that went where their folder (in [folders]) backs up to now. */
+    internal fun sentHere(done: List<FileUploads.Item>, folders: List<Picked>): List<FileUploads.Origin> {
+        val kept = folders.filter { it.lib != null }.associateBy { it.uri }
+        return done.mapNotNull { item ->
             val p = kept[item.origin?.folder] ?: return@mapNotNull null
-            item.origin.takeIf { item.lib == p.lib && (item.dir == p.dir || item.dir.startsWith("${p.dir}/")) }
-        })
+            item.origin.takeIf { FileUploads.goesInto(item, p.lib!!, p.dir) }
+        }
     }
 
     /**
