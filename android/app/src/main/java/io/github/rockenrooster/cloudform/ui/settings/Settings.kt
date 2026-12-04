@@ -90,14 +90,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import io.github.rockenrooster.cloudform.ui.IconLabel
+import io.github.rockenrooster.cloudform.ui.NavRow
+import io.github.rockenrooster.cloudform.ui.Toggle
+import io.github.rockenrooster.cloudform.ui.DropdownRow
+import io.github.rockenrooster.cloudform.ui.labelOf
 
 private val intervals = listOf("15" to "15 minutes", "60" to "1 hour", "120" to "2 hours", "360" to "6 hours", "1440" to "1 day")
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
 private val themes = listOf("dark" to "Dark", "light" to "Light", "system" to "Like the phone")
-
-private fun labelOf(options: List<Pair<String, String>>, key: String) = options.firstOrNull { it.first == key }?.second ?: key
 
 /** A settings page: a title, back, and its groups, scrolling under a bar that tints once it does. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -468,58 +470,6 @@ private fun PcUpdates(check: Int) {
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
-}
-
-/** A row that opens another page: icon, name, what's set there now, and a chevron. */
-@Composable
-private fun NavRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(summary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-        modifier = Modifier.clickable(onClick = onClick),
-    )
-}
-
-@Composable
-private fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(body) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-        modifier = Modifier.clickable(role = Role.Switch) { onChange(!checked) },
-    )
-}
-
-/** One choice out of a few: the current one on the right; tapping the row opens the list. */
-@Composable
-private fun DropdownRow(title: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    ListItem(
-        headlineContent = { Text(title) },
-        trailingContent = {
-            Box {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(labelOf(options, value), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Icon(Icons.Filled.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
-                }
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    options.forEach { (key, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            trailingIcon = { if (key == value) Icon(Icons.Filled.Check, "In use") },
-                            onClick = {
-                                open = false
-                                onPick(key)
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        modifier = Modifier.clickable(role = Role.DropdownList) { open = true },
-    )
 }
 
 @Composable

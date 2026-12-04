@@ -104,6 +104,16 @@ import androidx.compose.material3.FilledTonalButton
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Switch
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.mutableStateOf
 
 /** Designed empty / error / offline state: icon, one-line title, plain-words body, optional action. */
 @Composable
@@ -307,6 +317,64 @@ fun PictureMark(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
         tint = tint,
     )
 }
+
+// --- rows shared by Account, Backup and the other settings pages -----------------------
+
+/** A row that opens another page: icon, name, what's set there now, and a chevron. */
+@Composable
+fun NavRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(summary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+/** A setting that's on or off: the whole row flips it. */
+@Composable
+fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(body) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
+        modifier = Modifier.clickable(role = Role.Switch) { onChange(!checked) },
+    )
+}
+
+/** One choice out of a few: the current one on the right; tapping the row opens the list. */
+@Composable
+fun DropdownRow(title: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text(title) },
+        trailingContent = {
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(labelOf(options, value), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Filled.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    options.forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            trailingIcon = { if (key == value) Icon(Icons.Filled.Check, "In use") },
+                            onClick = {
+                                open = false
+                                onPick(key)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        modifier = Modifier.clickable(role = Role.DropdownList) { open = true },
+    )
+}
+
+/** The label of [key] among [options] (key → label), or the key itself. */
+fun labelOf(options: List<Pair<String, String>>, key: String) = options.firstOrNull { it.first == key }?.second ?: key
 
 /** A button's icon and words, sized and spaced the way Material spaces them (no leading spaces in the words). */
 @Composable
