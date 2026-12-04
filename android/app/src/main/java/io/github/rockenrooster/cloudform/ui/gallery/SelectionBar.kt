@@ -131,6 +131,12 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
                 val g = ctx.graph
                 val server = g.session.serverUrl ?: return@launch
                 val items = withContext(Dispatchers.IO) { picked.mapNotNull { runCatching { g.core.item(it) }.getOrNull() } }
+                if (items.isEmpty()) {
+                    // Picked where the PC answers (a search, say) before the phone's own listing has them:
+                    // nothing to save from yet. They stay picked for the next try.
+                    snack.show("This phone's copy of your library doesn't have ${if (picked.size == 1) "it" else "these"} yet. Pull down on Photos to refresh, then try again.")
+                    return@launch
+                }
                 Downloads.save(ctx, items.map { PcFile(originalUrl(server, it.uid), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
                 selection.clear()
             }
