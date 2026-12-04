@@ -270,7 +270,7 @@ impl Engine<'_> {
                 {
                     Ok(s) => break s.offset,
                     Err(e) if e.is(codes::OFFSET_MISMATCH) => {
-                        let server = e_offset(&e).ok_or(e)?;
+                        let server = e.server_offset().ok_or(e)?;
                         break server;
                     }
                     Err(CoreError::Network(m)) if attempt < NETWORK_RETRIES => {
@@ -316,15 +316,6 @@ impl Engine<'_> {
 
 fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(500 * 2u64.pow(attempt.min(6)))
-}
-
-fn e_offset(e: &CoreError) -> Option<u64> {
-    match e {
-        CoreError::Api {
-            detail: Some(d), ..
-        } => d.get("offset").and_then(|v| v.as_u64()),
-        _ => None,
-    }
 }
 
 async fn read_at(

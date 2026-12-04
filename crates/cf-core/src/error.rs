@@ -51,6 +51,18 @@ impl CoreError {
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, CoreError::Api { status: 401, .. })
     }
+
+    /// An upload chunk sent from the wrong place: where the server really is.
+    pub fn server_offset(&self) -> Option<u64> {
+        match self {
+            CoreError::Api {
+                code,
+                detail: Some(d),
+                ..
+            } if code == codes::OFFSET_MISMATCH => d.get("offset").and_then(|v| v.as_u64()),
+            _ => None,
+        }
+    }
 }
 
 impl From<std::io::Error> for CoreError {

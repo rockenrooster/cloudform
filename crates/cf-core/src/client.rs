@@ -370,6 +370,18 @@ impl Client {
         .await
     }
 
+    /// A POST whose answer only matters for being a yes.
+    async fn post_unit<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        self.exec(
+            Method::POST,
+            path,
+            &Payload::Json(serde_json::to_value(body)?),
+            Duration::from_secs(60),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn post_empty(&self, path: &str) -> Result<()> {
         self.exec(Method::POST, path, &Payload::None, Duration::from_secs(60))
             .await
@@ -575,6 +587,137 @@ impl Client {
     pub async fn dismiss_alert(&self, id: i64) -> Result<()> {
         self.post_empty(&format!("/api/v1/alerts/{id}/dismiss"))
             .await
+    }
+
+    // --- Files: any library, folder by folder ----------------------------------
+
+    /// A folder in a library: its subfolders and files, as the PC has them now.
+    pub async fn files(&self, library_id: i64, path: &str) -> Result<FileListing> {
+        self.get(&format!(
+            "/api/v1/files?library_id={library_id}&path={}",
+            url_escape(path)
+        ))
+        .await
+    }
+
+    pub async fn make_folder(&self, req: &MkdirRequest) -> Result<()> {
+        self.post_unit("/api/v1/files/mkdir", req).await
+    }
+
+    pub async fn rename_file(&self, req: &RenameRequest) -> Result<()> {
+        self.post_unit("/api/v1/files/rename", req).await
+    }
+
+    pub async fn move_files(&self, req: &MoveRequest) -> Result<()> {
+        self.post_unit("/api/v1/files/move", req).await
+    }
+
+    /// Moves files to the Trash (from a phone, only what this account added); `dry_run` only says
+    /// which of them it may not.
+    pub async fn delete_files(&self, req: &DeleteRequest) -> Result<DeleteResult> {
+        self.post("/api/v1/files/delete", req).await
+    }
+
+    /// Streams a file of a library to `dest`, written to `dest` + `.part` first so a half file is
+    /// never taken for a whole one.
+    pub async fn download_file(
+        &self,
+        library_id: i64,
+        path: &str,
+        dest: &Path,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<()> {
+        let url = format!(
+            "/api/v1/files/download?library_id={library_id}&path={}",
+            url_escape(path)
+        );
+        // A big video over a slow link can take hours: no real limit on the whole; the client's
+        // read timeout ends one that stalls.
+        let mut resp = self
+            .exec(
+                Method::GET,
+                &url,
+                &Payload::None,
+                Duration::from_secs(24 * 3600),
+            )
+            .await?;
+        let total = resp.content_length();
+        if let Some(dir) = dest.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let mut part = dest.as_os_str().to_owned();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        let mut file = tokio::fs::File::create(&part).await?;
+        let mut done = 0u64;
+        while let Some(chunk) = resp.chunk().await? {
+            file.write_all(&chunk).await?;
+            done += chunk.len() as u64;
+            progress(done, total);
+        }
+        file.flush().await?;
+        drop(file);
+        let _ = tokio::fs::remove_file(dest).await;
+        tokio::fs::rename(&part, dest).await?;
+        Ok(())
+    }
+
+    /// Starts sending a file from the phone into a folder (chunks and commit like backups).
+    pub async fn file_upload_start(&self, start: &FileUploadStart) -> Result<UploadState> {
+        self.post("/api/v1/files/uploads", start).await
+    }
+
+    /// Sends one chunk; returns where the server is now. A chunk from the wrong place isn't an
+    /// error: the answer is where the server really is, to go on from.
+    pub async fn file_upload_chunk(
+        &self,
+        upload_id: &str,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> Result<u64> {
+        let path = format!(
+            "/api/v1/files/uploads/{}?offset={offset}",
+            url_escape(upload_id)
+        );
+        match self
+            .call::<UploadState>(
+                Method::PUT,
+                &path,
+                Payload::Bytes(bytes.into()),
+                Duration::from_secs(300),
+            )
+            .await
+        {
+            Ok(s) => Ok(s.offset),
+            Err(e) => e.server_offset().ok_or(e),
+        }
+    }
+
+    /// Finishes a file upload: where it landed (a name already taken gets a new one).
+    pub async fn file_upload_commit(&self, upload_id: &str) -> Result<FileUploadDone> {
+        let path = format!("/api/v1/files/uploads/{}/commit", url_escape(upload_id));
+        self.call(Method::POST, &path, Payload::None, Duration::from_secs(600))
+            .await
+    }
+
+    // --- casting ------------------------------------------------------------
+
+    /// A key the TV reads this phone's photos and videos with while it casts (`?cast=` on their
+    /// URLs), and when it stops working.
+    pub async fn cast_key(&self) -> Result<CastKey> {
+        self.post("/api/v1/cast", &serde_json::json!({})).await
+    }
+
+    /// Stopped casting: the keys stop working now.
+    pub async fn end_cast(&self) -> Result<()> {
+        self.exec(
+            Method::DELETE,
+            "/api/v1/cast",
+            &Payload::None,
+            Duration::from_secs(60),
+        )
+        .await
+        .map(|_| ())
     }
 
     // --- app updates --------------------------------------------------------
@@ -792,6 +935,203 @@ mod tests {
         );
         assert_eq!((a, b, d), (None, None, None));
         assert_eq!(asked.load(Ordering::Relaxed), 1, "asked once for all three");
+    }
+
+    /// A server that answers each request with `reply(request)`: a status and a body. Keeps
+    /// every request it was sent (head and body).
+    async fn scripted(reply: fn(&str) -> (u16, Vec<u8>)) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = listener.accept().await {
+                // One request: its head, then as much body as it says.
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..end]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                log.lock().unwrap().push(text.clone());
+                let (status, body) = reply(&text);
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            }
+        });
+        (url, seen)
+    }
+
+    fn json(status: u16, body: &str) -> (u16, Vec<u8>) {
+        (status, body.as_bytes().to_vec())
+    }
+
+    #[tokio::test]
+    async fn files_are_listed_and_changed() {
+        let (url, seen) = scripted(|req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("GET /api/v1/files?library_id=2&path=Trip%20One ") {
+                json(200, r#"{"library_id":2,"path":"Trip One","writable":true,"entries":[
+                    {"name":"Day 1","is_dir":true,"size":0,"modified_at":5,"uid":null,"thumb_v":null,"items":3},
+                    {"name":"b.jpg","is_dir":false,"size":20,"modified_at":6,"uid":null,"thumb_v":null}]}"#)
+            } else if line.starts_with("POST /api/v1/files/delete ") && req.contains(r#""dry_run":true"#) {
+                json(200, r#"{"trash_ids":[],"refused":["Trip One/b.jpg"]}"#)
+            } else if line.starts_with("POST /api/v1/files/delete ") {
+                json(200, r#"{"trash_ids":[7]}"#)
+            } else if line.starts_with("POST /api/v1/files/mkdir ") {
+                json(200, "{}")
+            } else {
+                json(404, r#"{"error":"not_found","message":"No such thing."}"#)
+            }
+        })
+        .await;
+        let c = Client::new(&url, Some("t".into())).unwrap();
+        let l = c.files(2, "Trip One").await.unwrap();
+        assert!(l.writable);
+        assert_eq!(l.entries.len(), 2);
+        assert_eq!(l.entries[0].items, Some(3));
+        assert_eq!(l.entries[1].items, None);
+        c.make_folder(&MkdirRequest {
+            library_id: 2,
+            path: "Trip One".into(),
+            name: "Day 2".into(),
+        })
+        .await
+        .unwrap();
+        let ask = DeleteRequest {
+            library_id: 2,
+            paths: vec!["Trip One/b.jpg".into()],
+            dry_run: true,
+        };
+        assert_eq!(
+            c.delete_files(&ask).await.unwrap().refused,
+            vec!["Trip One/b.jpg".to_string()]
+        );
+        let done = c
+            .delete_files(&DeleteRequest {
+                dry_run: false,
+                ..ask
+            })
+            .await
+            .unwrap();
+        assert_eq!(done.trash_ids, vec![7]);
+        // The server's own words come back for a refusal.
+        let e = c
+            .rename_file(&RenameRequest {
+                library_id: 2,
+                path: "x".into(),
+                new_name: "y".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "No such thing.");
+        let log = seen.lock().unwrap();
+        assert!(
+            log.iter().any(|r| r.contains(r#""name":"Day 2""#)),
+            "mkdir sent its name"
+        );
+        assert!(
+            log.iter()
+                .all(|r| r.to_lowercase().contains("authorization: bearer t"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_lands_whole() {
+        let (url, _) = scripted(|req| {
+            if req.starts_with("GET /api/v1/files/download?library_id=1&path=a%20b.bin ") {
+                (200, (0..100_000u32).map(|i| (i % 251) as u8).collect())
+            } else {
+                json(404, r#"{"error":"not_found","message":"No such file."}"#)
+            }
+        })
+        .await;
+        let c = Client::new(&url, Some("t".into())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sub").join("a b.bin");
+        let mut last = (0, None);
+        c.download_file(1, "a b.bin", &dest, |d, t| last = (d, t))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap().len(), 100_000);
+        assert_eq!(last, (100_000, Some(100_000)));
+        assert!(!dir.path().join("sub").join("a b.bin.part").exists());
+        assert!(
+            c.download_file(1, "gone", &dir.path().join("gone"), |_, _| {})
+                .await
+                .is_err()
+        );
+        assert!(!dir.path().join("gone").exists());
+    }
+
+    #[tokio::test]
+    async fn an_upload_chunk_sent_from_the_wrong_place_goes_on_from_the_server() {
+        let (url, _) = scripted(|req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.contains("?offset=10 ") {
+                json(
+                    409,
+                    r#"{"error":"offset_mismatch","message":"Wrong place.","detail":{"offset":4}}"#,
+                )
+            } else if line.contains("?offset=4 ") {
+                json(200, r#"{"upload_id":"u 1","offset":8,"chunk_size":8}"#)
+            } else if line.starts_with("POST /api/v1/files/uploads/u%201/commit ") {
+                json(200, r#"{"library_id":2,"path":"Trip/a (1).jpg"}"#)
+            } else {
+                json(
+                    403,
+                    r#"{"error":"read_only","message":"This library is read-only."}"#,
+                )
+            }
+        })
+        .await;
+        let c = Client::new(&url, Some("t".into())).unwrap();
+        assert_eq!(c.file_upload_chunk("u 1", 10, vec![1; 4]).await.unwrap(), 4);
+        assert_eq!(c.file_upload_chunk("u 1", 4, vec![1; 4]).await.unwrap(), 8);
+        assert!(c.file_upload_chunk("u 1", 99, vec![1; 4]).await.is_err());
+        assert_eq!(
+            c.file_upload_commit("u 1").await.unwrap().path,
+            "Trip/a (1).jpg"
+        );
+    }
+
+    #[tokio::test]
+    async fn casting_gets_a_key_and_ends_it() {
+        let (url, seen) = scripted(|req| {
+            if req.starts_with("POST /api/v1/cast ") {
+                json(200, r#"{"key":"k1","expires_at":86400}"#)
+            } else if req.starts_with("DELETE /api/v1/cast ") {
+                (204, Vec::new())
+            } else {
+                json(404, r#"{"error":"not_found","message":"No."}"#)
+            }
+        })
+        .await;
+        let c = Client::new(&url, Some("t".into())).unwrap();
+        let k = c.cast_key().await.unwrap();
+        assert_eq!((k.key.as_str(), k.expires_at), ("k1", 86400));
+        c.end_cast().await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     #[test]

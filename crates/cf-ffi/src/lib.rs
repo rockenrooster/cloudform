@@ -24,8 +24,13 @@ pub enum FfiError {
     /// Backups are paused by something on the PC (drive missing, disk full).
     #[error("{reason}")]
     Paused { code: String, reason: String },
+    /// The server said no: its code, the HTTP status (500s and 429: try again later) and its words.
     #[error("{reason}")]
-    Server { code: String, reason: String },
+    Server {
+        code: String,
+        status: u16,
+        reason: String,
+    },
     #[error("{reason}")]
     Other { reason: String },
 }
@@ -45,7 +50,11 @@ impl From<CoreError> for FfiError {
         match e {
             CoreError::NotPaired => FfiError::NotPaired { reason },
             CoreError::Network(_) => FfiError::Network { reason },
-            CoreError::Api { code, .. } => FfiError::Server { code, reason },
+            CoreError::Api { code, status, .. } => FfiError::Server {
+                code,
+                status,
+                reason,
+            },
             _ => FfiError::Other { reason },
         }
     }
@@ -536,6 +545,45 @@ impl From<p::AlbumSummary> for Album {
             owner: a.owner,
         }
     }
+}
+
+/// A subfolder or a file in a library folder, as the PC lists it (the Files tab).
+#[derive(uniffi::Record, Clone, PartialEq)]
+pub struct CloudEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified_at: i64,
+    /// A photo or video the gallery knows.
+    #[uniffi(default = None)]
+    pub uid: Option<String>,
+    #[uniffi(default = None)]
+    pub thumb_v: Option<i64>,
+    /// A folder: how many things are directly in it (counted up to 10,000).
+    #[uniffi(default = None)]
+    pub items: Option<i32>,
+}
+
+#[derive(uniffi::Record)]
+pub struct CloudListing {
+    pub library_id: i64,
+    pub path: String,
+    pub writable: bool,
+    pub entries: Vec<CloudEntry>,
+}
+
+/// A file upload started: its id, and where to send from.
+#[derive(uniffi::Record)]
+pub struct FileUpload {
+    pub upload_id: String,
+    pub offset: u64,
+}
+
+/// What a TV reads this phone's media with while it casts, and when it stops working.
+#[derive(uniffi::Record)]
+pub struct CastKey {
+    pub key: String,
+    pub expires_at: i64,
 }
 
 #[derive(uniffi::Record)]
@@ -1243,6 +1291,237 @@ impl CloudformCore {
     /// Installs the newest Cloudform on the PC now; it restarts in a moment (admins only).
     pub async fn server_update_install(&self) -> R<ServerUpdate> {
         Ok(self.core.client()?.server_update_install().await?.into())
+    }
+
+    // --- Files: any library, folder by folder ----------------------------------
+
+    /// A folder in a library, as the PC has it now.
+    pub async fn files(&self, library_id: i64, path: String) -> R<CloudListing> {
+        let l = self.core.client()?.files(library_id, &path).await?;
+        Ok(CloudListing {
+            library_id: l.library_id,
+            path: l.path,
+            writable: l.writable,
+            entries: l
+                .entries
+                .into_iter()
+                .map(|e| CloudEntry {
+                    name: e.name,
+                    is_dir: e.is_dir,
+                    size: e.size as i64,
+                    modified_at: e.modified_at,
+                    uid: e.uid,
+                    thumb_v: e.thumb_v.map(i64::from),
+                    items: e.items.map(|n| n as i32),
+                })
+                .collect(),
+        })
+    }
+
+    pub async fn make_folder(&self, library_id: i64, path: String, name: String) -> R<()> {
+        Ok(self
+            .core
+            .client()?
+            .make_folder(&p::MkdirRequest {
+                library_id,
+                path,
+                name,
+            })
+            .await?)
+    }
+
+    pub async fn rename_file(&self, library_id: i64, path: String, new_name: String) -> R<()> {
+        Ok(self
+            .core
+            .client()?
+            .rename_file(&p::RenameRequest {
+                library_id,
+                path,
+                new_name,
+            })
+            .await?)
+    }
+
+    pub async fn move_files(&self, library_id: i64, paths: Vec<String>, dest: String) -> R<()> {
+        Ok(self
+            .core
+            .client()?
+            .move_files(&p::MoveRequest {
+                library_id,
+                paths,
+                dest,
+            })
+            .await?)
+    }
+
+    /// Which of these this account may not delete (from a phone: only what it added).
+    pub async fn refused_deletes(&self, library_id: i64, paths: Vec<String>) -> R<Vec<String>> {
+        let r = self
+            .core
+            .client()?
+            .delete_files(&p::DeleteRequest {
+                library_id,
+                paths,
+                dry_run: true,
+            })
+            .await?;
+        Ok(r.refused)
+    }
+
+    /// Moves them to the Trash; the Trash entries made (restoring them is the undo).
+    pub async fn delete_files(&self, library_id: i64, paths: Vec<String>) -> R<Vec<i64>> {
+        let r = self
+            .core
+            .client()?
+            .delete_files(&p::DeleteRequest {
+                library_id,
+                paths,
+                dry_run: false,
+            })
+            .await?;
+        Ok(r.trash_ids)
+    }
+
+    /// A link to a file or a folder: its URL.
+    pub async fn link_file(&self, library_id: i64, path: String, is_dir: bool) -> R<String> {
+        let target = if is_dir {
+            p::ShareTarget::Folder {
+                library_id,
+                dir: path,
+            }
+        } else {
+            p::ShareTarget::File { library_id, path }
+        };
+        Ok(self
+            .core
+            .client()?
+            .create_share(&p::ShareCreate {
+                target,
+                title: None,
+                password: None,
+                expires_at: None,
+                allow_download: true,
+                show_location: false,
+                note: None,
+                max_bytes: None,
+                per_person: false,
+            })
+            .await?
+            .url)
+    }
+
+    /// An upload link into a folder (Request files): anyone with it sends files there without
+    /// seeing what's in it. Its URL.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_files(
+        &self,
+        library_id: i64,
+        dir: String,
+        title: String,
+        note: Option<String>,
+        expires_at: Option<i64>,
+        max_bytes: Option<u64>,
+        per_person: bool,
+        password: Option<String>,
+    ) -> R<String> {
+        Ok(self
+            .core
+            .client()?
+            .create_share(&p::ShareCreate {
+                target: p::ShareTarget::Drop { library_id, dir },
+                title: Some(title),
+                password,
+                expires_at,
+                allow_download: false,
+                show_location: false,
+                note,
+                max_bytes,
+                per_person,
+            })
+            .await?
+            .url)
+    }
+
+    /// Downloads a file of a library to `dest_path` (complete, or not there at all).
+    pub async fn download_file(
+        &self,
+        library_id: i64,
+        path: String,
+        dest_path: String,
+        listener: Arc<dyn DownloadListener>,
+    ) -> R<()> {
+        self.core
+            .client()?
+            .download_file(
+                library_id,
+                &path,
+                std::path::Path::new(&dest_path),
+                |d, t| listener.on_progress(d, t),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Starts sending a file into a folder.
+    pub async fn file_upload_start(
+        &self,
+        library_id: i64,
+        dir: String,
+        name: String,
+        size: u64,
+    ) -> R<FileUpload> {
+        let s = self
+            .core
+            .client()?
+            .file_upload_start(&p::FileUploadStart {
+                library_id,
+                dir,
+                name,
+                size,
+            })
+            .await?;
+        Ok(FileUpload {
+            upload_id: s.upload_id,
+            offset: s.offset,
+        })
+    }
+
+    /// Sends one chunk; where the server is now (from a chunk sent from the wrong place too).
+    pub async fn file_upload_chunk(
+        &self,
+        upload_id: String,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> R<u64> {
+        Ok(self
+            .core
+            .client()?
+            .file_upload_chunk(&upload_id, offset, bytes)
+            .await?)
+    }
+
+    /// Finishes a file upload: the path it landed at.
+    pub async fn file_upload_commit(&self, upload_id: String) -> R<String> {
+        Ok(self
+            .core
+            .client()?
+            .file_upload_commit(&upload_id)
+            .await?
+            .path)
+    }
+
+    /// A key for the TV to read media with while casting.
+    pub async fn cast_key(&self) -> R<CastKey> {
+        let k = self.core.client()?.cast_key().await?;
+        Ok(CastKey {
+            key: k.key,
+            expires_at: k.expires_at,
+        })
+    }
+
+    /// Stopped casting: the keys stop working now.
+    pub async fn end_cast(&self) -> R<()> {
+        Ok(self.core.client()?.end_cast().await?)
     }
 
     /// Downloads `url_path` to `dest_path` and checks the BLAKE3 before keeping it.
