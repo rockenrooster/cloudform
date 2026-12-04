@@ -116,7 +116,8 @@ object Downloads {
 
     private fun copy(ctx: Context, f: PcFile, to: Uri, onBytes: (Long, Long) -> Unit) {
         ctx.graph.http.newCall(Request.Builder().url(f.url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("It couldn't be fetched (error ${resp.code}).")
+            // A 401 is this phone signed out: the app's own client has asked the core, which takes it to pairing.
+            if (!resp.isSuccessful) error(if (resp.code == 401) SIGNED_OUT else "It couldn't be fetched (error ${resp.code}).")
             val body = resp.body ?: error("Nothing came.")
             val total = body.contentLength()
             var done = 0L

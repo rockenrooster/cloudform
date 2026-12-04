@@ -47,6 +47,7 @@ import androidx.core.content.FileProvider
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.core.ShareLink
+import io.github.rockenrooster.cloudform.data.SIGNED_OUT
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.text.Words
@@ -198,7 +199,7 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
         val f = File(dir, item.path.substringAfterLast('/').ifEmpty { item.uid })
         g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
             // Not an IOException: those all read as "Can't reach your PC", and the PC answered.
-            if (!r.isSuccessful) error("${Words.current.pcStart} couldn't send this file (error ${r.code}).")
+            if (!r.isSuccessful) error(if (r.code == 401) SIGNED_OUT else "${Words.current.pcStart} couldn't send this file (error ${r.code}).")
             r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
         }
         f

@@ -293,11 +293,14 @@ private object TokenCrypto {
     }
 }
 
+/** What's said when the PC refused this phone because it's signed out: by the core, or a request of the app's own (a 401). */
+const val SIGNED_OUT = "This phone isn't signed in any more. Pair it again."
+
 /** Plain-words message for an error from the core or the network. */
 fun Throwable.plain(): String = when (this) {
     is FfiException.Network, is java.io.IOException ->
         if (Words.current.admin) "Can't reach your PC. Check that it's on and this phone is online." else "Can't reach Cloud. Check that this phone is online."
-    is FfiException.Unauthorized -> "This phone isn't signed in any more. Pair it again."
+    is FfiException.Unauthorized -> SIGNED_OUT
     is FfiException.NotPaired -> "This phone isn't paired yet."
     is FfiException.Paused -> reason
     is FfiException.Server -> reason
