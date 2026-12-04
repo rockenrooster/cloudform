@@ -1,8 +1,10 @@
 package io.github.rockenrooster.cloudform.ui.theme
 
 import android.app.Activity
+import android.view.Window
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -138,6 +140,13 @@ enum class ThemeMode(val key: String, val label: String) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Windows with a full-screen viewer open over them right now: their bars' icons stay light, over its
+ * black, whatever the theme. The viewer sets them when it opens and puts the theme's own back when it
+ * closes; in between, whatever sets them again has to know (see [CloudformTheme]).
+ */
+internal val underViewer: MutableSet<Window> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
 @Composable
 fun CloudformTheme(mode: ThemeMode, content: @Composable () -> Unit) {
     val dark = when (mode) {
@@ -146,13 +155,18 @@ fun CloudformTheme(mode: ThemeMode, content: @Composable () -> Unit) {
         ThemeMode.Dark -> true
     }
     // Status and navigation bar icons follow the theme as it changes (the activity set them only once,
-    // so switching to Light in Settings left white icons on a white bar until a restart).
+    // so switching to Light in Settings left white icons on a white bar until a restart). And they're
+    // set again after every configuration change the activity handles itself (a rotation, the phone
+    // going dark, a new font size): on each of those androidx's edge-to-edge puts back the look it was
+    // given at start, which is the wrong one after a theme change, and always over an open photo.
     val view = LocalView.current
-    LaunchedEffect(dark) {
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(dark, configuration) {
         val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val darkIcons = !dark && window !in underViewer
         WindowCompat.getInsetsController(window, view).run {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+            isAppearanceLightStatusBars = darkIcons
+            isAppearanceLightNavigationBars = darkIcons
         }
     }
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {

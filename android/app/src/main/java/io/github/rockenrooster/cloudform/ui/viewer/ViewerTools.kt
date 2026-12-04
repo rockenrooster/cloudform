@@ -20,6 +20,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,8 +28,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -38,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.PcFile
+import io.github.rockenrooster.cloudform.ui.theme.underViewer
 
 /** A viewer's ⋮ at its top right. [open] is the viewer's own, so a playing video's bars wait while it's open. */
 @Composable
@@ -132,15 +136,19 @@ fun ViewerWindow(visible: Boolean) {
     // A viewer in a dialog has a window of its own; the photo viewer shares the activity's.
     val window = (view.parent as? DialogWindowProvider)?.window ?: view.context.activity()?.window ?: return
     val bars = remember(window) { WindowCompat.getInsetsController(window, view) }
+    // The app's own bars have dark icons on the light theme. As the theme is when the viewer closes,
+    // not as it was when it opened: the phone may have gone dark or light meanwhile.
+    val lightTheme by rememberUpdatedState(MaterialTheme.colorScheme.background.luminance() > 0.5f)
     DisposableEffect(bars) {
-        val light = bars.isAppearanceLightStatusBars to bars.isAppearanceLightNavigationBars
+        underViewer += window
         bars.isAppearanceLightStatusBars = false
         bars.isAppearanceLightNavigationBars = false
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
+            underViewer -= window
             bars.show(WindowInsetsCompat.Type.systemBars())
-            bars.isAppearanceLightStatusBars = light.first
-            bars.isAppearanceLightNavigationBars = light.second
+            bars.isAppearanceLightStatusBars = lightTheme
+            bars.isAppearanceLightNavigationBars = lightTheme
         }
     }
     LaunchedEffect(bars, visible) {
