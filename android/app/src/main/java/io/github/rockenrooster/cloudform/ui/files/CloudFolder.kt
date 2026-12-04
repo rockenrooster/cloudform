@@ -469,7 +469,8 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
         is FolderDialog.Delete -> DangerConfirm(
             title = if (d.entries.size == 1) "Move “${d.entries[0].name}” to the Trash?" else "Move ${plural(d.entries.size, "item")} to the Trash?",
-            text = "They go to the Trash. You can undo this right after, or restore them from the Trash for a while." +
+            text = (if (d.entries.size == 1) "It goes to the Trash. You can undo this right after, or restore it from the Trash for a while."
+            else "They go to the Trash. You can undo this right after, or restore them from the Trash for a while.") +
                 (if (d.entries.any { it.isDir }) " Folders go with everything inside them." else "") +
                 (if (d.entries.size < sel.size) " The others stay: from a phone you delete only what you added." else ""),
             confirm = "Move to Trash",

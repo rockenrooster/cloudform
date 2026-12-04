@@ -233,7 +233,7 @@ fun TrashScreen() {
                 stale()
                 StateMessage(
                     Icons.Outlined.Delete, "Trash is empty",
-                    "Photos you delete wait here, in Cloud, for a while, so you can put them back.",
+                    "Photos and files you delete wait here, in Cloud, for a while, so you can put them back.",
                 )
             }
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
