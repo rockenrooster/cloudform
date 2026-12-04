@@ -106,9 +106,11 @@ fun FormPreview() = BothThemes {
 @Sizes
 @Composable
 fun ActionBarPreview() = BothThemes {
+    // The photo bar's four: "Add to album" takes a second line when it can't fit on one.
     ActionBar {
         BarAction(Icons.Outlined.Share, "Share") {}
         BarAction(Icons.Outlined.Download, "Save") {}
+        BarAction(Icons.Outlined.LibraryAdd, "Add to album") {}
         BarAction(Icons.Outlined.Delete, "Delete", danger = true) {}
     }
 }

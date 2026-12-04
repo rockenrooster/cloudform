@@ -44,6 +44,13 @@ import androidx.compose.ui.Modifier.Node
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.Image
@@ -582,4 +589,42 @@ fun DangerConfirm(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * The name under an action's icon (the viewer's tiles, the selection bars): up to two lines,
+ * broken between words. A word too wide for its button even on a line of its own (a big font in a
+ * narrow tile: "Favorite" at twice the size) makes the name a little smaller instead of splitting
+ * it ("Favorit/e").
+ */
+@Composable
+fun ActionLabel(label: String, style: TextStyle, color: Color = Color.Unspecified) {
+    val fit = remember(style.fontSize) { WholeWords(style.fontSize) }
+    // A line height in em follows the size the name ends up at.
+    val shaped = remember(style) {
+        if (style.fontSize.isSp && style.lineHeight.isSp) style.copy(lineHeight = (style.lineHeight.value / style.fontSize.value).em) else style
+    }
+    Text(label, color = color, style = shaped, autoSize = fit, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+}
+
+/** [ActionLabel]'s sizing: [size] when every word stays whole, else the first step down that keeps them so (no smaller than 60%). */
+private class WholeWords(private val size: TextUnit) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        if (!size.isSp) return size
+        val least = size * 0.6f
+        var s = size
+        while (s > least) {
+            val r = performLayout(constraints, text, s)
+            val split = (0 until r.lineCount - 1).any { line ->
+                val end = r.getLineEnd(line)
+                end in 1 until text.length && !text[end - 1].isWhitespace() && !text[end].isWhitespace()
+            }
+            if (!split && !r.hasVisualOverflow) return s
+            s *= 0.9f
+        }
+        return least
+    }
+
+    override fun equals(other: Any?) = other is WholeWords && other.size == size
+    override fun hashCode() = size.hashCode()
 }

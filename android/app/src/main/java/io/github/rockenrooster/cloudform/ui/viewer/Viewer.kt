@@ -62,6 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
+import io.github.rockenrooster.cloudform.ui.ActionLabel
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -129,7 +130,6 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -571,7 +571,7 @@ fun RowScope.ChromeAction(icon: ImageVector, label: String, enabled: Boolean = t
     ) {
         // A favorite's heart is in the accent colour (the chrome is always dark).
         Icon(icon, null, Modifier.size(20.dp), tint = if (on == true && enabled) Tokens.Dark.accent else ink)
-        Text(label, color = ink, style = MaterialTheme.typography.labelSmall, maxLines = 2, textAlign = TextAlign.Center)
+        ActionLabel(label, MaterialTheme.typography.labelSmall, ink)
     }
 }
 

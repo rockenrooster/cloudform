@@ -10,6 +10,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,9 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rockenrooster.cloudform.ui.LocalChrome
+import io.github.rockenrooster.cloudform.ui.ActionLabel
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
@@ -151,7 +154,9 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
 fun ActionBar(content: @Composable RowScope.() -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs),
+            // One height for all: a name that needs a second line makes every button that tall.
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs)
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
             content = content,
         )
@@ -172,11 +177,16 @@ fun RowScope.BarAction(icon: ImageVector, label: String, danger: Boolean = false
         shape = MaterialTheme.shapes.large,
         color = Color.Transparent,
         contentColor = tint,
-        modifier = Modifier.weight(1f).height(60.dp),
+        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        // A little room inside, so a two-line name stays clear of the pressed light's edge.
+        Column(
+            Modifier.padding(Tokens.Space.xs),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
             Icon(icon, null, Modifier.size(24.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ActionLabel(label, MaterialTheme.typography.labelMedium)
         }
     }
 }
