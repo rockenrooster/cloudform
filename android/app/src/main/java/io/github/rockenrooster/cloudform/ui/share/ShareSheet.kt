@@ -88,7 +88,6 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
     var link by remember { mutableStateOf<ShareLink?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf<Pair<Int, Int>?>(null) } // done, of
     val snack = LocalSnack.current
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -186,38 +185,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                     IconLabel(Icons.AutoMirrored.Outlined.Send, "Send to other apps (full quality)")
                 }
             }
-            // The originals into this phone's own gallery, dated as taken (not for a whole album).
-            if (albumId == null && uids.isNotEmpty() && made == null) {
-                OutlinedButton(enabled = !busy, onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        try {
-                            val items = withContext(Dispatchers.IO) { uids.mapNotNull { runCatching { g.core.item(it) }.getOrNull() } }
-                            if (items.isEmpty()) throw IOException("This phone's copy of your library doesn't have these yet. Pull down on Photos to refresh, then try again.")
-                            val n = saveToPhone(ctx, items) { done -> saving = done to items.size }
-                            onDismiss()
-                            val where = if (items.all { it.isVideo }) "Movies/Cloudform" else if (items.none { it.isVideo }) "Pictures/Cloudform" else "Pictures and Movies/Cloudform"
-                            snack.show(if (n == items.size) "Saved ${plural(n, "item")} in $where" else "Saved $n of ${items.size} in $where")
-                        } catch (e: Exception) {
-                            error = e.plain()
-                        } finally {
-                            busy = false
-                            saving = null
-                        }
-                    }
-                }) {
-                    Icon(Icons.Outlined.Download, null)
-                    Text(if (uids.size == 1) "  Save to this phone" else "  Save ${uids.size} to this phone")
-                }
-            }
-            val sv = saving
-            if (sv != null) {
-                Text("Saving ${sv.first + 1} of ${sv.second}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LinearProgressIndicator(progress = { sv.first.toFloat() / sv.second.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-            } else if (busy) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = LocalExtraColors.current.danger) }
         }
     }
@@ -247,44 +215,6 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
  * one without a date shows as saved today). Phone folders back up only when picked, so these don't go
  * back to the PC on their own (and the PC would know them anyway).
  */
-private suspend fun saveToPhone(ctx: Context, items: List<MediaItem>, onProgress: (Int) -> Unit): Int {
-    val g = ctx.graph
-    val server = g.session.serverUrl ?: throw IOException("This phone isn't paired yet.")
-    var saved = 0
-    items.forEachIndexed { i, item ->
-        onProgress(i)
-        val ok = withContext(Dispatchers.IO) {
-            val video = item.isVideo
-            val r = ctx.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, item.path.substringAfterLast('/').ifEmpty { item.uid })
-                put(MediaStore.MediaColumns.MIME_TYPE, item.mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/Cloudform")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = r.insert(collection, values) ?: return@withContext false
-            try {
-                g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("Your PC couldn't send this file (error ${resp.code}).")
-                    val out = r.openOutputStream(uri) ?: throw IOException("This phone wouldn't take the file.")
-                    out.use { o -> resp.body!!.byteStream().use { it.copyTo(o) } }
-                }
-                r.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-                true
-            } catch (e: IOException) {
-                // Our own half-written entry: it never was a photo on this phone.
-                runCatching { r.delete(uri, null, null) }
-                if (items.size == 1) throw e
-                false
-            }
-        }
-        if (ok) saved++
-    }
-    return saved
-}
-
 /** A link that works only at home: localhost, or a private or link-local network address. */
 private fun homeOnly(url: String): Boolean {
     val h = runCatching { android.net.Uri.parse(url).host }.getOrNull()?.trim('[', ']')?.lowercase() ?: return false

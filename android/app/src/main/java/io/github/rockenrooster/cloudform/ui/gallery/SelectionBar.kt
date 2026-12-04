@@ -52,6 +52,16 @@ import io.github.rockenrooster.cloudform.ui.grouped
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.data.Downloads
+import io.github.rockenrooster.cloudform.data.PcFile
+import io.github.rockenrooster.cloudform.ui.originalUrl
 
 /**
  * The top bar while things are picked, on every grid: how many (the number rolls as it changes) and
@@ -109,8 +119,19 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
         onDeleted()
     })
     val picked = selection.keys.toList()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     ActionBar {
         BarAction(Icons.Outlined.Share, "Share") { sharing = picked }
+        BarAction(Icons.Outlined.Download, "Save") {
+            scope.launch {
+                val g = ctx.graph
+                val server = g.session.serverUrl ?: return@launch
+                val items = withContext(Dispatchers.IO) { picked.mapNotNull { runCatching { g.core.item(it) }.getOrNull() } }
+                Downloads.save(ctx, items.map { PcFile(originalUrl(server, it.uid), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
+                selection.clear()
+            }
+        }
         BarAction(Icons.Outlined.LibraryAdd, "Add to album") { adding = picked }
         VerticalDivider(Modifier.height(32.dp).padding(horizontal = Tokens.Space.xs))
         BarAction(Icons.Outlined.Delete, "Delete", danger = true) { delete(picked) }

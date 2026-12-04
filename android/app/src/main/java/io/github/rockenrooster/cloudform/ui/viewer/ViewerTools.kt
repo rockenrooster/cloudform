@@ -42,11 +42,11 @@ fun ViewerMenu(open: Boolean, onOpen: (Boolean) -> Unit, content: @Composable Co
     }
 }
 
-/** The two ways to keep a copy on this phone, for any viewer's ⋮ menu. */
+/** The two ways to keep a copy on this phone, for any viewer's ⋮ menu: its own folders, or one you pick. */
 @Composable
 fun SaveItems(file: PcFile, save: (PcFile, Boolean) -> Unit, close: () -> Unit) {
     DropdownMenuItem(
-        text = { Text("Download") },
+        text = { Text("Save to phone") },
         leadingIcon = { Icon(Icons.Outlined.Download, null) },
         onClick = { close(); save(file, false) },
     )
@@ -58,8 +58,8 @@ fun SaveItems(file: PcFile, save: (PcFile, Boolean) -> Unit, close: () -> Unit) 
 }
 
 /**
- * "Download" (to Downloads/Cloudform) or, with `pick`, "Save to…" a folder and name the user
- * chooses. Kept by the viewer, not its menu: the picker's answer must find it even if the bars hid
+ * "Save to phone" (its own folders: Pictures, Movies or Download, by kind) or, with `pick`, "Save
+ * to…" a folder and name the user chooses. Kept by the viewer, not its menu: the picker's answer must find it even if the bars hid
  * meanwhile.
  */
 @Composable
@@ -69,14 +69,14 @@ fun rememberPhoneSave(): (PcFile, Boolean) -> Unit {
     val picker = rememberLauncherForActivityResult(SaveAs) { uri ->
         val f = waiting
         waiting = null
-        if (uri != null && f != null) Downloads.start(ctx, f, uri)
+        if (uri != null && f != null) Downloads.saveTo(ctx, f, uri)
     }
     return { f, pick ->
         if (pick) {
             waiting = f
             picker.launch(f)
         } else {
-            Downloads.start(ctx, f, null)
+            Downloads.save(ctx, listOf(f))
         }
     }
 }

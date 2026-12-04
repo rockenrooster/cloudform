@@ -193,6 +193,7 @@ import io.github.rockenrooster.cloudform.ui.viewer.CastButton
 import io.github.rockenrooster.cloudform.ui.viewer.TvVideo
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import io.github.rockenrooster.cloudform.data.Downloads
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -367,13 +368,8 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                     writable = writable,
                     onClear = { sel.clear() },
                     onSave = {
-                        scope.launch {
-                            val files = sel.values.filter { !it.isDir }
-                            val got = fetch(files, File(ctx.cacheDir, "open"), "Saving ${plural(files.size, "file")}") ?: return@launch
-                            val n = got.count { saveToDownloads(ctx, it) }
-                            say(if (n == got.size) "Saved ${plural(n, "file")} in Downloads/Cloudform" else "Saved $n of ${got.size} in Downloads/Cloudform")
-                            sel.clear()
-                        }
+                        Downloads.save(ctx, sel.values.filter { !it.isDir }.map { PcFile(Cloud.fileUrl(server, libraryId, pathOf(it)), it.name, mimeOf(it.name)) })
+                        sel.clear()
                     },
                     onShare = {
                         scope.launch {
@@ -632,12 +628,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                     shareFiles(ctx, got)
                 }
             },
-            onSave = { e ->
-                scope.launch {
-                    val got = fetch(listOf(e), File(ctx.cacheDir, "open"), "Saving “${e.name}”")?.firstOrNull() ?: return@launch
-                    say(if (saveToDownloads(ctx, got)) "Saved in Downloads/Cloudform" else "Couldn't save it on this phone.")
-                }
-            },
+            onSave = { e -> Downloads.save(ctx, listOf(PcFile(Cloud.fileUrl(server, libraryId, pathOf(e)), e.name, mimeOf(e.name)))) },
         ) { viewing = null }
     }
 }
@@ -1069,20 +1060,6 @@ internal fun openOnPhone(ctx: Context, f: File, say: (String) -> Unit) {
 }
 
 /** Copies a downloaded file into Downloads/Cloudform. */
-private fun saveToDownloads(ctx: Context, f: File): Boolean = runCatching {
-    val values = ContentValues().apply {
-        put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-        put(MediaStore.Downloads.MIME_TYPE, mimeOf(f))
-        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Cloudform")
-        put(MediaStore.Downloads.IS_PENDING, 1)
-    }
-    val r = ctx.contentResolver
-    val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-    r.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
-    r.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-    true
-}.getOrDefault(false)
-
 private fun shareFiles(ctx: Context, files: List<File>) {
     val uris = ArrayList(files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", it) })
     val send = if (uris.size == 1) {
