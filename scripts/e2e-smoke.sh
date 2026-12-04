@@ -409,6 +409,19 @@ curl -sf "${P[@]}" "$S/api/v1/files?library_id=$FLIB&path=Docs" | J "assert 'not
 UP=$(curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d "{\"library_id\":$FLIB,\"dir\":\"Docs\",\"name\":\"from-phone.txt\",\"size\":5}" | J "print(d['upload_id'])" | tr -d '\r') || fail "a phone starts an upload"
 printf phone | curl -sf "${P[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @- "$S/api/v1/files/uploads/$UP?offset=0" >/dev/null || fail "a phone sends it"
 curl -sf "${P[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "assert d['path']=='Docs/from-phone.txt', d" || fail "a phone's upload lands"
+# The same file sent again is already there (a phone folder's backup turned off and on): no copy.
+# A different one by that name gets a copy's name, and that one sent again is already there too.
+PUP() {
+  local up
+  up=$(curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d "{\"library_id\":$FLIB,\"dir\":\"Docs\",\"name\":\"$1\",\"size\":${#2}}" | J "print(d['upload_id'])" | tr -d '\r') || return 1
+  printf %s "$2" | curl -sf "${P[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @- "$S/api/v1/files/uploads/$up?offset=0" >/dev/null || return 1
+  curl -sf "${P[@]}" -X POST "$S/api/v1/files/uploads/$up/commit" | J "print(d['path'])" | tr -d '\r'
+}
+[[ $(PUP from-phone.txt phone) == "Docs/from-phone.txt" && ! -e "$FL/Docs/from-phone (2).txt" ]] || fail "the same file sent again must not make a copy"
+[[ $(PUP from-phone.txt phone2) == "Docs/from-phone (2).txt" ]] || fail "a different file by the same name gets a copy's name"
+[[ $(PUP from-phone.txt phone2) == "Docs/from-phone (2).txt" && ! -e "$FL/Docs/from-phone (3).txt" ]] || fail "a copy sent again is already there too"
+curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":$FLIB,\"paths\":[\"Docs/from-phone (2).txt\"]}" >/dev/null \
+  && [[ ! -e "$FL/Docs/from-phone (2).txt" ]] || fail "a phone deletes the copy it sent"
 curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":$FLIB,\"paths\":[\"Docs/from-phone.txt\",\"Docs/notes.txt\"],\"dry_run\":true}" \
   | J "assert d['refused']==['Docs/notes.txt'], d" || fail "an admin's phone deletes only what the account added"
 # Renames and moves too: what the account added, yes; anything else waits for a browser.

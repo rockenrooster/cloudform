@@ -286,6 +286,55 @@ pub fn free_name(dir: &Path, name: &str, tag: Option<&str>) -> PathBuf {
     unreachable!()
 }
 
+/// The files in `dir` that a file called `name` may already be: `name` itself, then those named
+/// the way [free_name] names one beside it (`stem (tag).ext`, `stem (tag) (2).ext`, ... or without
+/// a tag `stem (2).ext`, ...), in that order. Names compare as the disk does: on Windows, without case.
+pub fn names_taken_by(dir: &Path, name: &str, tag: Option<&str>) -> Vec<String> {
+    let fold = |s: &str| {
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let (stem, ext) = split_ext(name);
+    let base = fold(&match tag {
+        Some(t) => format!("{stem} ({t})"),
+        None => stem.to_string(),
+    });
+    let (whole, ext) = (fold(name), fold(ext));
+    let tagged = format!("{base}{ext}");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut found: Vec<(u64, String)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| {
+            let f = fold(&n);
+            let rank = if f == whole {
+                0
+            } else if tag.is_some() && f == tagged {
+                1
+            } else {
+                let num = f
+                    .strip_prefix(&base)?
+                    .strip_prefix(" (")?
+                    .strip_suffix(&ext)?
+                    .strip_suffix(')')?;
+                if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                num.parse::<u64>().ok()?
+            };
+            Some((rank, n))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, n)| n).collect()
+}
+
 /// Moves a file or folder within one drive without ever replacing an existing target.
 pub fn move_no_replace(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
@@ -449,6 +498,41 @@ mod tests {
         assert_eq!(
             free_name(d.path(), "IMG.jpg", None).file_name().unwrap(),
             "IMG (2).jpg"
+        );
+    }
+
+    #[test]
+    fn names_taken_are_the_name_and_its_copies() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [
+            "IMG (10).jpg",
+            "IMG.jpg",
+            "IMG (2).jpg",
+            "IMG (Pixel).jpg",
+            "IMG (Pixel) (2).jpg",
+            "IMG (x).jpg",
+            "IMG (2).png",
+            "IMGa.jpg",
+            "IMG ().jpg",
+        ] {
+            std::fs::write(d.path().join(n), b"x").unwrap();
+        }
+        std::fs::create_dir(d.path().join("IMG (3).jpg")).unwrap();
+        assert_eq!(
+            names_taken_by(d.path(), "IMG.jpg", None),
+            ["IMG.jpg", "IMG (2).jpg", "IMG (10).jpg"]
+        );
+        assert_eq!(
+            names_taken_by(d.path(), "IMG.jpg", Some("Pixel")),
+            ["IMG.jpg", "IMG (Pixel).jpg", "IMG (Pixel) (2).jpg"]
+        );
+        assert_eq!(
+            names_taken_by(d.path(), "notes", None),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names_taken_by(&d.path().join("gone"), "IMG.jpg", None),
+            Vec::<String>::new()
         );
     }
 

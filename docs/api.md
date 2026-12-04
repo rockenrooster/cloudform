@@ -210,7 +210,7 @@ folder. Who added a file follows it through renames and moves.
 | POST | `/api/v1/files/delete` | `DeleteRequest` → `DeleteResult` (`trash_ids`: moved to the Trash; restoring them is the undo). Admins may delete anything, others only what they added (else 403, nothing moves); `dry_run` only lists those in `refused` |
 | POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState` |
 | PUT | `/api/v1/files/uploads/{id}?offset=N` | raw bytes → `UploadState` |
-| POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone` (name clashes get a suffix) |
+| POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone`. The same file already there, under its name or a copy's (`name (2).ext`, ...), is the answer and nothing new is written (it stays whoever's it was); any other name clash gets a suffix |
 | GET | `/api/v1/trash` | → `TrashEntry[]` (admins in a browser: everything; others and phones: what that account deleted) |
 | POST | `/api/v1/trash/{id}/restore` | → 204 (admins in a browser, or the account that deleted it, from a browser or its phones) |
 | GET | `/api/v1/trash/{id}/preview?size=` | → image (a picture of a deleted photo or video: 360 px for lists, viewer sizes up to 4096; whoever may restore it) |

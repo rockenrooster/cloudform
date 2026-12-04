@@ -948,31 +948,42 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
     }
     let hash = full_hash(&u.id, &tmp, u.size).await?;
     let dir = u.dir.clone().unwrap_or_default();
-    let (_, rel) = place(app, &lib, &tmp, &dir, &u.name, None, None, u.size).await?;
+    // The same file sent again (a phone folder's backup turned off and on, the app reinstalled) is
+    // already here: no "(2)" copy of it.
+    let (status, rel) = place(app, &lib, &tmp, &dir, &u.name, None, Some(&hash), u.size).await?;
+    let fresh = status == CommitStatus::Committed;
     let (id2, rel2, lib_id, owner) = (u.id.clone(), rel.clone(), lib.id, caller.user.id);
     app.state
         .write(move |c| {
             let now = now_ms();
             c.execute(
-                "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = 'committed', updated_at = ?2 WHERE id = ?1",
-                params![id2, now, rel2],
+                "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = ?4, updated_at = ?2 WHERE id = ?1",
+                params![id2, now, rel2, if fresh { "committed" } else { "duplicate" }],
             )?;
-            // Whoever uploaded a file may delete it again (admins can delete anything).
-            c.execute(
-                "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
-                params![lib_id, rel2, owner],
-            )?;
+            // Whoever uploaded a file may delete it again (admins can delete anything). One that
+            // was already here stays whoever's it was.
+            if fresh {
+                c.execute(
+                    "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
+                    params![lib_id, rel2, owner],
+                )?;
+            }
             Ok(())
         })
         .await?;
     take_hasher(&u.id);
-    let _ = cache_hash(app, lib.id, &rel, &hash).await;
-    crate::scanner::index_new(app, lib.id, &rel, None);
+    if fresh {
+        crate::scanner::index_new(app, lib.id, &rel, None);
+    }
     app.audit(
         Some(caller.user.id),
         caller.client.ip,
         "upload",
-        format!("{}: {rel}", lib.name),
+        if fresh {
+            format!("{}: {rel}", lib.name)
+        } else {
+            format!("{}: {rel} (already there)", lib.name)
+        },
     )
     .await;
     Ok(FileUploadDone {
@@ -1030,39 +1041,46 @@ async fn place(
 ) -> ApiResult<(CommitStatus, String)> {
     let dest_dir = safe_join(&lib.path, dir)?;
     let name = sanitize_name(name);
-    let rel_dir = norm_rel(dir);
-    let join = |n: &str| {
-        if rel_dir.is_empty() {
-            n.to_string()
-        } else {
-            format!("{rel_dir}/{n}")
-        }
-    };
-    // Same name, same size, same hash: it's already here.
+    let tag = tag.map(sanitize_name);
+    // Already here: the same content under its name, or under a name a clash gave it before
+    // ("IMG (Pixel).jpg", "notes (2).txt"). Then nothing new is written.
     if let Some(hash) = hash {
-        let candidate = join(&name);
-        if crate::crypto::plain_len(&dest_dir.join(&name))
-            .map(|n| n == size)
-            .unwrap_or(false)
-        {
-            let app2 = app.clone();
-            let lib2 = lib.clone();
-            let cand2 = candidate.clone();
-            let existing =
-                tokio::task::spawn_blocking(move || hash_library_file(&app2, &lib2, &cand2))
-                    .await
-                    .map_err(|e| AppError::internal(e.to_string()))??;
-            if existing.as_deref() == Some(hash) {
-                let _ = std::fs::remove_file(tmp);
-                return Ok((CommitStatus::Duplicate, candidate));
-            }
+        let (app2, lib2, dir2) = (app.clone(), lib.clone(), dest_dir.clone());
+        let (name2, tag2, rel_dir, want) =
+            (name.clone(), tag.clone(), norm_rel(dir), hash.to_string());
+        let same = tokio::task::spawn_blocking(move || {
+            library::names_taken_by(&dir2, &name2, tag2.as_deref())
+                .into_iter()
+                .find_map(|n| {
+                    if crate::crypto::plain_len(&dir2.join(&n)).ok()? != size {
+                        return None;
+                    }
+                    let rel = if rel_dir.is_empty() {
+                        n
+                    } else {
+                        format!("{rel_dir}/{n}")
+                    };
+                    match hash_library_file(&app2, &lib2, &rel) {
+                        Ok(h) => (h.as_deref() == Some(want.as_str())).then_some(rel),
+                        // Unreadable: not known to be the same, so the new one is kept beside it.
+                        Err(e) => {
+                            tracing::warn!("can't read {rel} to compare an upload with it: {e:#}");
+                            None
+                        }
+                    }
+                })
+        })
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+        if let Some(rel) = same {
+            let _ = std::fs::remove_file(tmp);
+            return Ok((CommitStatus::Duplicate, rel));
         }
     }
     // An encrypted group's folder gets the file sealed (its plaintext only sat in Cloudform's
     // own tmp folder while it arrived). Locked: the phone tries again later.
     let key = crate::private::upload_key(app, lib.id).await?;
     let tmp2 = tmp.to_path_buf();
-    let tag = tag.map(sanitize_name);
     let (dest_dir2, name2) = (dest_dir.clone(), name.clone());
     let final_path = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
         std::fs::create_dir_all(&dest_dir2)?;
