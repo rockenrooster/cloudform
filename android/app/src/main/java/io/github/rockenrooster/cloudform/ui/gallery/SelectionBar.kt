@@ -130,15 +130,22 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
             scope.launch {
                 val g = ctx.graph
                 val server = g.session.serverUrl ?: return@launch
-                val items = withContext(Dispatchers.IO) { picked.mapNotNull { runCatching { g.core.item(it) }.getOrNull() } }
-                if (items.isEmpty()) {
-                    // Picked where the PC answers (a search, say) before the phone's own listing has them:
-                    // nothing to save from yet. They stay picked for the next try.
-                    snack.show("This phone's copy of your library doesn't have ${if (picked.size == 1) "it" else "these"} yet. Pull down on Photos to refresh, then try again.")
+                val known = withContext(Dispatchers.IO) { picked.mapNotNull { uid -> runCatching { g.core.item(uid) }.getOrNull()?.let { uid to it } } }
+                // Picked where the PC answers (a search, say) before the phone's own listing has them:
+                // nothing to save those from yet. They stay picked for the next try, and it says so.
+                val left = picked.size - known.size
+                if (known.isEmpty()) {
+                    snack.show("This phone's copy of your library doesn't have ${if (left == 1) "it" else "these"} yet. Pull down on Photos to refresh, then try again.")
                     return@launch
                 }
-                Downloads.save(ctx, items.map { PcFile(originalUrl(server, it.uid), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
-                selection.clear()
+                Downloads.save(ctx, known.map { (_, it) -> PcFile(originalUrl(server, it.uid), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
+                known.forEach { (uid, _) -> selection.remove(uid) }
+                if (left > 0) {
+                    snack.show(
+                        if (left == 1) "One of these isn't in this phone's copy of your library yet, so it wasn't saved. It's still picked: pull down on Photos to refresh, then try again."
+                        else "${grouped(left.toLong())} of these aren't in this phone's copy of your library yet, so they weren't saved. They're still picked: pull down on Photos to refresh, then try again.",
+                    )
+                }
             }
         }
         BarAction(Icons.Outlined.LibraryAdd, "Add to album") { adding = picked }
