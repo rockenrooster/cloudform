@@ -7,7 +7,7 @@ import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
 /**
  * Every screen's address in one place: the patterns the NavHost registers ([Root]), and builders for
  * the calls, so a typo can't send anyone nowhere. Ids and names are encoded (Navigation decodes them).
- * Notifications open [BACKUP] and [BATTERY] by name (`cloudform://open/backup`).
+ * Notifications open [BACKUP], [BATTERY] and [UPLOADS] by name (`cloudform://open/backup`).
  */
 object Routes {
     // The four tabs.

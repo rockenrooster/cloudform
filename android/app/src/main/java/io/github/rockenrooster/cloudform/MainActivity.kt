@@ -21,7 +21,7 @@ import io.github.rockenrooster.cloudform.ui.Routes
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
 /** The screens a `cloudform://open/<route>` link may open (the ones notifications point at). */
-private val OPEN_ROUTES = setOf(Routes.BACKUP, Routes.BATTERY)
+private val OPEN_ROUTES = setOf(Routes.BACKUP, Routes.BATTERY, Routes.UPLOADS)
 
 class MainActivity : ComponentActivity() {
     /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
