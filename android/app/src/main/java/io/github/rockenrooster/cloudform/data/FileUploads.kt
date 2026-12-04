@@ -36,6 +36,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import io.github.rockenrooster.cloudform.text.plural
+import io.github.rockenrooster.cloudform.core.FfiException
 
 /**
  * Files going up to the PC from this phone: picked in Files, or shared to Cloudform from another app.
@@ -225,7 +226,7 @@ object FileUploads {
                 update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
                 notify(ctx)
                 try {
-                    val path = withContext(Dispatchers.IO) { send(ctx, g, next.id) }
+                    val path = send(ctx, g, next.id)
                     update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
                     dropCopy(ctx, next)
                     sent++
@@ -236,14 +237,32 @@ object FileUploads {
                 } catch (e: CancellationException) {
                     update(ctx, next.id) { it.copy(state = State.Queued) }
                     throw e
-                } catch (e: CloudException) {
-                    if (e.status >= 500 || e.status == 408 || e.status == 429) {
-                        // The PC is busy, full or restarting: try again later, from where it got to.
-                        update(ctx, next.id) { it.copy(state = State.Queued, error = e.message) }
+                } catch (e: FfiException.Server) {
+                    if (e.status.toInt() >= 500 || e.status.toInt() == 408 || e.status.toInt() == 429) {
+                        // The PC is busy or restarting: try again later, from where it got to.
+                        update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
                         reached = false
                         break
                     }
+                    update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
+                } catch (e: FfiException.Paused) {
+                    // A drive that's away or full comes back; a read-only folder doesn't.
+                    if (e.code == "read_only") {
+                        update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
+                    } else {
+                        update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
+                        reached = false
+                        break
+                    }
+                } catch (e: Unsendable) {
                     update(ctx, next.id) { it.copy(state = State.Failed, error = e.message) }
+                } catch (e: FfiException.Unauthorized) {
+                    // Signed out on the PC: back to pairing; once paired again, "try again" sends it.
+                    g.session.check(e)
+                    update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
+                } catch (e: FfiException.NotPaired) {
+                    // Nothing goes until this phone is paired again; waiting would only retry forever.
+                    update(ctx, next.id) { it.copy(state = State.Failed, error = e.plain()) }
                 } catch (e: Exception) {
                     // Lost connection and the like: back in the queue, keeping what the PC already has.
                     update(ctx, next.id) { it.copy(state = State.Queued, error = e.plain()) }
@@ -260,20 +279,24 @@ object FileUploads {
         reached
     }
 
-    private fun send(ctx: Context, g: io.github.rockenrooster.cloudform.Graph, id: String, fresh: Boolean = false): String {
+    /** A file this phone can't send (gone, or changed while sending): it fails instead of waiting. */
+    private class Unsendable(message: String) : Exception(message)
+
+    /** Sends one file through the core, chunk by chunk, from where the PC got to; the path it landed at. */
+    private suspend fun send(ctx: Context, g: io.github.rockenrooster.cloudform.Graph, id: String, fresh: Boolean = false): String = withContext(Dispatchers.IO) {
         val item = _items.value.first { it.id == id }
         var offset = if (fresh) 0L else item.sent
         try {
             val uploadId: String = (if (fresh) null else item.uploadId) ?: run {
-                val (u, o) = Cloud.uploadStart(g, item.lib, item.dir, item.name, item.size)
-                offset = o
-                update(ctx, id) { it.copy(uploadId = u, sent = o) }
-                u
+                val u = g.core.fileUploadStart(item.lib, item.dir, item.name, item.size.toULong())
+                offset = u.offset.toLong()
+                update(ctx, id) { it.copy(uploadId = u.uploadId, sent = offset) }
+                u.uploadId
             }
             while (true) {
                 var again = false
                 val input: InputStream = ctx.contentResolver.openInputStream(Uri.parse(item.uri))
-                    ?: throw CloudException("“${item.name}” can't be read any more.", 0)
+                    ?: throw Unsendable("“${item.name}” can't be read any more.")
                 input.use { s ->
                     skipFully(s, offset)
                     val buf = ByteArray(CHUNK)
@@ -281,8 +304,8 @@ object FileUploads {
                     while (offset < item.size) {
                         val want = minOf(CHUNK.toLong(), item.size - offset).toInt()
                         val n = readFully(s, buf, want)
-                        if (n <= 0) throw CloudException("“${item.name}” got shorter while it was sending.", 0)
-                        val at = Cloud.uploadChunk(g, uploadId, offset, buf, n)
+                        if (n <= 0) throw Unsendable("“${item.name}” got shorter while it was sending.")
+                        val at = g.core.fileUploadChunk(uploadId, offset.toULong(), if (n == buf.size) buf else buf.copyOf(n)).toLong()
                         if (at != offset + n) {
                             // The PC holds a different amount than we thought: go on from what it has.
                             offset = at
@@ -301,11 +324,10 @@ object FileUploads {
                 }
                 if (!again) break
             }
-            return Cloud.uploadCommit(g, uploadId)
-        } catch (e: CloudException) {
+            g.core.fileUploadCommit(uploadId)
+        } catch (e: FfiException.Server) {
             // The PC let go of an upload left too long: once, start it again from the beginning.
-            if (e.status == 404 && !fresh && item.uploadId != null) return send(ctx, g, id, fresh = true)
-            throw e
+            if (e.status.toInt() == 404 && !fresh && item.uploadId != null) send(ctx, g, id, fresh = true) else throw e
         }
     }
 

@@ -159,8 +159,6 @@ import androidx.compose.ui.semantics.semantics
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.Folder
 import io.github.rockenrooster.cloudform.data.Cloud
-import io.github.rockenrooster.cloudform.data.CloudEntry
-import io.github.rockenrooster.cloudform.data.CloudListing
 import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.data.isPicture
 import io.github.rockenrooster.cloudform.data.isVideo
@@ -208,6 +206,7 @@ import io.github.rockenrooster.cloudform.ui.PasswordField
 import io.github.rockenrooster.cloudform.ui.Routes
 import android.app.Application
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rockenrooster.cloudform.core.CloudEntry
 
 /**
  * A folder on the PC, in any library. Subfolders first, then photos and videos, then other files.
@@ -232,7 +231,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 // The app's scope: the undo still happens if this folder was left meanwhile.
                 g.scope.launch {
                     try {
-                        e.ids.forEach { Cloud.restore(g, it) }
+                        e.ids.forEach { g.core.restoreTrash(it) }
                         g.listingChanged.value++
                         snack.show("Put back")
                     } catch (x: Exception) {
@@ -742,7 +741,7 @@ private fun MoveDialog(lib: Long, libName: String, start: String, moving: List<S
         dirs = null
         err = null
         try {
-            dirs = Cloud.list(g, lib, at).entries.filter { it.isDir }.map { it.name }.sortedBy { it.lowercase() }
+            dirs = g.core.files(lib, at).entries.filter { it.isDir }.map { it.name }.sortedBy { it.lowercase() }
         } catch (e: Exception) {
             err = e.plain()
         }

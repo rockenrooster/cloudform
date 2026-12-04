@@ -85,7 +85,7 @@ fun CloudPicker(
         dirs = null
         err = null
         try {
-            dirs = Cloud.list(g, l.id, at).entries.filter { it.isDir }.map { it.name }.sortedBy { it.lowercase() }
+            dirs = g.core.files(l.id, at).entries.filter { it.isDir }.map { it.name }.sortedBy { it.lowercase() }
         } catch (e: Exception) {
             err = e.plain()
         }

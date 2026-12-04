@@ -95,7 +95,7 @@ class Casting(private val g: Graph) {
 
     private suspend fun put(id: String, video: Boolean, mime: String, title: String, url: (String) -> String) {
         if (session == null || shown == id) return
-        val k = withContext(Dispatchers.IO) { keyNow() } ?: return
+        val k = keyNow() ?: return
         // The address this phone uses (checked to be the PC): the TV, on the same network, reaches it too.
         val base = g.core.ensureVerifiedServerUrl() ?: return
         val u = url(base).let { it + (if ('?' in it) "&" else "?") + "cast=$k" }
@@ -121,11 +121,11 @@ class Casting(private val g: Graph) {
 
     val isConnected: Boolean get() = session != null
 
-    /** A key with hours left (a day each; asked again once half is gone, so a playing film keeps working). IO thread. */
-    private fun keyNow(): String? {
+    /** A key with hours left (a day each; asked again once half is gone, so a playing film keeps working). */
+    private suspend fun keyNow(): String? {
         val now = System.currentTimeMillis()
         key?.let { (k, ends) -> if (ends - now > 12 * 3600_000L) return k }
-        return runCatching { Cloud.castKey(g) }
+        return runCatching { g.core.castKey().let { it.key to it.expiresAt } }
             .onFailure { Log.w(TAG, "No cast key", it) }
             .getOrNull()
             ?.also { key = it }
@@ -142,7 +142,7 @@ class Casting(private val g: Graph) {
         shown = null
         if (key == null) return
         key = null
-        g.scope.launch(Dispatchers.IO) { runCatching { Cloud.endCast(g) } }
+        g.scope.launch { runCatching { g.core.endCast() } }
     }
 
     private inner class Watcher : SessionManagerListener<CastSession> {

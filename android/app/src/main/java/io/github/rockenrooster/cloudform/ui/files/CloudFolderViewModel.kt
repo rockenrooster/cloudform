@@ -14,8 +14,6 @@ import io.github.rockenrooster.cloudform.core.FolderEntry
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.core.MediaLibrary
 import io.github.rockenrooster.cloudform.data.Cloud
-import io.github.rockenrooster.cloudform.data.CloudEntry
-import io.github.rockenrooster.cloudform.data.CloudListing
 import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.PcFile
 import io.github.rockenrooster.cloudform.data.isPicture
@@ -35,6 +33,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.coroutineContext
+import io.github.rockenrooster.cloudform.core.CloudEntry
+import io.github.rockenrooster.cloudform.core.CloudListing
+import io.github.rockenrooster.cloudform.core.DownloadListener
 
 /** What a download or open is doing right now, for the progress dialog. */
 internal class Busy(val text: String, val job: Job? = null) {
@@ -133,7 +134,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
     private suspend fun load() {
         if (photoLib) local = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
         try {
-            listing = Cloud.list(g, libraryId, dir)
+            listing = g.core.files(libraryId, dir)
             error = null
         } catch (e: Exception) {
             if (e is FfiException) g.session.check(e)
@@ -179,22 +180,25 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
         }
     }
 
-    fun makeFolder(name: String) = act("Made “$name”") { Cloud.mkdir(g, libraryId, dir, name) }
+    fun makeFolder(name: String) = act("Made “$name”") { g.core.makeFolder(libraryId, dir, name) }
 
     fun rename(e: CloudEntry, name: String) {
-        if (name != e.name) act("Renamed") { Cloud.rename(g, libraryId, pathOf(e), name) }
+        if (name != e.name) act("Renamed") { g.core.renameFile(libraryId, pathOf(e), name) }
     }
 
-    fun move(list: List<CloudEntry>, dest: String) = act("Moved ${plural(list.size, "item")}") { Cloud.move(g, libraryId, list.map(::pathOf), dest) }
+    fun move(list: List<CloudEntry>, dest: String) = act("Moved ${plural(list.size, "item")}") { g.core.moveFiles(libraryId, list.map(::pathOf), dest) }
 
     fun showInAlbums(title: String) = act("“$title” is in Albums now") { g.core.linkFolder(libraryId, dir) }
 
-    fun shareFolder(title: String) = act(null) { shareLink(getApplication(), title, Cloud.link(g, libraryId, dir, true)) }
+    fun shareFolder(title: String) = act(null) { shareLink(getApplication(), title, g.core.linkFile(libraryId, dir, true)) }
 
-    fun link(e: CloudEntry) = act(null) { shareLink(getApplication(), e.name, Cloud.link(g, libraryId, pathOf(e), e.isDir)) }
+    fun link(e: CloudEntry) = act(null) { shareLink(getApplication(), e.name, g.core.linkFile(libraryId, pathOf(e), e.isDir)) }
 
     fun requestFiles(title: String, note: String, expiresAt: Long?, maxBytes: Long?, perPerson: Boolean, password: String) = act(null) {
-        shareLink(getApplication(), title, Cloud.requestFiles(g, libraryId, dir, title, note, expiresAt, maxBytes, perPerson, password))
+        val url = g.core.requestFiles(
+            libraryId, dir, title, note.trim().ifEmpty { null }, expiresAt, maxBytes?.toULong(), perPerson, password.ifEmpty { null },
+        )
+        shareLink(getApplication(), title, url)
     }
 
     /** Saves the picked files on the phone ("Save to phone"). */
@@ -218,7 +222,15 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
                 val f = File(into, "${libraryId}_${pathOf(e).hashCode()}_${e.modifiedAt}/${e.name}")
                 if (!f.exists() || f.length() != e.size) {
                     f.parentFile?.listFiles()?.forEach { it.delete() }
-                    Cloud.download(g, libraryId, pathOf(e), f) { d, t -> b.done = d; b.total = if (t > 0) t else e.size }
+                    g.core.downloadFile(
+                        libraryId, pathOf(e), f.absolutePath,
+                        object : DownloadListener {
+                            override fun onProgress(done: ULong, total: ULong?) {
+                                b.done = done.toLong()
+                                b.total = total?.toLong()?.takeIf { it > 0 } ?: e.size
+                            }
+                        },
+                    )
                 }
                 f
             }
@@ -262,7 +274,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
      */
     private fun ifOwned(list: List<CloudEntry>, what: String, then: () -> Unit) = viewModelScope.launch {
         try {
-            val refused = Cloud.refused(g, libraryId, list.map(::pathOf))
+            val refused = g.core.refusedDeletes(libraryId, list.map(::pathOf))
             when {
                 refused.isEmpty() -> then()
                 refused.size == list.size -> say("From a phone you can $what only what you added. Do the others in Cloudform in a browser.")
@@ -280,7 +292,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
     /** Delete: only what this account may (the PC says which); the rest waits for a browser. */
     fun askDelete(list: List<CloudEntry>) = viewModelScope.launch {
         try {
-            val refused = Cloud.refused(g, libraryId, list.map(::pathOf)).toSet()
+            val refused = g.core.refusedDeletes(libraryId, list.map(::pathOf)).toSet()
             val ok = list.filter { pathOf(it) !in refused }
             if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in Cloudform in a browser.")
             else dialog = FolderDialog.Delete(ok)
@@ -291,7 +303,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
 
     fun delete(list: List<CloudEntry>) = viewModelScope.launch {
         try {
-            val ids = Cloud.delete(g, libraryId, list.map(::pathOf))
+            val ids = g.core.deleteFiles(libraryId, list.map(::pathOf))
             sel.clear()
             reload()
             events.send(FolderEvent.Trashed(list.size, ids))
