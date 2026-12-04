@@ -345,10 +345,11 @@ fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) ->
 
 /** One choice out of a few: the current one on the right; tapping the row opens the list. */
 @Composable
-fun DropdownRow(title: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+fun DropdownRow(title: String, options: List<Pair<String, String>>, value: String, icon: ImageVector? = null, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text(title) },
+        leadingContent = icon?.let { { Icon(it, null, tint = MaterialTheme.colorScheme.primary) } },
         trailingContent = {
             Box {
                 Row(verticalAlignment = Alignment.CenterVertically) {

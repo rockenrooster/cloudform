@@ -95,6 +95,7 @@ import io.github.rockenrooster.cloudform.ui.thumbRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.settings.AccountButton
 
 private val FILTERS = listOf("all" to "All", "photos" to "Photos", "videos" to "Videos", "favorites" to "Favorites")
 
@@ -140,6 +141,7 @@ fun SearchScreen(padding: PaddingValues) {
             if (selection.isNotEmpty()) {
                 SelectionBar(selection)
             } else {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -150,8 +152,10 @@ fun SearchScreen(padding: PaddingValues) {
                     shape = MaterialTheme.shapes.extraLarge,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { searchFor(query) }),
-                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(Tokens.Space.md),
+                    modifier = Modifier.weight(1f).padding(vertical = Tokens.Space.md),
                 )
+                AccountButton()
+                }
             }
         },
         bottomBar = { if (selection.isNotEmpty()) SelectionActions(selection) { submit++ } },

@@ -94,6 +94,17 @@ import io.github.rockenrooster.cloudform.ui.NavRow
 import io.github.rockenrooster.cloudform.ui.Toggle
 import io.github.rockenrooster.cloudform.ui.DropdownRow
 import io.github.rockenrooster.cloudform.ui.labelOf
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
+import io.github.rockenrooster.cloudform.ui.backup.image
+import io.github.rockenrooster.cloudform.ui.backup.toneColor
+import io.github.rockenrooster.cloudform.work.BackupHeadline
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
@@ -123,9 +134,12 @@ private fun Page(title: String, content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-/** Settings: who's signed in, then one row per page, then signing out. */
+/**
+ * Account: who's signed in, the backup at a glance (Back up now right there), what's on this phone
+ * and in the Trash, then the settings, then signing out. Every tab's account button opens it.
+ */
 @Composable
-fun SettingsScreen() {
+fun AccountScreen() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val s = g.settings
@@ -133,20 +147,17 @@ fun SettingsScreen() {
     val scope = rememberCoroutineScope()
     val device by g.backup.device.collectAsStateWithLifecycle()
     val update by Updater.state.collectAsStateWithLifecycle()
+    val running by g.backup.running.collectAsStateWithLifecycle()
+    val headline = rememberBackupHeadline()
     // Fresh from the PC: this phone's name there, and whether it's an admin's (the PC's parts of Storage and About).
     LaunchedEffect(Unit) { runCatching { g.backup.refreshDevice() } }
     var confirmSignOut by remember { mutableStateOf(false) }
 
-    Page("Settings") {
+    Page("Account") {
         // Who and where.
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm)) {
             Row(Modifier.padding(Tokens.Space.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
-                Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                    Text(
-                        s.userName.trim().take(1).uppercase().ifEmpty { "?" },
-                        style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
+                Initial(s.userName, 48.dp, MaterialTheme.typography.titleLarge)
                 Column(Modifier.weight(1f)) {
                     Text(s.userName.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -159,17 +170,41 @@ fun SettingsScreen() {
                 }
             }
         }
+        // The backup at a glance: the card opens Backup; Back up now works from here.
+        Surface(
+            onClick = { nav.navigate("backup") },
+            color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md),
+        ) {
+            Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+                    Icon(headline.image, null, tint = toneColor(headline.tone))
+                    Column(Modifier.weight(1f)) {
+                        Text(headline.title, style = MaterialTheme.typography.titleMedium)
+                        Text(headline.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val p = headline.progress
+                when {
+                    p != null -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    headline.tone == BackupHeadline.Tone.Busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                Button(enabled = !running, onClick = { Scheduler.backUpNow(ctx) }) { IconLabel(Icons.Outlined.PlayArrow, "Back up now") }
+            }
+        }
+        CardGroup(Modifier.padding(top = Tokens.Space.sm)) {
+            NavRow(Icons.Outlined.PhoneAndroid, "On this phone", "Free up space") { nav.navigate("phone") }
+            NavRow(Icons.Outlined.Delete, "Trash", "Put back photos and files you deleted") { nav.navigate("trash") }
+        }
+        GroupHeader("Settings")
         CardGroup {
-            NavRow(
-                Icons.Outlined.CloudSync, "Backup",
-                (if (s.backupMobileData) "Wi-Fi or mobile data" else "Wi-Fi only") + " · " + foldersSummary(s),
-            ) { nav.navigate("backup") }
             NavRow(
                 Icons.Outlined.Image, "Viewing",
                 "${labelOf(qualities, s.qualityWifi)} on Wi-Fi · ${labelOf(qualities, s.qualityMobile)} on mobile data",
             ) { nav.navigate("settings/viewing") }
-            NavRow(Icons.Outlined.Palette, "Appearance", labelOf(themes, s.theme)) { nav.navigate("settings/appearance") }
-            NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + (if (device?.admin == true) " and your PC" else "") + ", and the Trash") { nav.navigate("settings/storage") }
+            DropdownRow("Theme", themes, s.theme, icon = Icons.Outlined.Palette) { s.theme = it }
+            NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + if (device?.admin == true) " and your PC" else "") { nav.navigate("settings/storage") }
             NavRow(
                 Icons.Outlined.Info, "About and updates",
                 "Cloudform ${BuildConfig.VERSION_NAME}" + when (update) {
@@ -202,12 +237,47 @@ fun SettingsScreen() {
     }
 }
 
+/** The account's initial in a circle. */
+@Composable
+private fun Initial(name: String, size: Dp, style: TextStyle) {
+    Box(Modifier.size(size).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+        Text(name.trim().take(1).uppercase().ifEmpty { "?" }, style = style, color = MaterialTheme.colorScheme.onPrimaryContainer)
+    }
+}
+
+/**
+ * Every tab's way to the Account screen: your initial in a circle, with a ring while a backup
+ * uploads and a warning dot when something needs you. Read out as "Account. Backup: …".
+ */
+@Composable
+fun AccountButton() {
+    val g = LocalContext.current.graph
+    val nav = LocalNav.current
+    val h = rememberBackupHeadline()
+    IconButton(onClick = { nav.navigate("account") }, modifier = Modifier.semantics { contentDescription = "Account. Backup: ${h.title}" }) {
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            if (h.tone == BackupHeadline.Tone.Busy) {
+                val p = h.progress
+                if (p != null) CircularProgressIndicator(progress = { p }, Modifier.size(38.dp), strokeWidth = 2.dp)
+                else CircularProgressIndicator(Modifier.size(38.dp), strokeWidth = 2.dp)
+            }
+            Initial(g.settings.userName, 30.dp, MaterialTheme.typography.labelLarge)
+            if (h.tone == BackupHeadline.Tone.Problem) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(12.dp)
+                        .background(MaterialTheme.colorScheme.background, CircleShape).padding(2.dp)
+                        .background(LocalExtraColors.current.warning, CircleShape),
+                )
+            }
+        }
+    }
+}
+
 /** One page of Settings, by its route's name. */
 @Composable
 fun SettingsPage(page: String) {
     when (page) {
         "viewing" -> ViewingPage()
-        "appearance" -> AppearancePage()
         "storage" -> StoragePage()
         else -> AboutPage()
     }
@@ -233,30 +303,8 @@ private fun ViewingPage() {
 }
 
 @Composable
-private fun AppearancePage() {
-    val s = LocalContext.current.graph.settings
-    Page("Appearance") {
-        GroupHeader("Theme")
-        CardGroup {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(Tokens.Space.md)) {
-                themes.forEachIndexed { i, (key, label) ->
-                    SegmentedButton(
-                        selected = s.theme == key,
-                        onClick = { s.theme = key },
-                        shape = SegmentedButtonDefaults.itemShape(i, themes.size),
-                        icon = { SegmentedButtonDefaults.Icon(s.theme == key) },
-                    ) { Text(label, maxLines = 1) }
-                }
-            }
-        }
-        Hint("Like the phone follows the phone's own dark theme setting, day and night.")
-    }
-}
-
-@Composable
 private fun StoragePage() {
     val g = LocalContext.current.graph
-    val nav = LocalNav.current
     val device by g.backup.device.collectAsStateWithLifecycle()
     Page("Storage") {
         GroupHeader("On this phone")
@@ -264,10 +312,6 @@ private fun StoragePage() {
         if (device?.admin == true) {
             GroupHeader("On your PC")
             CardGroup { PcCacheUsage() }
-        }
-        GroupHeader("Trash")
-        CardGroup {
-            NavRow(Icons.Outlined.Delete, "Trash", "Put back photos and files you deleted") { nav.navigate("trash") }
         }
     }
 }

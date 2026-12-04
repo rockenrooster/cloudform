@@ -90,13 +90,10 @@ import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
 import io.github.rockenrooster.cloudform.ui.albums.CollectionScreen
 import io.github.rockenrooster.cloudform.ui.albums.CreateAlbumScreen
-import io.github.rockenrooster.cloudform.work.BackupHeadline
-import io.github.rockenrooster.cloudform.ui.backup.image
 import io.github.rockenrooster.cloudform.ui.backup.BackupStatusScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneScreen
-import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.files.CloudFolderScreen
 import io.github.rockenrooster.cloudform.ui.files.FilesScreen
 import io.github.rockenrooster.cloudform.ui.files.PhoneDocsScreen
@@ -112,7 +109,8 @@ import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
 import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
-import io.github.rockenrooster.cloudform.ui.settings.SettingsScreen
+import io.github.rockenrooster.cloudform.ui.settings.AccountButton
+import io.github.rockenrooster.cloudform.ui.settings.AccountScreen
 import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -288,7 +286,7 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                                 listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
                             ) { e -> PhoneFolderScreen(e.arguments?.getString("id").orEmpty(), e.arguments?.getString("name").orEmpty()) }
                             screen("battery") { BatteryScreen() }
-                            screen("settings") { SettingsScreen() }
+                            screen("account") { AccountScreen() }
                             screen("settings/{page}") { e -> SettingsPage(e.arguments?.getString("page").orEmpty()) }
                             screen("trash") { TrashScreen() }
                         }
@@ -318,7 +316,6 @@ private fun PhotosScreen(padding: PaddingValues) {
     val nav = LocalNav.current
     val vm: TimelineViewModel = viewModel()
     val server = g.session.serverUrl ?: return
-    val backup = rememberBackupHeadline()
     var story by remember { mutableStateOf<Int?>(null) } // the memory open full screen
     val extra = LocalExtraColors.current
     // The top bar steps out of the way while scrolling down the photos and comes back on the way up.
@@ -342,30 +339,7 @@ private fun PhotosScreen(padding: PaddingValues) {
                     },
                     actions = {
                         CastButton(tint = MaterialTheme.colorScheme.onSurface)
-                        IconButton(onClick = { nav.navigate("backup") }) {
-                            Box(contentAlignment = Alignment.Center) {
-                                // A ring around the cloud fills as a backup goes up.
-                                if (backup.tone == BackupHeadline.Tone.Busy) {
-                                    val f = backup.progress
-                                    if (f != null) {
-                                        CircularProgressIndicator(progress = { f }, Modifier.size(34.dp), strokeWidth = 2.dp, trackColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    } else {
-                                        CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
-                                    }
-                                }
-                                Icon(
-                                    backup.image,
-                                    contentDescription = "Backup: ${backup.title}",
-                                    modifier = Modifier.size(if (backup.tone == BackupHeadline.Tone.Busy) 20.dp else 24.dp),
-                                    tint = when (backup.tone) {
-                                        BackupHeadline.Tone.Problem -> extra.warning
-                                        BackupHeadline.Tone.Busy -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            }
-                        }
-                        IconButton(onClick = { nav.navigate("settings") }) { Icon(Icons.Outlined.Settings, "Settings") }
+                        AccountButton()
                     },
                     scrollBehavior = bar,
                 )

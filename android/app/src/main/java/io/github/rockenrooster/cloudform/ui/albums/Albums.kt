@@ -142,6 +142,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
+import io.github.rockenrooster.cloudform.ui.settings.AccountButton
 
 /** Load state for screens that need the server. */
 sealed interface Load<out T> {
@@ -208,6 +209,7 @@ fun AlbumsScreen(padding: PaddingValues) {
                     TextButton(onClick = { nav.navigate("albums/new") }) {
                         IconLabel(Icons.Outlined.Add, "New album")
                     }
+                    AccountButton()
                 },
                 scrollBehavior = bar,
             )

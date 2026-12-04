@@ -103,6 +103,7 @@ import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.theme.KindColors
 import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
+import io.github.rockenrooster.cloudform.ui.settings.AccountButton
 
 /** A folder in a library on the PC (Cloud side of Files). */
 fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
@@ -168,7 +169,7 @@ fun FilesScreen(padding: PaddingValues) {
     val bottom = padding.calculateBottomPadding()
     Scaffold(
         modifier = Modifier.padding(bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom)).nestedScroll(bar.nestedScrollConnection),
-        topBar = { TopAppBar(title = { Text("Files") }, scrollBehavior = bar) },
+        topBar = { TopAppBar(title = { Text("Files") }, actions = { AccountButton() }, scrollBehavior = bar) },
     ) { pad ->
         Column(Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize()) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs)) {
