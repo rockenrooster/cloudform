@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -152,7 +153,7 @@ fun AccountScreen() {
     val headline = rememberBackupHeadline()
     // Fresh from the PC: this phone's name there, and whether it's an admin's (the PC's parts of Storage and About).
     LaunchedEffect(Unit) { runCatching { g.backup.refreshDevice() } }
-    var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmSignOut by rememberSaveable { mutableStateOf(false) }
 
     Page("Account") {
         // Who and where.

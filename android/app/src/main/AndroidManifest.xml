@@ -47,9 +47,10 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
-            <!-- Turning the phone just re-lays out the screen: an open photo or a playing video stays
-                 put instead of closing (the viewer and its player live only in the composition). -->
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|fontScale|density">
+            <!-- Turning the phone, dark mode, a bigger font or display size just redraw the screen (Compose
+                 follows them by itself): an open photo, a playing video, a selection or a dialog stays put
+                 instead of closing (they live only in the composition). -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -410,7 +410,7 @@ fun PhoneFoldersScreen() {
     val s = ctx.graph.settings
     val nav = LocalNav.current
     var chosen by rememberSaveable { mutableStateOf<Set<String>?>(null) }
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
     val changed = chosen.let { it != null && it != s.buckets }
     BackHandler(enabled = changed) { asking = true }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
