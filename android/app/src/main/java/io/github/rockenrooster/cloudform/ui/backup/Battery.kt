@@ -8,7 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -174,9 +176,12 @@ fun BatteryChecklist(modifier: Modifier = Modifier) {
 private fun CheckCard(done: Boolean, title: String, body: String, action: String?, onAction: () -> Unit, onToggle: (() -> Unit)? = null) {
     val extra = LocalExtraColors.current
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+        // One step, one stop for TalkBack, which reads whether it's done with its words (the button
+        // stays a stop of its own). A step the user ticks is one checkbox: the whole card ticks it.
+        val step = if (onToggle != null) Modifier.toggleable(done, role = Role.Checkbox) { onToggle() } else Modifier.semantics(mergeDescendants = true) {}
+        Row(step.padding(Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
             if (onToggle != null) {
-                Checkbox(checked = done, onCheckedChange = { onToggle() })
+                Checkbox(checked = done, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
             } else {
                 Icon(
                     if (done) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -185,7 +190,7 @@ private fun CheckCard(done: Boolean, title: String, body: String, action: String
                     modifier = Modifier.padding(top = Tokens.Space.xxs),
                 )
             }
-            Column(Modifier.weight(1f).then(if (onToggle != null) Modifier.clickable(role = Role.Checkbox) { onToggle() } else Modifier)) {
+            Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (action != null) {
