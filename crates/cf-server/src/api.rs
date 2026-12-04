@@ -2337,7 +2337,7 @@ async fn device_me(
 async fn app_latest(State(app): S) -> ApiResult<Json<AppRelease>> {
     crate::updates::app_release(&app)
         .map(|(_, r)| Json(r))
-        .ok_or_else(|| AppError::not_found("This server doesn't carry the phone app yet."))
+        .ok_or_else(|| AppError::not_found("Cloudform doesn't carry the phone app yet."))
 }
 
 async fn app_page(State(app): S) -> Html<String> {

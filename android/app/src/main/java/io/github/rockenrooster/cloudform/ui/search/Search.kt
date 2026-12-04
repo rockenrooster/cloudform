@@ -72,6 +72,7 @@ import io.github.rockenrooster.cloudform.core.ListFilter
 import io.github.rockenrooster.cloudform.core.SearchHits
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.Hint
 import io.github.rockenrooster.cloudform.ui.ListItem
@@ -164,7 +165,7 @@ fun SearchScreen(padding: PaddingValues) {
             when (val s = state) {
                 null -> Suggestions(onSearch = ::searchFor)
                 Load.Loading -> Loading()
-                is Load.Failed -> StateMessage(Icons.Outlined.CloudOff, "Search needs your PC", s.message, action = "Try again") { submit++ }
+                is Load.Failed -> StateMessage(Icons.Outlined.CloudOff, "Search needs ${Words.current.pc}", s.message, action = "Try again") { submit++ }
                 is Load.Ready -> Results(s.value, query.trim(), filter, { filter = it }, selection, server) { keep(query) }
             }
         }

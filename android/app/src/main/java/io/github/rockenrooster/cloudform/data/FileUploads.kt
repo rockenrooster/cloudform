@@ -18,6 +18,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.work.Notifications
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -348,7 +349,7 @@ object FileUploads {
             .setOnlyAlertOnce(true)
         if (!finished && active.isNotEmpty() && active.none { it.state == State.Sending }) {
             b.setContentTitle("${active.size} file${if (active.size == 1) "" else "s"} waiting to go to Cloud")
-                .setContentText("They go as soon as your PC can be reached.")
+                .setContentText("They go as soon as ${Words.current.pc} can be reached.")
         } else if (!finished && active.isNotEmpty()) {
             val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
             val total = active.sumOf { it.size } + 1

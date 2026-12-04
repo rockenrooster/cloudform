@@ -307,7 +307,7 @@ impl Client {
         }
         Err(last.unwrap_or_else(|| {
             CoreError::Network(if strangers > 0 {
-                "Your PC can't be reached from this network.".into()
+                "Cloudform can't be reached from this network.".into()
             } else {
                 "no server address".into()
             })

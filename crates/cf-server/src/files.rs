@@ -668,7 +668,7 @@ async fn phone_trash(
         let Some((lib_id, rel)) = found else {
             refused.push((
                 uid.clone(),
-                AppError::not_found("That photo isn't on your PC anymore."),
+                AppError::not_found("That photo isn't in Cloud anymore."),
             ));
             continue;
         };
@@ -686,7 +686,7 @@ async fn phone_trash(
             .await?;
         let Some(local_id) = local_id else {
             refused.push((uid.clone(), AppError::forbidden(format!(
-                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete the others in Cloudform on your PC."
+                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete the others in Cloudform's web app."
             ))));
             continue;
         };

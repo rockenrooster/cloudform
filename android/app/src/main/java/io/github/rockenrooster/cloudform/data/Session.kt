@@ -28,6 +28,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
+import io.github.rockenrooster.cloudform.text.Words
 
 /** User settings and small app state, persisted in SharedPreferences and observable from Compose. */
 class Settings(context: Context) {
@@ -43,8 +44,15 @@ class Settings(context: Context) {
     var serverId by string("server_id", "")
     var serverName by string("server_name", "")
     var userName by string("user_name", "")
+    private var adminPref by bool("admin", false)
+
     /** This phone's account is an admin (pairing, then each heartbeat): its words say "your PC" (text/Words.kt). */
-    var admin by bool("admin", false)
+    var admin: Boolean
+        get() = adminPref
+        set(v) {
+            adminPref = v
+            Words.current = Words(v)
+        }
     var deviceId by long("device_id", 0)
     var onboarded by bool("onboarded", false)
     var signedOutReason by string("signed_out_reason", "")
@@ -96,7 +104,14 @@ class Settings(context: Context) {
             "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
     }.also { reloadAll() }
 
-    private fun reloadAll() = all.forEach { it.reload() }
+    private fun reloadAll() {
+        all.forEach { it.reload() }
+        Words.current = Words(adminPref)
+    }
+
+    init {
+        Words.current = Words(adminPref)
+    }
 
     private inner class Pref<T>(
         private val key: String,
@@ -232,7 +247,7 @@ class Session(private val g: Graph) {
     /** Central handling for errors from the core: a revoked token sends the app back to pairing. */
     fun check(e: Throwable) {
         if (e is FfiException.Unauthorized && isPaired) {
-            signOut("This phone was signed out from Cloudform on your PC. Pair it again to keep backing up.")
+            signOut("This phone was signed out of Cloudform. Pair it again to keep backing up.")
         }
     }
 
@@ -280,12 +295,12 @@ private object TokenCrypto {
 
 /** Plain-words message for an error from the core or the network. */
 fun Throwable.plain(): String = when (this) {
-    is FfiException.Network -> "Can't reach your Cloudform server. Check that the PC is on and this phone is online."
+    is FfiException.Network, is java.io.IOException ->
+        if (Words.current.admin) "Can't reach your PC. Check that it's on and this phone is online." else "Can't reach Cloud. Check that this phone is online."
     is FfiException.Unauthorized -> "This phone isn't signed in any more. Pair it again."
     is FfiException.NotPaired -> "This phone isn't paired yet."
     is FfiException.Paused -> reason
     is FfiException.Server -> reason
     is FfiException.Other -> reason
-    is java.io.IOException -> "Can't reach your Cloudform server. Check that the PC is on and this phone is online."
     else -> message ?: "Something went wrong."
 }

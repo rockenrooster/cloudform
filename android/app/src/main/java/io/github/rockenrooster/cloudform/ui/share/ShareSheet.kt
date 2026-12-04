@@ -50,6 +50,7 @@ import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.core.ShareLink
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ChoiceChip
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.originalUrl
@@ -147,7 +148,8 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                 if (homeOnly(made.url)) {
                     Text(
                         "This link works only on your home network, and phones ask for \"nearby devices\" access to open it. " +
-                            "Set your Public address in Cloudform on your PC (Settings → Network) so links work anywhere.",
+                            if (Words.current.admin) "Set your Public address in Cloudform on your PC (Settings → Network) so links work anywhere."
+                            else "Ask the person who runs Cloudform to set a Public address so links work anywhere.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -199,7 +201,7 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
         val dir = File(ctx.cacheDir, "shared").apply { deleteRecursively(); mkdirs() }
         val f = File(dir, item.path.substringAfterLast('/').ifEmpty { item.uid })
         g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Your PC couldn't send this file (error ${r.code}).")
+            if (!r.isSuccessful) throw IOException("${Words.current.pcStart} couldn't send this file (error ${r.code}).")
             r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
         }
         f

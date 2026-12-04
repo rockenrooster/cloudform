@@ -31,6 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -218,7 +219,7 @@ private fun CloudSide() {
         val libs = libraries
         when {
             libs == null -> Loading()
-            libs.isEmpty() -> StateMessage(Icons.Outlined.FolderOff, "No folders yet", "Your PC's library folders show up here after the first sync. Pull down to check again.")
+            libs.isEmpty() -> StateMessage(Icons.Outlined.FolderOff, "No folders yet", "Your library folders show up here after the first sync. Pull down to check again.")
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 val active = uploads.count { it.state == FileUploads.State.Queued || it.state == FileUploads.State.Sending }
                 val failed = uploads.count { it.state == FileUploads.State.Failed }
@@ -245,7 +246,7 @@ private fun CloudSide() {
                         supportingContent = {
                             Text(
                                 (if (lib.kind == "files") "Files" else plural(lib.itemCount, "photo or video", "photos and videos")) +
-                                    (if (!lib.online) " · drive not connected on the PC" else "") + (if (!lib.writable) " · read-only" else ""),
+                                    (if (lib.online) "" else if (Words.current.admin) " · drive not connected to your PC" else " · not available right now") + (if (!lib.writable) " · read-only" else ""),
                             )
                         },
                         modifier = Modifier.clickable { nav.navigate(folderRoute(lib.id, "")) },

@@ -56,6 +56,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -659,7 +660,7 @@ fun DismissableViewer(onClose: () -> Unit, dismissEnabled: Boolean = true, conte
 val VideoProblem = ErrorMessageProvider<PlaybackException> { e ->
     android.util.Pair.create(
         0,
-        if (e.errorCode in 2000..2999) "This video can't play right now: your PC can't be reached."
+        if (e.errorCode in 2000..2999) "This video can't play right now: ${Words.current.pc} can't be reached."
         else "This video can't play on this phone.",
     )
 }
@@ -765,7 +766,7 @@ private fun InfoPanel(item: MediaItem, onOpen: (String) -> Unit) {
         when {
             info == null -> Box(Modifier.fillMaxWidth().padding(Tokens.Space.lg), Alignment.Center) { CircularProgressIndicator() }
             info?.isFailure == true -> Text(
-                "More details need a connection to your PC. " + (info?.exceptionOrNull()?.plain() ?: ""),
+                "More details need a connection to ${Words.current.pc}. " + (info?.exceptionOrNull()?.plain() ?: ""),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(Tokens.Space.lg),
             )

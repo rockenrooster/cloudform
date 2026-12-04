@@ -24,6 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -124,9 +125,9 @@ fun CloudPicker(
     ) { pad ->
         val l = lib
         when {
-            !g.session.isPaired -> StateMessage(Icons.Outlined.CloudOff, "This phone isn't paired yet", "Open Cloudform and pair it with your PC first.", Modifier.padding(pad), "Close", onCancel)
+            !g.session.isPaired -> StateMessage(Icons.Outlined.CloudOff, "This phone isn't paired yet", "Open Cloudform and pair this phone first.", Modifier.padding(pad), "Close", onCancel)
             l == null && libraries.isEmpty() -> StateMessage(
-                Icons.Outlined.Folder, "No folder to send to", "None of your library folders on the PC can take files. Ask the person who runs Cloudform.",
+                Icons.Outlined.Folder, "No folder to send to", "None of your library folders can take files." + if (Words.current.admin) "" else " Ask the person who runs Cloudform.",
                 Modifier.padding(pad), "Close", onCancel,
             )
             l == null -> LazyColumn(Modifier.padding(pad).fillMaxSize()) {
@@ -143,7 +144,7 @@ fun CloudPicker(
                 busy?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
                 val list = dirs
                 when {
-                    err != null -> StateMessage(Icons.Outlined.CloudOff, "Cloud is out of reach", err, action = "Try again") { retry++ }
+                    err != null -> StateMessage(Icons.Outlined.CloudOff, "${Words.current.pcStart} is out of reach", err, action = "Try again") { retry++ }
                     list == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         if (list.isEmpty()) item {

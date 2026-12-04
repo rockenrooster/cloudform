@@ -173,13 +173,13 @@ fun AppStorage() {
         } else {
             UsageBar(
                 listOf(
-                    UsagePart("Pictures from your PC", a.pictures, colors[0]),
+                    UsagePart("Pictures from Cloud", a.pictures, colors[0]),
                     UsagePart("Photo index", a.index, colors[2]),
                     UsagePart("Other", a.other, colors[3]),
                 ),
             )
             Text(
-                "Pictures are kept so the gallery scrolls fast and works offline (up to 1.5 GB); they load again from your PC when needed. " +
+                "Pictures are kept so the gallery scrolls fast and works offline (up to 1.5 GB); they load again from Cloud when needed. " +
                     "The index lists your library and what's backed up.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
@@ -194,7 +194,7 @@ fun AppStorage() {
             title = { Text("Clear the picture cache?") },
             text = {
                 Text(
-                    "Frees ${formatBytes(u?.pictures ?: 0)} on this phone. Thumbnails and photos load again from your PC as you look at them, " +
+                    "Frees ${formatBytes(u?.pictures ?: 0)} on this phone. Thumbnails and photos load again from Cloud as you look at them, " +
                         "which uses mobile data when you're away from Wi-Fi. Nothing is deleted anywhere else.",
                 )
             },

@@ -110,6 +110,7 @@ import io.github.rockenrooster.cloudform.core.ListFilter
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.ListItem
@@ -240,7 +241,8 @@ fun AlbumsScreen(padding: PaddingValues) {
                             Box(Modifier.height(320.dp)) {
                                 StateMessage(
                                     Icons.Outlined.PhotoAlbum, "No albums yet",
-                                    "Make one with New album above, in the web app, or by creating a subfolder in a year folder on your PC.",
+                                    if (Words.current.admin) "Make one with New album above, in the web app, or by creating a subfolder in a year folder on your PC."
+                                    else "Make one with New album above, or in the web app.",
                                 )
                             }
                         }
@@ -471,7 +473,7 @@ fun AlbumScreen(id: String) {
                         header()
                         StateMessage(
                             Icons.Outlined.PhotoLibrary, "This album is empty",
-                            if (canAdd) "Add photos from your library, or pick some in Photos and choose Add to album." else "Photos added on your PC show here.",
+                            if (canAdd) "Add photos from your library, or pick some in Photos and choose Add to album." else "Photos added to this album show here.",
                             action = if (canAdd) "Add photos" else null,
                         ) { nav.navigate("album-add/${Uri.encode(id)}") }
                     }
@@ -532,7 +534,7 @@ fun AlbumScreen(id: String) {
         val uids = page.items.map { it.uid }
         DangerConfirm(
             title = "Delete “${a.name}”?",
-            text = "Only the album goes: its ${plural(a.count, "photo or video", "photos and videos")} stay exactly where they are on your PC. You can undo this right after.",
+            text = "Only the album goes: its ${plural(a.count, "photo or video", "photos and videos")} stay exactly where they are in Cloud. You can undo this right after.",
             confirm = "Delete album",
             onConfirm = {
                 deleting = false
@@ -608,7 +610,7 @@ private fun AlbumHeader(a: Album, server: String, onAdd: (() -> Unit)?, onShare:
         Spacer(Modifier.height(Tokens.Space.md))
         Text(a.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(
-            listOfNotNull(dateRange(a.start, a.end), plural(a.count, "item"), if (a.kind == "folder") "Folder on your PC" else null).joinToString(" · "),
+            listOfNotNull(dateRange(a.start, a.end), plural(a.count, "item"), if (a.kind == "folder") "Folder in Cloud" else null).joinToString(" · "),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -652,7 +654,7 @@ fun AddPhotosScreen(albumId: String) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(Tokens.Space.md)) {
                     if (album?.kind == "folder") {
                         Text(
-                            "They move into this album's folder on your PC.",
+                            "They move into this album's folder in Cloud.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = Tokens.Space.sm),
                         )
@@ -686,7 +688,7 @@ fun AddPhotosScreen(albumId: String) {
         Box(Modifier.padding(pad)) {
             when {
                 !picker.source.loaded -> Loading(label = "Loading your photos…")
-                picker.source.totalItems == 0 -> StateMessage(Icons.Outlined.PhotoLibrary, "No photos to add yet", "Photos show here once your PC has scanned its folders.")
+                picker.source.totalItems == 0 -> StateMessage(Icons.Outlined.PhotoLibrary, "No photos to add yet", "Photos show here once ${Words.current.pc} has scanned its folders.")
                 else -> TimelineGrid(picker.source, picker.selection, server, pickMode = true)
             }
         }
@@ -753,8 +755,8 @@ fun CreateAlbumScreen() {
                 headlineContent = { Text("Move into a folder") },
                 supportingContent = {
                     Text(
-                        if (move) "Photos move into a subfolder of their year folder on your PC, named after the album."
-                        else "Photos stay where they are on your PC. No copies are made.",
+                        if (move) "Photos move into a subfolder of their year folder in Cloud, named after the album."
+                        else "Photos stay where they are in Cloud. No copies are made.",
                     )
                 },
                 trailingContent = { Switch(checked = move, onCheckedChange = { move = it }) },
@@ -822,8 +824,8 @@ fun CollectionScreen(kind: String, year: Int = 0) {
             !loaded -> Loading(Modifier.padding(pad))
             total == 0 -> when (kind) {
                 "favorites" -> StateMessage(Icons.Outlined.FavoriteBorder, "No favorites yet", "Tap the heart on a photo or video to keep it here.", Modifier.padding(pad))
-                "videos" -> StateMessage(Icons.Outlined.SmartDisplay, "No videos yet", "Videos from your PC and this phone show here.", Modifier.padding(pad))
-                "recent" -> StateMessage(Icons.Outlined.NewReleases, "Nothing here yet", "The newest photos and videos on your PC show here.", Modifier.padding(pad))
+                "videos" -> StateMessage(Icons.Outlined.SmartDisplay, "No videos yet", "Videos from Cloud and this phone show here.", Modifier.padding(pad))
+                "recent" -> StateMessage(Icons.Outlined.NewReleases, "Nothing here yet", "The newest photos and videos in Cloud show here.", Modifier.padding(pad))
                 else -> StateMessage(Icons.Outlined.PhotoLibrary, "Nothing from $year", null, Modifier.padding(pad))
             }
             vm != null -> TimelineGrid(vm.source, selection, server, contentPadding = pad)

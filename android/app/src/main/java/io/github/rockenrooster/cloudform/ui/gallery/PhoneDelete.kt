@@ -52,8 +52,8 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         saidDeleted(
             if (r.resultCode == Activity.RESULT_OK) deleted(count)
-            else if (count == 1) "In the Trash on your PC. The phone's copy stays."
-            else "In the Trash on your PC. The phone's copies stay.",
+            else if (count == 1) "In Cloud's Trash. The phone's copy stays."
+            else "In Cloud's Trash. The phone's copies stay.",
         )
         done()
     }
@@ -141,10 +141,10 @@ private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun text(): String {
         val one = items.size == 1
         val main = if (one) {
-            "It moves to the Trash on your PC, where you can put it back (Account → Trash). " +
+            "It moves to Cloud's Trash, where you can put it back (Account → Trash). " +
                 "If it's still on this phone, Android asks about this phone's copy next."
         } else {
-            "They move to the Trash on your PC, where you can put them back (Account → Trash). " +
+            "They move to Cloud's Trash, where you can put them back (Account → Trash). " +
                 "Android then asks about this phone's copies."
         }
         val rest = when (others) {

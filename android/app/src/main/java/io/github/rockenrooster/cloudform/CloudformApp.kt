@@ -18,6 +18,7 @@ import io.github.rockenrooster.cloudform.core.CloudformCore
 import io.github.rockenrooster.cloudform.data.LocalThumbFetcher
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.data.Settings
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.data.Casting
 import io.github.rockenrooster.cloudform.data.Downloads
@@ -134,7 +135,7 @@ class Graph(val app: Application) {
             if (token != null && base != null) {
                 // URLs built before a failover still point at the old address: send them to the live one.
                 val active = core.verifiedServerUrl() ?: runBlocking { core.ensureVerifiedServerUrl() }
-                    ?: throw IOException("Your PC can't be reached from this network.")
+                    ?: throw IOException("${Words.current.pcStart} can't be reached from this network.")
                 chain.proceed(req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build())
                     .also { if (it.code == 401) session.confirmSignedOut() } // refused: the core says whether we're signed out
             } else {

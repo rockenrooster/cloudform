@@ -28,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -168,19 +169,19 @@ fun TrashScreen() {
         }
         when {
             list == null && err != null ->
-                StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, Modifier.padding(pad), action = "Try again") { reload++ }
+                StateMessage(Icons.Outlined.CloudOff, "Can't reach ${Words.current.pc}", err, Modifier.padding(pad), action = "Try again") { reload++ }
             list == null -> Loading(Modifier.padding(pad))
             list.isEmpty() -> Column(Modifier.padding(pad)) {
                 stale()
                 StateMessage(
                     Icons.Outlined.Delete, "Trash is empty",
-                    "Photos you delete wait here, on your PC, for a while, so you can put them back.",
+                    "Photos you delete wait here, in Cloud, for a while, so you can put them back.",
                 )
             }
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
                 if (err != null) item(key = "stale") { stale() }
                 item {
-                    Hint("What you deleted waits here, on your PC, until its time runs out. Tap one to see it; Restore puts it back where it was.")
+                    Hint("What you deleted waits here, in Cloud, until its time runs out. Tap one to see it; Restore puts it back where it was.")
                 }
                 items(list, key = { it.id }) { t ->
                     val days = ((t.purgeAt - System.currentTimeMillis() + 86_399_999L) / 86_400_000L).coerceAtLeast(0)
@@ -250,7 +251,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
             if (failed) {
                 Column(Modifier.align(Alignment.Center).padding(Tokens.Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.Image, null, Modifier.size(48.dp), tint = Color.White.copy(alpha = 0.7f))
-                    Text("No picture of this file. Restore it to open it on your PC.", color = Color.White, textAlign = TextAlign.Center)
+                    Text("No picture of this file. Restore it, then open it in Files.", color = Color.White, textAlign = TextAlign.Center)
                 }
             }
             ZoomPhoto(
@@ -259,7 +260,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
             )
         }
         AnimatedVisibility(bars, enter = barEnter(top = true), exit = barExit(top = true)) {
-            ViewerHeader(t.name, "Deleted ${relativeTime(t.deletedAt)} · in the Trash on your PC", onClose) { RotateButton() }
+            ViewerHeader(t.name, "Deleted ${relativeTime(t.deletedAt)} · in Cloud's Trash", onClose) { RotateButton() }
         }
         AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = barEnter(top = false), exit = barExit(top = false)) {
             ViewerActions(if (t.isVideo) VideoBarColor else Color.Black.copy(alpha = 0.45f), onHeight = { row = it }) {

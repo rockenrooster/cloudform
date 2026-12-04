@@ -110,8 +110,8 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
             val n = withContext(Dispatchers.IO) { runCatching { g.core.enqueue(chosen.filter { it.size > 0 }.map { it.toLocal() }) }.getOrDefault(0uL) }
             Scheduler.backUpNow(ctx)
             selection.clear()
-            message = if (n > 0uL) (if (n == 1uL) "It starts" else "${grouped(n)} start") + " backing up to your PC" + (dest?.let { ", into “$it”." } ?: ".")
-            else "Those are already on their way to your PC."
+            message = if (n > 0uL) (if (n == 1uL) "It starts" else "${grouped(n)} start") + " backing up to Cloud" + (dest?.let { ", into “$it”." } ?: ".")
+            else "Those are already on their way to Cloud."
         }
     }
 
@@ -165,8 +165,8 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                 list.isEmpty() -> StateMessage(Icons.Outlined.PhoneAndroid, "Nothing here", "This folder has no photos or videos.")
                 else -> {
                     Summary(
-                        (if (following) "Backs up to your PC" else "Not backed up") +
-                            " · ${grouped(onPc.toLong())} of ${plural(list.size, "photo or video", "photos and videos")} on your PC",
+                        (if (following) "Backs up to Cloud" else "Not backed up") +
+                            " · ${grouped(onPc.toLong())} of ${plural(list.size, "photo or video", "photos and videos")} in Cloud",
                     )
                     PhoneGrid(
                         list, layout, backedUp, selection,
@@ -187,13 +187,13 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     if (start) {
-                        Text("What's in it ($size not on your PC yet) starts backing up now, and new photos in it from then on.")
-                        dest?.let { Text("On your PC they go to “$it”.") }
+                        Text("What's in it ($size not in Cloud yet) starts backing up now, and new photos in it from then on.")
+                        dest?.let { Text("In Cloud they go to “$it”.") }
                         if (device != null && !perFolder) {
-                            Text("To keep each phone folder apart there, set this phone's folder to {year}/{source} in Cloudform on your PC (Settings → Devices).")
+                            Text("To keep each phone folder apart there, set this phone's folder to {year}/{source} in Cloudform's web app (Settings → Devices).")
                         }
                     } else {
-                        Text("New photos in it stay on this phone only. Everything already on your PC stays there.")
+                        Text("New photos in it stay on this phone only. Everything already in Cloud stays there.")
                     }
                 }
             },
@@ -205,10 +205,10 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                         s.autoFolders = false
                         s.mediaGenerations = emptySet() // rescan the set: what's already done is skipped
                         Scheduler.backUpNow(ctx)
-                        message = "“$name” backs up to your PC now."
+                        message = "“$name” backs up to Cloud now."
                     } else {
                         s.buckets = s.buckets - bucketId
-                        message = "“$name” doesn't back up any more. What's on your PC stays there."
+                        message = "“$name” doesn't back up any more. What's in Cloud stays there."
                     }
                 }) { Text(if (start) "Back up" else "Stop backing up") }
             },

@@ -50,6 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -228,7 +229,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
         AppMark(104.dp)
         Text("Cloudform", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
         Text(
-            "Back up this phone to your own PC, and browse your whole library here.",
+            "Back up this phone to your own Cloud, and browse your whole library here.",
             style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (reason.isNotEmpty()) Callout(reason, Tone.Warning)
@@ -245,7 +246,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
             }
         }
         Text(
-            "On your PC, open Cloudform in a browser and choose Devices → Pair a phone.",
+            "Open Cloudform in a web browser and choose Devices → Pair a phone.",
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -260,7 +261,7 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
     var handled by remember { mutableStateOf(false) }
     Page("Scan the pairing code", onBack, step = 1) {
         Text(
-            "In Cloudform on your PC, open Devices → Pair a phone, then point the camera at the code.",
+            "Open Cloudform in a web browser, choose Devices → Pair a phone, then point the camera at the code.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
@@ -301,7 +302,7 @@ private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
             } catch (e: FfiException) {
                 val server = runCatching { Uri.parse(text.trim()).getQueryParameter("server") }.getOrNull()
                 error = if (e is FfiException.Network && server != null) {
-                    "Can't reach Cloudform at $server. Make sure the PC is on and this phone is on the same network."
+                    "Can't reach Cloudform at $server. Check that it's running and this phone is on the same network."
                 } else e.plain()
             } finally {
                 busy = false
@@ -318,7 +319,7 @@ private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
         )
-        if (host != null && !auto) Callout("This pairs with Cloudform at $host. Pair only with your own PC: this phone's photos back up to it.")
+        if (host != null && !auto) Callout("This pairs with Cloudform at $host. Pair only with a Cloudform you trust: this phone's photos back up to it.")
         error?.let { Callout(it, Tone.Error) }
         Button(enabled = !busy && text.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(host?.let { "Pair with $it" } ?: "Pair")
@@ -363,8 +364,8 @@ private fun SignInStep(onBack: () -> Unit) {
                 handle(block())
             } catch (e: FfiException) {
                 error = when {
-                    e is FfiException.Network -> "Can't reach Cloudform at ${server.trim()}. Check the address and that this phone is on the same network as the PC."
-                    e is FfiException.Server && e.code == "mfa_setup_required" -> "Set up two-step sign-in on your PC first, or pair with the QR code while at home."
+                    e is FfiException.Network -> "Can't reach Cloudform at ${server.trim()}. Check the address, and that this phone is on the same network."
+                    e is FfiException.Server && e.code == "mfa_setup_required" -> "Set up two-step sign-in in Cloudform's web app first, or pair with the QR code while at home."
                     else -> e.plain()
                 }
             } finally {
@@ -472,7 +473,7 @@ private fun PermissionsStep(onNext: () -> Unit) {
         }
         PermissionRow(Icons.Outlined.Place, "Photo locations", "Keeps where each photo was taken in the backup.", if (location) "Allowed" else "Not allowed", location)
         if (Build.VERSION.SDK_INT >= 33) {
-            PermissionRow(Icons.Outlined.Notifications, "Notifications", "Backup progress, and alerts from your PC such as a missing drive.", if (notifications) "Allowed" else "Not allowed", notifications)
+            PermissionRow(Icons.Outlined.Notifications, "Notifications", if (Words.current.admin) "Backup progress, and alerts from your PC such as a missing drive." else "Backup progress, and alerts from Cloud.", if (notifications) "Allowed" else "Not allowed", notifications)
         }
         if (!allGood) {
             Button(

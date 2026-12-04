@@ -470,7 +470,7 @@ pub async fn encrypt(app: &Arc<App>, caller: &Caller, g: i64) -> ApiResult<Strin
         app,
         g,
         &format!("{name}: photos are now encrypted"),
-        &format!("{} turned on encryption for {name}. Its photos are encrypted on the PC, and Cloudform opens them only for the group's members.", caller.user.display_name),
+        &format!("{} turned on encryption for {name}. Its photos are stored encrypted, and Cloudform opens them only for the group's members.", caller.user.display_name),
     )
     .await;
     Ok(code)
@@ -503,7 +503,7 @@ pub async fn decrypt(app: &Arc<App>, caller: &Caller, g: i64) -> ApiResult<()> {
         app,
         g,
         &format!("{name}: encryption turned off"),
-        &format!("{} turned off encryption for {name}. Its photos are being decrypted, so admins can open them on the PC again.", caller.user.display_name),
+        &format!("{} turned off encryption for {name}. Its photos are being decrypted, so admins can open them again.", caller.user.display_name),
     )
     .await;
     Ok(())

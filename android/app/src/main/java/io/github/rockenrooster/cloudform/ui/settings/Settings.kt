@@ -73,6 +73,7 @@ import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.ServerUpdate
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.CardGroup
 import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.GroupHeader
@@ -217,7 +218,7 @@ fun AccountScreen() {
         CardGroup {
             ListItem(
                 headlineContent = { Text("Sign out of this phone", color = LocalExtraColors.current.danger) },
-                supportingContent = { Text("Photos already on your PC stay there.") },
+                supportingContent = { Text("Photos already in Cloud stay there.") },
                 leadingContent = { Icon(Icons.AutoMirrored.Outlined.Logout, null, tint = LocalExtraColors.current.danger) },
                 modifier = Modifier.clickable { confirmSignOut = true },
             )
@@ -226,7 +227,7 @@ fun AccountScreen() {
     if (confirmSignOut) {
         DangerConfirm(
             title = "Sign out?",
-            text = "This phone stops backing up until you pair it again. Nothing is deleted on your PC or this phone.",
+            text = "This phone stops backing up until you pair it again. Nothing is deleted in Cloud or on this phone.",
             confirm = "Sign out",
             onConfirm = {
                 confirmSignOut = false
@@ -292,7 +293,7 @@ private fun ViewingPage() {
             DropdownRow("On Wi-Fi", qualities, s.qualityWifi) { s.qualityWifi = it }
             DropdownRow("On mobile data", qualities, s.qualityMobile) { s.qualityMobile = it }
         }
-        Hint("Original is the file as it is on your PC; the others are made to fit the screen and load faster. Videos always play at full quality, straight from your PC.")
+        Hint("Original is the file as it is in Cloud; the others are made to fit the screen and load faster. Videos always play at full quality, straight from Cloud.")
         GroupHeader("Preloading")
         CardGroup {
             Steps("On Wi-Fi", s.prefetchWifi) { s.prefetchWifi = it }
@@ -332,7 +333,7 @@ private fun AboutPage() {
             GroupHeader("Your PC")
             CardGroup { PcUpdates(pcCheck) }
         }
-        Hint("Updates install by themselves: your PC at night, then this phone after it.")
+        Hint("Updates install by themselves: ${Words.current.pc} at night, then this phone after it.")
         // One button for both: the phone's app and, for an admin, Cloudform on the PC.
         if (state !is Updater.State.Downloading && state != Updater.State.Installing) {
             OutlinedButton(
@@ -393,7 +394,7 @@ private fun AppUpdates() {
             Updater.State.Checking -> Text("Checking…", color = muted)
             Updater.State.UpToDate -> Text("You have the newest version.", color = muted)
             is Updater.State.Failed -> Text(st.message, color = LocalExtraColors.current.warning)
-            Updater.State.Idle -> Text("Updates itself after your PC updates.", color = muted)
+            Updater.State.Idle -> Text("Updates itself after ${Words.current.pc} updates.", color = muted)
         }
     }
 }

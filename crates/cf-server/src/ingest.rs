@@ -137,7 +137,7 @@ pub(crate) async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<Dev
                 return Err(AppError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     codes::READ_ONLY,
-                    format!("Backups are paused: this phone's folder, \"{}\", belongs to a group this account isn't in. An admin can choose your group's folder in Settings → Groups on the PC.", l.name),
+                    format!("Backups are paused: this phone's folder, \"{}\", belongs to a group this account isn't in. An admin can choose your group's folder in Cloudform's Settings → Groups.", l.name),
                 )
                 .into());
             }

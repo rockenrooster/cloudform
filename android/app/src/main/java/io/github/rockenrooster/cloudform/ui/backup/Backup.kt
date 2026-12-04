@@ -318,7 +318,7 @@ fun BackupStatusScreen() {
             // The PC counts files that came from this phone; ones it already had weren't copied again.
             device?.takeIf { it.backedUpCount != (q?.done ?: 0uL) }?.let { d ->
                 Text(
-                    "Your PC holds ${plural(d.backedUpCount, "file")} that came from this phone. Photos it already had aren't copied twice, so the numbers can differ.",
+                    "Cloud holds ${plural(d.backedUpCount, "file")} that came from this phone. Photos it already had aren't copied twice, so the numbers can differ.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -597,7 +597,7 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
     var pending by remember { mutableStateOf<List<PhoneItem>>(emptyList()) }
     val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
-            f.message = "Freed ${formatBytes(pending.sumOf { it.size })} on this phone. Your PC keeps its copies."
+            f.message = "Freed ${formatBytes(pending.sumOf { it.size })} on this phone. Cloud keeps its copies."
             freed()
         } else {
             f.message = "Nothing was deleted."
@@ -606,12 +606,12 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
     f.asking?.let { chosen ->
         DangerConfirm(
             title = "Free up ${formatBytes(chosen.sumOf { it.size })}?",
-            text = "Deletes ${plural(chosen.size, "file")} from this phone. Your PC checks each one first: " +
-                "only copies it confirms are removed here, and your PC keeps everything.",
+            text = "Deletes ${plural(chosen.size, "file")} from this phone. Cloud checks each one first: " +
+                "only copies it confirms are removed here, and Cloud keeps everything.",
             confirm = "Check and free up",
             onConfirm = {
                 f.asking = null
-                f.busy = "Checking with your PC that it still has these…"
+                f.busy = "Checking with Cloud that it still has these…"
                 f.message = null
                 scope.launch {
                     try {
@@ -619,10 +619,10 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
                         val ok = chosen.filter { it.localId in verified }
                         val kept = chosen.size - ok.size
                         if (ok.isEmpty()) {
-                            f.message = "Your PC couldn't confirm these files yet, so nothing was deleted."
+                            f.message = "Cloud couldn't confirm these files yet, so nothing was deleted."
                         } else {
                             pending = ok
-                            if (kept > 0) f.message = "${plural(kept, "file")} couldn't be confirmed on your PC, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
+                            if (kept > 0) f.message = "${plural(kept, "file")} couldn't be confirmed in Cloud, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
                             val request = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
                             deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
                         }

@@ -155,7 +155,7 @@ class BackupRunner(private val g: Graph) {
             everBackedUp = s.lastBackupAt > 0,
             checked = relativeTime(s.lastBackupAt),
         )
-        return headlineOf(facts, Words.of(g))
+        return headlineOf(facts, Words.current)
     }
     private var offline = false // set by upload(), read under the mutex
 
@@ -218,18 +218,18 @@ class BackupRunner(private val g: Graph) {
             PhoneMedia.access(g.app) == MediaAccess.None -> "Cloudform can't see your photos. Allow Photos and videos in Settings." to true
             s.buckets.isEmpty() && !s.autoFolders -> "No phone folders are chosen, so nothing backs up. Choose them under Phone folders." to true
             s.buckets.isEmpty() -> "There are no photos on this phone yet. New ones back up on their own." to false
-            s.pausedReason.isNotEmpty() -> "Your PC has paused backups. ${s.pausedReason}" to true
+            s.pausedReason.isNotEmpty() -> "${Words.current.pcStart} has paused backups. ${s.pausedReason}" to true
             result == null && pending > 0uL ->
-                (if (offline) "Couldn't reach your PC." else "Couldn't back up. ${s.lastRunError}") +
+                (if (offline) "Couldn't reach ${Words.current.pc}." else "Couldn't back up. ${s.lastRunError}") +
                     " It tries again by itself (${grouped(pending)} waiting)." to true
             result == null ->
-                if (status == null) "Nothing new to back up, but your PC didn't answer just now." to true
-                else "Everything is already on your PC." to false
+                if (status == null) "Nothing new to back up, but ${Words.current.pc} didn't answer just now." to true
+                else "Everything is already in Cloud." to false
             left > 0uL && failed > 0uL -> "${plural(failed, "file")} couldn't back up. ${queue.value?.lastError.orEmpty()}".trim() to true
             left > 0uL -> (if (result.uploaded > 0uL) "Backed up ${grouped(result.uploaded)}, " else "") +
                 "${grouped(left)} still to go. It carries on by itself." to false
             result.uploaded > 0uL -> "Backed up ${plural(result.uploaded, "new photo or video", "new photos and videos")}." to false
-            else -> "Everything is already on your PC." to false
+            else -> "Everything is already in Cloud." to false
         }
     }
 
@@ -273,7 +273,7 @@ class BackupRunner(private val g: Graph) {
         g.session.updateAlternates(st.altUrls)
         g.session.learnServerId()
         val s = g.settings
-        s.pausedReason = if (st.backupReady) "" else st.backupBlockedReason ?: "Backups are paused on your PC."
+        s.pausedReason = if (st.backupReady) "" else st.backupBlockedReason ?: "Backups can't run right now."
         st.lastBackupAt?.let { if (it > s.lastBackupAt) s.lastBackupAt = it }
         notifyAlerts(st.alerts)
         if ((st.appUpdate?.versionCode ?: 0) > BuildConfig.VERSION_CODE) Scheduler.downloadUpdate(g.app)
@@ -539,7 +539,7 @@ object Notifications {
         nm.createNotificationChannels(
             listOf(
                 NotificationChannel(CH_BACKUP, "Backup progress", NotificationManager.IMPORTANCE_LOW),
-                NotificationChannel(CH_ALERTS, "Alerts from your PC", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CH_ALERTS, "Alerts from ${Words.current.pc}", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CH_UPDATES, "App updates", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CH_UPDATED, "Updated: open again", NotificationManager.IMPORTANCE_HIGH),
             ),
@@ -566,7 +566,7 @@ object Notifications {
         }
         val pct = if (p.bytesTotal > 0uL) (p.bytesDone.toDouble() / p.bytesTotal.toDouble() * 1000).toInt() else 0
         return b.setContentTitle("Backing up ${p.done} of ${p.total}")
-            .setContentText(p.current ?: when (p.phase) { BackupPhase.HASHING -> "Checking files"; BackupPhase.CHECKING -> "Asking your PC what it has"; else -> "" })
+            .setContentText(p.current ?: when (p.phase) { BackupPhase.HASHING -> "Checking files"; BackupPhase.CHECKING -> "Asking ${Words.current.pc} what it has"; else -> "" })
             .setProgress(1000, pct.coerceIn(0, 1000), false)
             .build()
     }

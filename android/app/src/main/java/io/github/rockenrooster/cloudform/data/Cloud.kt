@@ -2,6 +2,7 @@ package io.github.rockenrooster.cloudform.data
 
 import android.net.Uri
 import io.github.rockenrooster.cloudform.Graph
+import io.github.rockenrooster.cloudform.text.Words
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -69,7 +70,7 @@ object Cloud {
     private fun refusal(code: Int, body: String): CloudException {
         if (code == 401) return CloudException("This phone isn't signed in any more. Pair it again.", code)
         val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
-        return CloudException(msg ?: "The PC said no ($code).", code)
+        return CloudException(msg ?: "${Words.current.pcStart} said no ($code).", code)
     }
 
     private fun post(g: Graph, path: String, json: JSONObject) = call(g, "POST", path, json.toString().toRequestBody(JSON))
@@ -162,7 +163,7 @@ object Cloud {
                 val msg = runCatching { JSONObject(r.body?.string().orEmpty()).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
                 throw CloudException(msg ?: "Couldn't download it (${r.code}).", r.code)
             }
-            val body = r.body ?: throw CloudException("The PC sent nothing.", r.code)
+            val body = r.body ?: throw CloudException("${Words.current.pcStart} sent nothing.", r.code)
             val total = body.contentLength()
             dest.parentFile?.mkdirs()
             val part = File(dest.path + ".part")
@@ -204,7 +205,7 @@ object Cloud {
             }
             if (!r.isSuccessful) {
                 val msg = runCatching { JSONObject(text).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
-                throw CloudException(msg ?: "The PC said no (${r.code}).", r.code)
+                throw CloudException(msg ?: "${Words.current.pcStart} said no (${r.code}).", r.code)
             }
             return JSONObject(text).getLong("offset")
         }

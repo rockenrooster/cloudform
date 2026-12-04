@@ -114,7 +114,7 @@ impl Library {
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 cf_proto::codes::LIBRARY_OFFLINE,
                 format!(
-                    "The drive for \"{}\" isn't connected to the PC. Backups are paused until it's back.",
+                    "The drive for \"{}\" isn't connected. Backups are paused until it's back.",
                     self.name
                 ),
             ));
@@ -126,7 +126,7 @@ impl Library {
                     axum::http::StatusCode::INSUFFICIENT_STORAGE,
                     cf_proto::codes::DISK_FULL,
                     format!(
-                        "The drive for \"{}\" is nearly full ({} free). Backups are paused; free some space on the PC.",
+                        "The drive for \"{}\" is nearly full ({} free). Backups are paused until some space is freed.",
                         self.name,
                         human_bytes(free)
                     ),

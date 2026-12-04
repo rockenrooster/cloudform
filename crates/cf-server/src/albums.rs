@@ -301,7 +301,7 @@ async fn link_folder(
 fn changeable(a: &AlbumSummary) -> ApiResult<()> {
     if a.kind == AlbumKind::Folder && (a.linked || !a.editable) {
         return Err(AppError::bad(
-            "This album shows a folder as it is, so it can't be changed here. Change the folder in Files or on the PC.",
+            "This album shows a folder as it is, so it can't be changed here. Change the folder itself in Files.",
         ));
     }
     Ok(())

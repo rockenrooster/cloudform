@@ -85,6 +85,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.graph
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.albums.AddPhotosScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
@@ -353,14 +354,14 @@ private fun PhotosScreen(padding: PaddingValues) {
         RefreshBox(refreshing = vm.syncing && !empty, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
             val err = vm.syncError
             when {
-                empty && vm.syncing -> Loading(label = "Getting your library from your PC…")
+                empty && vm.syncing -> Loading(label = "Getting your library from Cloud…")
                 empty && err != null ->
-                    StateMessage(Icons.Outlined.CloudOff, "Can't reach your PC", err, action = "Try again") { vm.sync() }
+                    StateMessage(Icons.Outlined.CloudOff, "Can't reach ${Words.current.pc}", err, action = "Try again") { vm.sync() }
                 empty ->
                     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         StateMessage(
                             Icons.Outlined.PhotoLibrary, "No photos yet",
-                            "Photos appear here once your PC has scanned its folders or this phone has backed up.",
+                            "Photos appear here once ${Words.current.pc} has scanned its folders or this phone has backed up.",
                         )
                     }
                 !vm.source.loaded -> Loading()

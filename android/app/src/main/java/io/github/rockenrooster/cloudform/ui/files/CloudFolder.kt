@@ -75,6 +75,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -476,7 +477,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 val note: @Composable () -> Unit = {
                     if (error != null && listing == null) {
                         Text(
-                            "Offline: showing the photos this phone knows. Other files show when Cloud is back.",
+                            "Offline: showing the photos this phone knows. Other files show when ${Words.current.pc} is back.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm),
@@ -1085,7 +1086,7 @@ internal fun openOnPhone(ctx: Context, f: File, say: (String) -> Unit) {
     try {
         ctx.startActivity(Intent.createChooser(intent, "Open “${f.name}” with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
-        say("No app on this phone opens .${f.extension} files. Save it, or open it on the PC.")
+        say("No app on this phone opens .${f.extension} files. Save it, or open it in the web app on a computer.")
     }
 }
 
