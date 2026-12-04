@@ -381,20 +381,23 @@ private fun SignInStep(onBack: () -> Unit) {
         }
     }
 
-    val canSignIn = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty()
+    // Checked when they run: the keyboard's Done can hold an older copy of these functions.
+    fun canSignIn() = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty()
 
     fun signIn() {
-        if (!canSignIn) return
+        if (!canSignIn()) return
         server = withScheme(server)
         run { g.core.login(server, user.trim(), pass, g.session.hello()) }
     }
 
-    val token = mfaToken
-    val canVerify = !busy && code.isNotBlank()
+    fun canVerify() = !busy && code.isNotBlank()
 
     fun verify() {
-        if (canVerify && token != null) run { g.core.loginMfa(server.trim(), token, if (recovery) "recovery" else "totp", code.trim()) }
+        val t = mfaToken
+        if (canVerify() && t != null) run { g.core.loginMfa(server.trim(), t, if (recovery) "recovery" else "totp", code.trim()) }
     }
+
+    val token = mfaToken
 
     Page(if (token == null) "Sign in" else "Two-step sign-in", onBack = { if (token != null) mfaToken = null else onBack() }, step = 1) {
         if (token == null) {
@@ -412,7 +415,7 @@ private fun SignInStep(onBack: () -> Unit) {
             PasswordField(pass, { pass = it }, "Password", Modifier.fillMaxWidth(), autofill = ContentType.Password, onDone = ::signIn)
             error?.let { Callout(it, Tone.Error) }
             Button(
-                enabled = canSignIn,
+                enabled = canSignIn(),
                 onClick = ::signIn,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in") }
@@ -430,7 +433,7 @@ private fun SignInStep(onBack: () -> Unit) {
             )
             error?.let { Callout(it, Tone.Error) }
             Button(
-                enabled = canVerify,
+                enabled = canVerify(),
                 onClick = ::verify,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Verify") }
