@@ -139,7 +139,6 @@ enum class ThemeMode(val key: String, val label: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 /**
  * Windows with a full-screen viewer open over them right now: their bars' icons stay light, over its
  * black, whatever the theme. The viewer sets them when it opens and puts the theme's own back when it
@@ -147,6 +146,7 @@ enum class ThemeMode(val key: String, val label: String) {
  */
 internal val underViewer: MutableSet<Window> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CloudformTheme(mode: ThemeMode, content: @Composable () -> Unit) {
     val dark = when (mode) {
