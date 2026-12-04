@@ -109,7 +109,6 @@ import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
 import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
-import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
 import io.github.rockenrooster.cloudform.ui.settings.AccountButton
 import io.github.rockenrooster.cloudform.ui.settings.AccountScreen
 import io.github.rockenrooster.cloudform.ui.settings.TrashScreen
@@ -119,6 +118,10 @@ import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerController
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerOverlay
 import io.github.rockenrooster.cloudform.ui.viewer.CastButton
+import io.github.rockenrooster.cloudform.ui.albums.Collection
+import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
+import io.github.rockenrooster.cloudform.ui.settings.SettingsPageScreen
+import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
 /** Screens navigate with this; it is the app's single NavHostController. */
 val LocalNav = staticCompositionLocalOf<NavHostController> { error("No NavHost") }
@@ -129,10 +132,10 @@ val LocalViewer = staticCompositionLocalOf<ViewerController> { error("No viewer"
 private data class Tab(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector)
 
 private val tabs = listOf(
-    Tab("photos", "Photos", Icons.Outlined.PhotoLibrary, Icons.Filled.PhotoLibrary),
-    Tab("albums", "Albums", Icons.Outlined.PhotoAlbum, Icons.Filled.PhotoAlbum),
-    Tab("folders", "Files", Icons.Outlined.Folder, Icons.Filled.Folder),
-    Tab("search", "Search", Icons.Outlined.Search, Icons.Filled.Search),
+    Tab(Routes.PHOTOS, "Photos", Icons.Outlined.PhotoLibrary, Icons.Filled.PhotoLibrary),
+    Tab(Routes.ALBUMS, "Albums", Icons.Outlined.PhotoAlbum, Icons.Filled.PhotoAlbum),
+    Tab(Routes.FILES, "Files", Icons.Outlined.Folder, Icons.Filled.Folder),
+    Tab(Routes.SEARCH, "Search", Icons.Outlined.Search, Icons.Filled.Search),
 )
 
 private val tabRoutes = tabs.map { it.route }.toSet()
@@ -157,7 +160,7 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.betweenTabs() =
 fun CloudformRoot(pendingLink: MutableState<String?>, openRoute: MutableState<String?>) {
     val g = LocalContext.current.graph
     val session by g.session.state.collectAsStateWithLifecycle()
-    CloudformTheme(g.settings.theme) {
+    CloudformTheme(ThemeMode.of(g.settings.theme)) {
         // A Surface gives every screen the theme's background and text color (onBackground);
         // testTagsAsResourceId lets the macrobenchmark find the timeline by its test tag.
         Surface(
@@ -232,7 +235,7 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                     CompositionLocalProvider(LocalShared provides this) {
                         NavHost(
                             nav,
-                            startDestination = "photos",
+                            startDestination = Routes.PHOTOS,
                             enterTransition = {
                                 if (betweenTabs()) fadeIn(tween(TabInMs, delayMillis = TabOutMs)) + scaleIn(tween(TabInMs, delayMillis = TabOutMs), initialScale = 0.98f)
                                 else slideInHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { it / 8 } + fadeIn(tween(PushInMs, delayMillis = PushInDelayMs))
@@ -250,46 +253,45 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                                 else slideOutHorizontally(tween(Tokens.Motion.page, easing = Emphasized)) { it / 8 } + fadeOut(tween(PushOutMs))
                             },
                         ) {
-                            screen("photos") { PhotosScreen(padding) }
-                            screen("albums") { AlbumsScreen(padding) }
-                            screen("folders") { FilesScreen(padding) }
-                            screen("search") { SearchScreen(padding) }
-                            screen("album/{id}") { e -> AlbumScreen(e.arguments?.getString("id").orEmpty()) }
-                            screen("album-add/{id}") { e -> AddPhotosScreen(e.arguments?.getString("id").orEmpty()) }
-                            screen("albums/new") { CreateAlbumScreen() }
-                            screen("favorites") { CollectionScreen("favorites") }
-                            screen("videos") { CollectionScreen("videos") }
-                            screen("recent") { CollectionScreen("recent") }
-                            screen("year/{y}", listOf(navArgument("y") { type = NavType.IntType })) { e ->
-                                CollectionScreen("year", year = e.arguments?.getInt("y") ?: 0)
+                            screen(Routes.PHOTOS) { PhotosScreen(padding) }
+                            screen(Routes.ALBUMS) { AlbumsScreen(padding) }
+                            screen(Routes.FILES) { FilesScreen(padding) }
+                            screen(Routes.SEARCH) { SearchScreen(padding) }
+                            screen(Routes.ALBUM) { e -> AlbumScreen(e.arguments?.getString("id").orEmpty()) }
+                            screen(Routes.ADD_TO_ALBUM) { e -> AddPhotosScreen(e.arguments?.getString("id").orEmpty()) }
+                            screen(Routes.NEW_ALBUM) { CreateAlbumScreen() }
+                            screen(Routes.COLLECTION, listOf(navArgument("year") { type = NavType.IntType; defaultValue = 0 })) { e ->
+                                Collection.entries.find { it.name == e.arguments?.getString("kind") }?.let { CollectionScreen(it, e.arguments?.getInt("year") ?: 0) }
                             }
                             screen(
-                                "folder/{lib}?dir={dir}",
+                                Routes.FOLDER,
                                 listOf(
                                     navArgument("lib") { type = NavType.LongType },
                                     navArgument("dir") { type = NavType.StringType; defaultValue = "" },
                                 ),
                             ) { e -> CloudFolderScreen(e.arguments?.getLong("lib") ?: 0, e.arguments?.getString("dir").orEmpty()) }
-                            screen("uploads") { UploadsScreen() }
+                            screen(Routes.UPLOADS) { UploadsScreen() }
                             screen(
-                                "phone-docs?tree={tree}&doc={doc}&name={name}",
+                                Routes.PHONE_DOCS,
                                 listOf(
                                     navArgument("tree") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("doc") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("name") { type = NavType.StringType; defaultValue = "" },
                                 ),
                             ) { e -> PhoneDocsScreen(e.arguments?.getString("tree").orEmpty(), e.arguments?.getString("doc").orEmpty(), e.arguments?.getString("name").orEmpty()) }
-                            screen("backup") { BackupStatusScreen() }
-                            screen("phone-folders") { PhoneFoldersScreen() }
-                            screen("phone") { PhoneScreen() }
+                            screen(Routes.BACKUP) { BackupStatusScreen() }
+                            screen(Routes.PHONE_FOLDERS) { PhoneFoldersScreen() }
+                            screen(Routes.PHONE) { PhoneScreen() }
                             screen(
-                                "phone-folder/{id}?name={name}",
+                                Routes.PHONE_FOLDER,
                                 listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
                             ) { e -> PhoneFolderScreen(e.arguments?.getString("id").orEmpty(), e.arguments?.getString("name").orEmpty()) }
-                            screen("battery") { BatteryScreen() }
-                            screen("account") { AccountScreen() }
-                            screen("settings/{page}") { e -> SettingsPage(e.arguments?.getString("page").orEmpty()) }
-                            screen("trash") { TrashScreen() }
+                            screen(Routes.BATTERY) { BatteryScreen() }
+                            screen(Routes.ACCOUNT) { AccountScreen() }
+                            screen(Routes.SETTINGS) { e ->
+                                SettingsPage.entries.find { it.name == e.arguments?.getString("page") }?.let { SettingsPageScreen(it) }
+                            }
+                            screen(Routes.TRASH) { TrashScreen() }
                         }
                     }
                 }

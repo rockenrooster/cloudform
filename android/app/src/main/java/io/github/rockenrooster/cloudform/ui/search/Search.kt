@@ -80,8 +80,6 @@ import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.ui.albums.Load
-import io.github.rockenrooster.cloudform.ui.albums.albumRoute
-import io.github.rockenrooster.cloudform.ui.files.folderRoute
 import io.github.rockenrooster.cloudform.ui.gallery.ListSource
 import io.github.rockenrooster.cloudform.ui.gallery.localOffsetMinutes
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
@@ -97,6 +95,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.settings.AccountButton
+import io.github.rockenrooster.cloudform.ui.Routes
+import io.github.rockenrooster.cloudform.ui.albums.Collection
 
 private val FILTERS = listOf("all" to "All", "photos" to "Photos", "videos" to "Videos", "favorites" to "Favorites")
 
@@ -201,9 +201,9 @@ private fun Suggestions(onSearch: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
         item(key = "quick") {
             FlowRow(Modifier.padding(horizontal = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-                QuickChip(Icons.Filled.Favorite, "Favorites") { nav.navigate("favorites") }
-                QuickChip(Icons.Outlined.SmartDisplay, "Videos") { nav.navigate("videos") }
-                QuickChip(Icons.Outlined.NewReleases, "Recently added") { nav.navigate("recent") }
+                QuickChip(Icons.Filled.Favorite, "Favorites") { nav.navigate(Routes.collection(Collection.Favorites)) }
+                QuickChip(Icons.Outlined.SmartDisplay, "Videos") { nav.navigate(Routes.collection(Collection.Videos)) }
+                QuickChip(Icons.Outlined.NewReleases, "Recently added") { nav.navigate(Routes.collection(Collection.Recent)) }
                 QuickChip(Icons.Outlined.Screenshot, "Screenshots") { onSearch("Screenshot") }
             }
         }
@@ -227,7 +227,7 @@ private fun Suggestions(onSearch: (String) -> Unit) {
             item(key = "years") {
                 FlowRow(Modifier.padding(horizontal = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     years.forEach { (y, n) ->
-                        AssistChip(onClick = { nav.navigate("year/$y") }, label = { Text("$y · ${grouped(n)}") })
+                        AssistChip(onClick = { nav.navigate(Routes.collection(Collection.Year, y)) }, label = { Text("$y · ${grouped(n)}") })
                     }
                 }
             }
@@ -237,7 +237,7 @@ private fun Suggestions(onSearch: (String) -> Unit) {
             item(key = "folders") {
                 LazyRow(contentPadding = PaddingValues(horizontal = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     items(folders, key = { (lib, d) -> "$lib:${d.dir}" }) { (lib, d) ->
-                        Column(Modifier.width(112.dp).clickable { nav.navigate(folderRoute(lib, d.dir)) }, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                        Column(Modifier.width(112.dp).clickable { nav.navigate(Routes.folder(lib, d.dir)) }, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.size(112.dp)) {
                                 val cover = d.cover
                                 if (cover != null && server != null) {
@@ -333,7 +333,7 @@ private fun Results(
                     LazyRow(contentPadding = PaddingValues(horizontal = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                         items(hits.folders, key = { "${it.libraryId}:${it.dir}" }) { f ->
                             AssistChip(
-                                onClick = { onOpen(); nav.navigate(folderRoute(f.libraryId, f.dir)) },
+                                onClick = { onOpen(); nav.navigate(Routes.folder(f.libraryId, f.dir)) },
                                 label = { Text("${f.dir.substringAfterLast('/')} · ${grouped(f.count.toLong())}", maxLines = 1) },
                                 leadingIcon = { Icon(Icons.Outlined.Folder, null, Modifier.size(AssistChipDefaults.IconSize)) },
                             )
@@ -346,7 +346,7 @@ private fun Results(
                     LazyRow(contentPadding = PaddingValues(horizontal = Tokens.Space.md), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                         items(albums, key = { it.id }) { a ->
                             AssistChip(
-                                onClick = { onOpen(); nav.navigate(albumRoute(a.id)) },
+                                onClick = { onOpen(); nav.navigate(Routes.album(a.id)) },
                                 label = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = { Icon(Icons.Outlined.PhotoAlbum, null, Modifier.size(AssistChipDefaults.IconSize)) },
                             )

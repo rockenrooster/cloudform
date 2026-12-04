@@ -125,14 +125,25 @@ private val shapes = Tokens.Radius.run {
 @OptIn(ExperimentalMaterial3Api::class)
 private val ripple = RippleConfiguration(rippleAlpha = RippleAlpha(draggedAlpha = 0.24f, focusedAlpha = 0.24f, hoveredAlpha = 0.16f, pressedAlpha = 0.32f))
 
-/** Dark-first; "light" and "system" are options in Settings. */
+/** The app's look, as kept in Settings ([key]): dark first. */
+enum class ThemeMode(val key: String, val label: String) {
+    Dark("dark", "Dark"),
+    Light("light", "Light"),
+    System("system", "Like the phone"),
+    ;
+
+    companion object {
+        fun of(key: String) = entries.firstOrNull { it.key == key } ?: Dark
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CloudformTheme(mode: String, content: @Composable () -> Unit) {
+fun CloudformTheme(mode: ThemeMode, content: @Composable () -> Unit) {
     val dark = when (mode) {
-        "light" -> false
-        "system" -> isSystemInDarkTheme()
-        else -> true
+        ThemeMode.Light -> false
+        ThemeMode.System -> isSystemInDarkTheme()
+        ThemeMode.Dark -> true
     }
     // Status and navigation bar icons follow the theme as it changes (the activity set them only once,
     // so switching to Light in Settings left white icons on a white bar until a restart).

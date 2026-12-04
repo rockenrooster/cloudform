@@ -205,6 +205,7 @@ import io.github.rockenrooster.cloudform.ui.LocalChrome
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import io.github.rockenrooster.cloudform.ui.PasswordField
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -326,7 +327,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
 
     fun open(e: CloudEntry) {
         if (e.isDir) {
-            nav.navigate(folderRoute(libraryId, pathOf(e)))
+            nav.navigate(Routes.folder(libraryId, pathOf(e)))
             return
         }
         if ((asList || !photoLib) && isPicture(e.name)) {
@@ -365,7 +366,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
             describe(ctx, u)?.let { (name, size) -> Triple(u, name, size) }
         }
         FileUploads.add(ctx, libraryId, dir, files)
-        snack.show("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.", "See") { nav.navigate("uploads") }
+        snack.show("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.", "See") { nav.navigate(Routes.UPLOADS) }
     }
 
     // Delete: only what this account may (the PC says which); the rest waits for a browser.
@@ -734,7 +735,7 @@ private fun Breadcrumbs(libraryId: Long, libraryName: String, dir: String) {
         if (keep != null) {
             while (nav.currentBackStackEntry != keep && nav.popBackStack()) continue
         } else {
-            nav.navigate(folderRoute(libraryId, target))
+            nav.navigate(Routes.folder(libraryId, target))
         }
     }
     // Deep down, the row starts at its end: the folder you're in shows, the way up scrolls.

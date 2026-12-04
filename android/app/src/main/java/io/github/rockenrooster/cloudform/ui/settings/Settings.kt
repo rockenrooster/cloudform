@@ -107,10 +107,12 @@ import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.image
 import io.github.rockenrooster.cloudform.ui.backup.toneColor
 import io.github.rockenrooster.cloudform.work.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.Routes
+import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
-private val themes = listOf("dark" to "Dark", "light" to "Light", "system" to "Like the phone")
+private val themes = ThemeMode.entries.map { it.key to it.label }
 
 /** A settings page: a title, back, and its groups, scrolling under a bar that tints once it does. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -174,7 +176,7 @@ fun AccountScreen() {
         }
         // The backup at a glance: the card opens Backup; Back up now works from here.
         Surface(
-            onClick = { nav.navigate("backup") },
+            onClick = { nav.navigate(Routes.BACKUP) },
             color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large,
             modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md),
         ) {
@@ -196,24 +198,24 @@ fun AccountScreen() {
             }
         }
         CardGroup(Modifier.padding(top = Tokens.Space.sm)) {
-            NavRow(Icons.Outlined.PhoneAndroid, "On this phone", "Free up space") { nav.navigate("phone") }
-            NavRow(Icons.Outlined.Delete, "Trash", "Put back photos and files you deleted") { nav.navigate("trash") }
+            NavRow(Icons.Outlined.PhoneAndroid, "On this phone", "Free up space") { nav.navigate(Routes.PHONE) }
+            NavRow(Icons.Outlined.Delete, "Trash", "Put back photos and files you deleted") { nav.navigate(Routes.TRASH) }
         }
         GroupHeader("Settings")
         CardGroup {
             NavRow(
                 Icons.Outlined.Image, "Viewing",
                 "${labelOf(qualities, s.qualityWifi)} on Wi-Fi · ${labelOf(qualities, s.qualityMobile)} on mobile data",
-            ) { nav.navigate("settings/viewing") }
+            ) { nav.navigate(Routes.settings(SettingsPage.Viewing)) }
             DropdownRow("Theme", themes, s.theme, icon = Icons.Outlined.Palette) { s.theme = it }
-            NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + if (device?.admin == true) " and your PC" else "") { nav.navigate("settings/storage") }
+            NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + if (device?.admin == true) " and your PC" else "") { nav.navigate(Routes.settings(SettingsPage.Storage)) }
             NavRow(
                 Icons.Outlined.Info, "About and updates",
                 "Cloudform ${BuildConfig.VERSION_NAME}" + when (update) {
                     is Updater.State.Available, is Updater.State.Ready, is Updater.State.Confirm -> " · update ready"
                     else -> ""
                 },
-            ) { nav.navigate("settings/about") }
+            ) { nav.navigate(Routes.settings(SettingsPage.About)) }
         }
         Spacer(Modifier.height(Tokens.Space.sm))
         CardGroup {
@@ -256,7 +258,7 @@ fun AccountButton() {
     val g = LocalContext.current.graph
     val nav = LocalNav.current
     val h = rememberBackupHeadline()
-    IconButton(onClick = { nav.navigate("account") }, modifier = Modifier.semantics { contentDescription = "Account. Backup: ${h.title}" }) {
+    IconButton(onClick = { nav.navigate(Routes.ACCOUNT) }, modifier = Modifier.semantics { contentDescription = "Account. Backup: ${h.title}" }) {
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             if (h.tone == BackupHeadline.Tone.Busy) {
                 val p = h.progress
@@ -277,13 +279,16 @@ fun AccountButton() {
 
 /** One page of Settings, by its route's name. */
 @Composable
-fun SettingsPage(page: String) {
+fun SettingsPageScreen(page: SettingsPage) {
     when (page) {
-        "viewing" -> ViewingPage()
-        "storage" -> StoragePage()
-        else -> AboutPage()
+        SettingsPage.Viewing -> ViewingPage()
+        SettingsPage.Storage -> StoragePage()
+        SettingsPage.About -> AboutPage()
     }
 }
+
+/** The pages under Account → Settings. */
+enum class SettingsPage { Viewing, Storage, About }
 
 @Composable
 private fun ViewingPage() {

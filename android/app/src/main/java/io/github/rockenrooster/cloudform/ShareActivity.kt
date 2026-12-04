@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.core.content.IntentCompat
 import io.github.rockenrooster.cloudform.ui.files.SendToScreen
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
+import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
 /** "Share → Cloudform" from any app: pick a folder on the PC, and the files go there. */
 class ShareActivity : ComponentActivity() {
@@ -27,7 +28,7 @@ class ShareActivity : ComponentActivity() {
             return
         }
         setContent {
-            CloudformTheme(graph.settings.theme) {
+            CloudformTheme(ThemeMode.of(graph.settings.theme)) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     SendToScreen(uris) { finish() }
                 }

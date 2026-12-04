@@ -111,9 +111,7 @@ import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
-import io.github.rockenrooster.cloudform.ui.albums.albumRoute
 import io.github.rockenrooster.cloudform.ui.dayTitle
-import io.github.rockenrooster.cloudform.ui.files.folderRoute
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.core.Album
@@ -163,6 +161,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import io.github.rockenrooster.cloudform.data.PcFile
 import androidx.compose.runtime.collectAsState
+import io.github.rockenrooster.cloudform.ui.Routes
+import androidx.compose.runtime.saveable.rememberSaveable
 
 /** What the viewer pages through. `reveal` scrolls the source grid to an index and returns that cell's bounds. */
 @Stable
@@ -242,7 +242,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     var actions by remember { mutableIntStateOf(0) } // the action row's height: a video's time bar sits on it
     var tiles by remember { mutableIntStateOf(0) } // the tiles' own height (they grow with the font)
     var zoomed by remember { mutableStateOf(false) }
-    var sheet by remember { mutableStateOf<String?>(null) } // "info" | "share" | "album"
+    var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var menu by remember { mutableStateOf(false) } // the ⋮ menu is open
     val save = rememberPhoneSave()
     FreeRotationOnClose()
@@ -331,7 +331,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                             when {
                                 y > screen.height * 0.12f || (y > 0f && velocity > 1800f) -> close()
                                 y < -screen.height * 0.03f || (y < 0f && velocity < -1200f) -> {
-                                    sheet = "info"
+                                    sheet = Sheet.Info
                                     Animatable(y).animateTo(0f, tween(Tokens.Motion.base)) { dragY.floatValue = value }
                                 }
                                 else -> Animatable(y).animateTo(0f, tween(Tokens.Motion.fast)) { dragY.floatValue = value }
@@ -448,7 +448,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                             Modifier.widthIn(max = 560.dp).height(IntrinsicSize.Min).onSizeChanged { tiles = it.height },
                             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
                         ) {
-                        ChromeAction(Icons.Outlined.Share, "Share") { sheet = "share" }
+                        ChromeAction(Icons.Outlined.Share, "Share") { sheet = Sheet.Share }
                         ChromeAction(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite", on = fav) {
                             val uid = current.uid
                             favorites[uid] = !fav // optimistic; the core updates its local copy before the server answers
@@ -463,8 +463,8 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                                 }
                             }
                         }
-                        ChromeAction(Icons.Outlined.LibraryAdd, "Add to album") { sheet = "album" }
-                        ChromeAction(Icons.Outlined.Info, "Info") { sheet = "info" }
+                        ChromeAction(Icons.Outlined.LibraryAdd, "Add to album") { sheet = Sheet.Album }
+                        ChromeAction(Icons.Outlined.Info, "Info") { sheet = Sheet.Info }
                         }
                     }
                 }
@@ -473,21 +473,25 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
 
         val item = current
         if (item != null) when (sheet) {
-            "info" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
+            Sheet.Info -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
                 InfoPanel(item) { route ->
                     sheet = null
                     viewer.dismiss()
                     nav.navigate(route)
                 }
             }
-            "share" -> ShareSheet(uids = listOf(item.uid), albumId = null, single = item, onDismiss = { sheet = null })
-            "album" -> AddToAlbumSheet(uids = listOf(item.uid), onDismiss = { sheet = null }) { done, albumId ->
+            Sheet.Share -> ShareSheet(uids = listOf(item.uid), albumId = null, single = item, onDismiss = { sheet = null })
+            Sheet.Album -> AddToAlbumSheet(uids = listOf(item.uid), onDismiss = { sheet = null }) { done, albumId ->
                 sheet = null
-                if (albumId != null) snack.show(done, "View") { viewer.dismiss(); nav.navigate(albumRoute(albumId)) } else snack.show(done)
+                if (albumId != null) snack.show(done, "View") { viewer.dismiss(); nav.navigate(Routes.album(albumId)) } else snack.show(done)
             }
+            null -> Unit
         }
     }
 }
+
+/** The sheets over the photo viewer. */
+private enum class Sheet { Info, Share, Album }
 
 /** A viewer's bars come and go like a video's own controls, at their pace: the top one up, the bottom one down. */
 private const val BAR_MS = 250
@@ -745,7 +749,7 @@ private fun InfoPanel(item: MediaItem, onOpen: (String) -> Unit) {
         }
         val dir = item.path.substringBeforeLast('/', "")
         InfoRow(Icons.Outlined.Folder, (i?.libraryName?.let { "$it / " } ?: "") + dir.ifEmpty { "(top folder)" }, null) {
-            TextButton(onClick = { onOpen(folderRoute(item.libraryId, dir)) }) { Text("Show") }
+            TextButton(onClick = { onOpen(Routes.folder(item.libraryId, dir)) }) { Text("Show") }
         }
         i?.originDeviceName?.let {
             val here = item.originDevice != null && item.originDevice == g.settings.deviceId
@@ -760,7 +764,7 @@ private fun InfoPanel(item: MediaItem, onOpen: (String) -> Unit) {
                 Icon(Icons.Outlined.PhotoAlbum, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Tokens.Space.sm))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     albums.forEach { a ->
-                        AssistChip(onClick = { onOpen(albumRoute(a.id)) }, label = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                        AssistChip(onClick = { onOpen(Routes.album(a.id)) }, label = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                 }
             }

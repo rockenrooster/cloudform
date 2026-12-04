@@ -17,9 +17,11 @@ import io.github.rockenrooster.cloudform.ui.CloudformRoot
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.work.Updater
 import android.view.KeyEvent
+import io.github.rockenrooster.cloudform.ui.Routes
+import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
 /** The screens a `cloudform://open/<route>` link may open (the ones notifications point at). */
-private val OPEN_ROUTES = setOf("backup", "battery")
+private val OPEN_ROUTES = setOf(Routes.BACKUP, Routes.BATTERY)
 
 class MainActivity : ComponentActivity() {
     /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
@@ -32,13 +34,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Light status-bar icons on the dark-first theme; follow the phone only when asked to.
-        when (graph.settings.theme) {
-            "light" -> enableEdgeToEdge(
+        when (ThemeMode.of(graph.settings.theme)) {
+            ThemeMode.Light -> enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                 navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             )
-            "system" -> enableEdgeToEdge()
-            else -> enableEdgeToEdge(
+            ThemeMode.System -> enableEdgeToEdge()
+            ThemeMode.Dark -> enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
                 navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             )

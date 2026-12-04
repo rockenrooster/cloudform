@@ -26,6 +26,7 @@ import io.github.rockenrooster.cloudform.ui.LocalSnack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /**
  * Deleting mistaken pictures from this phone, for the viewer and the selection bar. Only photos this
@@ -47,7 +48,7 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     fun say(text: String) = snack.show(text)
 
     /** Deleted: where to put it back is one tap away. */
-    fun saidDeleted(text: String) = snack.show(text, "Trash") { nav.navigate("trash") }
+    fun saidDeleted(text: String) = snack.show(text, "Trash") { nav.navigate(Routes.TRASH) }
 
     val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         saidDeleted(

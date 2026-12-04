@@ -93,7 +93,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.backup.phoneFolderRoute
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -105,9 +104,7 @@ import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.theme.KindColors
 import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
 import io.github.rockenrooster.cloudform.ui.settings.AccountButton
-
-/** A folder in a library on the PC (Cloud side of Files). */
-fun folderRoute(libraryId: Long, dir: String) = "folder/$libraryId?dir=${Uri.encode(dir)}"
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /** A kind of file: its icon, and its colour from the theme's [KindColors] (light or dark). */
 private class FileKind(val icon: ImageVector, val color: (KindColors) -> Color)
@@ -230,7 +227,7 @@ private fun CloudSide() {
                             if (failed > 0 && active == 0) Tone.Error else Tone.Info,
                             Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs),
                             action = "See",
-                        ) { nav.navigate("uploads") }
+                        ) { nav.navigate(Routes.UPLOADS) }
                     }
                 }
                 items(libs.sortedWith(compareBy({ it.kind == "files" }, { it.name.lowercase() })), key = { it.id }) { lib ->
@@ -249,7 +246,7 @@ private fun CloudSide() {
                                     (if (lib.online) "" else if (Words.current.admin) " · drive not connected to your PC" else " · not available right now") + (if (!lib.writable) " · read-only" else ""),
                             )
                         },
-                        modifier = Modifier.clickable { nav.navigate(folderRoute(lib.id, "")) },
+                        modifier = Modifier.clickable { nav.navigate(Routes.folder(lib.id, "")) },
                     )
                 }
             }
@@ -310,7 +307,7 @@ private fun PhoneSide() {
         } else if (phoneFolders == null) {
             item(key = "media-loading") { Box(Modifier.fillMaxWidth().padding(Tokens.Space.lg)) { LinearProgressIndicator(Modifier.fillMaxWidth()) } }
         }
-        items(phoneFolders.orEmpty(), key = { "b:" + it.id }) { b -> PhoneFolderRow(b, following = b.id in g.settings.buckets) { nav.navigate(phoneFolderRoute(b.id, b.name)) } }
+        items(phoneFolders.orEmpty(), key = { "b:" + it.id }) { b -> PhoneFolderRow(b, following = b.id in g.settings.buckets) { nav.navigate(Routes.phoneFolder(b.id, b.name)) } }
         phoneDocumentFolders(this, ctx, nav)
     }
 }

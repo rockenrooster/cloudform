@@ -57,8 +57,6 @@ import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.IconLabel
 
-fun phoneFolderRoute(id: String, name: String) = "phone-folder/${Uri.encode(id)}?name=${Uri.encode(name)}"
-
 /**
  * One phone folder, backed up or not: its photos by month with backed-up marks. Back the folder up
  * (or stop), or pick photos to back up just those, or to free their space once they're on the PC.

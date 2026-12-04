@@ -158,6 +158,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.saveable.rememberSaveable
 import io.github.rockenrooster.cloudform.ui.onboarding.saveFolders
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /** What the backup is doing right now: one source for every screen (BackupRunner.headline). */
 @Composable
@@ -287,7 +288,7 @@ fun BackupStatusScreen() {
                 Callout(
                     "Background use is limited for Cloudform, so new photos can wait until you open the app.",
                     Tone.Warning, title = "Android may stop backups", icon = Icons.Outlined.BatteryAlert, action = "Fix",
-                ) { nav.navigate("battery") }
+                ) { nav.navigate(Routes.BATTERY) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                 Button(enabled = idle, onClick = { started("Starting… It keeps going if you leave the app."); Scheduler.backUpNow(ctx) }) {
@@ -353,11 +354,11 @@ fun BackupStatusScreen() {
             Section("What")
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = Tokens.Space.xs)) {
-                    NavRow(Icons.Outlined.Folder, "Phone folders", foldersSummary(s)) { nav.navigate("phone-folders") }
+                    NavRow(Icons.Outlined.Folder, "Phone folders", foldersSummary(s)) { nav.navigate(Routes.PHONE_FOLDERS) }
                     NavRow(
                         Icons.Outlined.BatteryChargingFull, "Battery checklist",
                         if (isBatteryExempt(ctx)) "Background use allowed" else "Background use is limited: backups may stall",
-                    ) { nav.navigate("battery") }
+                    ) { nav.navigate(Routes.BATTERY) }
                 }
             }
             Box(Modifier.navigationBarsPadding().padding(bottom = Tokens.Space.lg))
@@ -519,7 +520,7 @@ fun PhoneScreen() {
             freeUp.Notices()
             when {
                 items == null -> Loading()
-                g.settings.buckets.isEmpty() -> StateMessage(Icons.Outlined.Folder, "No phone folders chosen", "Choose which folders back up first.", action = "Choose folders") { nav.navigate("phone-folders") }
+                g.settings.buckets.isEmpty() -> StateMessage(Icons.Outlined.Folder, "No phone folders chosen", "Choose which folders back up first.", action = "Choose folders") { nav.navigate(Routes.PHONE_FOLDERS) }
                 list.isEmpty() -> StateMessage(Icons.Outlined.PhoneAndroid, "Nothing here", "The folders you chose have no photos or videos.")
                 else -> {
                     Summary(

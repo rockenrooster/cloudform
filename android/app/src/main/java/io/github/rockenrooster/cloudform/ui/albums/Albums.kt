@@ -144,6 +144,7 @@ import java.time.format.DateTimeFormatter
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import io.github.rockenrooster.cloudform.ui.theme.LocalKindColors
 import io.github.rockenrooster.cloudform.ui.settings.AccountButton
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /** Load state for screens that need the server. */
 sealed interface Load<out T> {
@@ -207,7 +208,7 @@ fun AlbumsScreen(padding: PaddingValues) {
             TopAppBar(
                 title = { Text("Albums") },
                 actions = {
-                    TextButton(onClick = { nav.navigate("albums/new") }) {
+                    TextButton(onClick = { nav.navigate(Routes.NEW_ALBUM) }) {
                         IconLabel(Icons.Outlined.Add, "New album")
                     }
                     AccountButton()
@@ -247,7 +248,7 @@ fun AlbumsScreen(padding: PaddingValues) {
                             }
                         }
                     } else {
-                        items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate(albumRoute(a.id)) } }
+                        items(s.value, key = { it.id }) { a -> AlbumCard(a, server) { nav.navigate(Routes.album(a.id)) } }
                     }
                 }
             }
@@ -270,9 +271,9 @@ private fun Collections() {
     val accent = MaterialTheme.colorScheme.tertiary
     // Three that share the width: nothing hides off the edge. (On this phone and Trash are on Account.)
     Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-        CollectionTile(Icons.Filled.Favorite, accent, "Favorites", counts?.first?.let { plural(it, "item") }, Modifier.weight(1f)) { nav.navigate("favorites") }
-        CollectionTile(Icons.Outlined.SmartDisplay, LocalKindColors.current.movie, "Videos", counts?.second?.let { plural(it, "video") }, Modifier.weight(1f)) { nav.navigate("videos") }
-        CollectionTile(Icons.Outlined.NewReleases, LocalKindColors.current.picture, "Recent", "Newest first", Modifier.weight(1f)) { nav.navigate("recent") }
+        CollectionTile(Icons.Filled.Favorite, accent, "Favorites", counts?.first?.let { plural(it, "item") }, Modifier.weight(1f)) { nav.navigate(Routes.collection(Collection.Favorites)) }
+        CollectionTile(Icons.Outlined.SmartDisplay, LocalKindColors.current.movie, "Videos", counts?.second?.let { plural(it, "video") }, Modifier.weight(1f)) { nav.navigate(Routes.collection(Collection.Videos)) }
+        CollectionTile(Icons.Outlined.NewReleases, LocalKindColors.current.picture, "Recent", "Newest first", Modifier.weight(1f)) { nav.navigate(Routes.collection(Collection.Recent)) }
     }
 }
 
@@ -324,9 +325,6 @@ private fun yearSpan(a: Album): String? {
     val to = a.end?.let { Instant.ofEpochMilli(it).atZone(zone).year } ?: from
     return if (from == to) "$from" else "${minOf(from, to)}–${maxOf(from, to)}"
 }
-
-/** An album's route: its id holds ':' and '/', so it's encoded (Navigation decodes it). */
-fun albumRoute(id: String) = "album/${Uri.encode(id)}"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -466,7 +464,7 @@ fun AlbumScreen(id: String) {
                 val source = remember(items) { ListSource(items) }
                 val subs = p.subalbums
                 val header: @Composable () -> Unit = {
-                    AlbumHeader(p.album, server, onAdd = if (canAdd) ({ nav.navigate("album-add/${Uri.encode(id)}") }) else null, onShare = { share = true })
+                    AlbumHeader(p.album, server, onAdd = if (canAdd) ({ nav.navigate(Routes.addToAlbum(id)) }) else null, onShare = { share = true })
                 }
                 if (items.isEmpty() && subs.isEmpty()) {
                     Column(Modifier.padding(pad)) {
@@ -475,7 +473,7 @@ fun AlbumScreen(id: String) {
                             Icons.Outlined.PhotoLibrary, "This album is empty",
                             if (canAdd) "Add photos from your library, or pick some in Photos and choose Add to album." else "Photos added to this album show here.",
                             action = if (canAdd) "Add photos" else null,
-                        ) { nav.navigate("album-add/${Uri.encode(id)}") }
+                        ) { nav.navigate(Routes.addToAlbum(id)) }
                     }
                 } else {
                     val headerRows = 1 + (if (subs.isNotEmpty()) 1 + subs.size + (if (items.isNotEmpty()) 1 else 0) else 0)
@@ -502,7 +500,7 @@ fun AlbumScreen(id: String) {
                                             },
                                             headlineContent = { Text(a.name) },
                                             supportingContent = { Text(plural(a.count, "item")) },
-                                            modifier = Modifier.clickable { nav.navigate(albumRoute(a.id)) },
+                                            modifier = Modifier.clickable { nav.navigate(Routes.album(a.id)) },
                                         )
                                     }
                                 }
@@ -550,7 +548,7 @@ fun AlbumScreen(id: String) {
                                     val back = g.core.createAlbum(a.name, uids, false)
                                     a.cover?.let { runCatching { g.core.setAlbumCover(back.id, it) } }
                                     g.albumsChanged.value++
-                                    snack.show("“${a.name}” is back", "View") { nav.navigate(albumRoute(back.id)) }
+                                    snack.show("“${a.name}” is back", "View") { nav.navigate(Routes.album(back.id)) }
                                 } catch (e: FfiException) {
                                     snack.show(e.plain())
                                 }
@@ -732,7 +730,7 @@ fun CreateAlbumScreen() {
                                     picker.selection.clear()
                                     g.albumsChanged.value++
                                     nav.popBackStack()
-                                    nav.navigate(albumRoute(a.id))
+                                    nav.navigate(Routes.album(a.id))
                                 } catch (e: FfiException) {
                                     g.session.check(e)
                                     error = e.plain()
@@ -785,20 +783,20 @@ fun CreateAlbumScreen() {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CollectionScreen(kind: String, year: Int = 0) {
+fun CollectionScreen(kind: Collection, year: Int = 0) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
     val server = g.session.serverUrl ?: return
     val title = when (kind) {
-        "favorites" -> "Favorites"
-        "videos" -> "Videos"
-        "recent" -> "Recently added"
-        else -> year.toString()
+        Collection.Favorites -> "Favorites"
+        Collection.Videos -> "Videos"
+        Collection.Recent -> "Recently added"
+        Collection.Year -> year.toString()
     }
     val app = ctx.applicationContext as Application
-    val vm: TimelineViewModel? = if (kind == "recent") null else viewModel(key = "$kind:$year") { TimelineViewModel(app, filterFor(kind, year)) }
-    val recent by produceRecent(kind == "recent")
+    val vm: TimelineViewModel? = if (kind == Collection.Recent) null else viewModel(key = "$kind:$year") { TimelineViewModel(app, filterFor(kind, year)) }
+    val recent by produceRecent(kind == Collection.Recent)
     val ownSelection = remember { mutableStateMapOf<String, Boolean>() }
     val selection = vm?.selection ?: ownSelection
     val total = vm?.source?.totalItems ?: recent?.size ?: 0
@@ -823,10 +821,10 @@ fun CollectionScreen(kind: String, year: Int = 0) {
         when {
             !loaded -> Loading(Modifier.padding(pad))
             total == 0 -> when (kind) {
-                "favorites" -> StateMessage(Icons.Outlined.FavoriteBorder, "No favorites yet", "Tap the heart on a photo or video to keep it here.", Modifier.padding(pad))
-                "videos" -> StateMessage(Icons.Outlined.SmartDisplay, "No videos yet", "Videos from Cloud and this phone show here.", Modifier.padding(pad))
-                "recent" -> StateMessage(Icons.Outlined.NewReleases, "Nothing here yet", "The newest photos and videos in Cloud show here.", Modifier.padding(pad))
-                else -> StateMessage(Icons.Outlined.PhotoLibrary, "Nothing from $year", null, Modifier.padding(pad))
+                Collection.Favorites -> StateMessage(Icons.Outlined.FavoriteBorder, "No favorites yet", "Tap the heart on a photo or video to keep it here.", Modifier.padding(pad))
+                Collection.Videos -> StateMessage(Icons.Outlined.SmartDisplay, "No videos yet", "Videos from Cloud and this phone show here.", Modifier.padding(pad))
+                Collection.Recent -> StateMessage(Icons.Outlined.NewReleases, "Nothing here yet", "The newest photos and videos in Cloud show here.", Modifier.padding(pad))
+                Collection.Year -> StateMessage(Icons.Outlined.PhotoLibrary, "Nothing from $year", null, Modifier.padding(pad))
             }
             vm != null -> TimelineGrid(vm.source, selection, server, contentPadding = pad)
             else -> {
@@ -838,9 +836,12 @@ fun CollectionScreen(kind: String, year: Int = 0) {
 }
 
 /** A year in the photos' local time, the way the timeline counts days. */
-private fun filterFor(kind: String, year: Int): ListFilter = when (kind) {
-    "favorites" -> ListFilter(favoritesOnly = true)
-    "videos" -> ListFilter(kind = "video")
+/** The ready-made collections: Favorites, Videos, Recently added, and a year. */
+enum class Collection { Favorites, Videos, Recent, Year }
+
+private fun filterFor(kind: Collection, year: Int): ListFilter = when (kind) {
+    Collection.Favorites -> ListFilter(favoritesOnly = true)
+    Collection.Videos -> ListFilter(kind = "video")
     else -> ListFilter(
         takenFrom = LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
         takenTo = LocalDate.of(year + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),

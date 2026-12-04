@@ -47,7 +47,6 @@ import io.github.rockenrooster.cloudform.ui.LocalChrome
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
-import io.github.rockenrooster.cloudform.ui.albums.albumRoute
 import io.github.rockenrooster.cloudform.ui.grouped
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
@@ -62,6 +61,7 @@ import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.PcFile
 import io.github.rockenrooster.cloudform.ui.originalUrl
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /**
  * The top bar while things are picked, on every grid: how many (the number rolls as it changes) and
@@ -141,7 +141,7 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
         AddToAlbumSheet(uids, onDismiss = { adding = null }) { done, albumId ->
             adding = null
             selection.clear()
-            if (albumId != null) snack.show(done, "View") { nav.navigate(albumRoute(albumId)) } else snack.show(done)
+            if (albumId != null) snack.show(done, "View") { nav.navigate(Routes.album(albumId)) } else snack.show(done)
         }
     }
 }

@@ -79,9 +79,7 @@ import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.IconLabel
-
-fun phoneDocsRoute(tree: String, doc: String, name: String) =
-    "phone-docs?tree=${Uri.encode(tree)}&doc=${Uri.encode(doc)}&name=${Uri.encode(name)}"
+import io.github.rockenrooster.cloudform.ui.Routes
 
 /** This phone's other files: the folders picked so far, and a way to add one. */
 internal fun phoneDocumentFolders(scope: LazyListScope, ctx: Context, nav: NavHostController) {
@@ -98,7 +96,7 @@ private fun PickedFolders(nav: NavHostController) {
         if (tree != null) {
             val p = PhoneFolders.add(ctx, tree)
             picked = PhoneFolders.all(ctx)
-            nav.navigate(phoneDocsRoute(p.uri, PhoneFolders.rootId(tree), p.name))
+            nav.navigate(Routes.phoneDocs(p.uri, PhoneFolders.rootId(tree), p.name))
         }
     }
     androidx.compose.foundation.layout.Column {
@@ -114,7 +112,7 @@ private fun PickedFolders(nav: NavHostController) {
                         tint = if (p.lib != null) extra.success else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
-                modifier = Modifier.clickable { nav.navigate(phoneDocsRoute(p.uri, PhoneFolders.rootId(Uri.parse(p.uri)), p.name)) },
+                modifier = Modifier.clickable { nav.navigate(Routes.phoneDocs(p.uri, PhoneFolders.rootId(Uri.parse(p.uri)), p.name)) },
             )
         }
         ListItem(
@@ -223,7 +221,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                             onClick = {
                                 when {
                                     sel.isNotEmpty() && !d.isDir -> if (sel.remove(d.id) == null) sel[d.id] = d
-                                    d.isDir -> nav.navigate(phoneDocsRoute(treeUri, d.id, d.name))
+                                    d.isDir -> nav.navigate(Routes.phoneDocs(treeUri, d.id, d.name))
                                     else -> openDoc(ctx, PhoneFolders.docUri(tree, d.id), d.mime, d.name) { snack.show(it) }
                                 }
                             },
@@ -241,7 +239,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                 CloudPicker("Upload to Cloud", plural(sel.size, "file"), "Send here", onCancel = { choosing = null }) { lib, at ->
                     val files = sel.values.map { Triple(PhoneFolders.docUri(tree, it.id), it.name, it.size) }
                     FileUploads.add(ctx, lib.id, at, files)
-                    snack.show("Sending ${plural(files.size, "file")} to Cloud. You can leave the app.", "See") { nav.navigate("uploads") }
+                    snack.show("Sending ${plural(files.size, "file")} to Cloud. You can leave the app.", "See") { nav.navigate(Routes.UPLOADS) }
                     sel.clear()
                     choosing = null
                 }
