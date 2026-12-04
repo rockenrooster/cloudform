@@ -208,12 +208,6 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
     ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 }
 
-/**
- * Saves originals into the phone's gallery (Pictures/Cloudform, videos in Movies/Cloudform); returns
- * how many made it. Android dates each from the file's own record (a camera's photo shows on its day;
- * one without a date shows as saved today). Phone folders back up only when picked, so these don't go
- * back to the PC on their own (and the PC would know them anyway).
- */
 /** A link that works only at home: localhost, or a private or link-local network address. */
 private fun homeOnly(url: String): Boolean {
     val h = runCatching { android.net.Uri.parse(url).host }.getOrNull()?.trim('[', ']')?.lowercase() ?: return false

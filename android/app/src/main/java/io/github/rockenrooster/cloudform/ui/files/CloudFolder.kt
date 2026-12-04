@@ -580,7 +580,7 @@ private fun Breadcrumbs(libraryId: Long, libraryName: String, dir: String) {
     fun goTo(target: String) {
         val stack = nav.currentBackStack.value
         val keep = stack.lastOrNull {
-            it.destination.route == "folder/{lib}?dir={dir}" && it.arguments?.getLong("lib") == libraryId && it.arguments?.getString("dir").orEmpty() == target
+            it.destination.route == Routes.FOLDER && it.arguments?.getLong("lib") == libraryId && it.arguments?.getString("dir").orEmpty() == target
         }
         if (keep != null) {
             while (nav.currentBackStackEntry != keep && nav.popBackStack()) continue
