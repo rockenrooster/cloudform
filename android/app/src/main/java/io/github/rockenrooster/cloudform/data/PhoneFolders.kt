@@ -67,12 +67,14 @@ object PhoneFolders {
 
     fun remove(ctx: Context, uri: String) {
         runCatching { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        save(ctx, all(ctx).filterNot { it.uri == uri })
-        manifest(ctx, uri).delete()
+        synchronized(records) {
+            save(ctx, all(ctx).filterNot { it.uri == uri })
+            manifest(ctx, uri).delete()
+        }
     }
 
     /** Keeps [uri] backed up into [dir] in library [lib] (null stops it). */
-    fun setBackup(ctx: Context, uri: String, lib: Long?, libName: String, dir: String) {
+    fun setBackup(ctx: Context, uri: String, lib: Long?, libName: String, dir: String) = synchronized(records) {
         save(ctx, all(ctx).map { if (it.uri == uri) it.copy(lib = lib, libName = libName, dir = dir) else it })
         if (lib == null) manifest(ctx, uri).delete()
     }
@@ -97,6 +99,12 @@ object PhoneFolders {
         return out.sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
     }
 
+    /** One at a time on the folders' records: the sender, the upload list and a folder's own settings all change them. */
+    private val records = Any()
+
+    /** One pass over the folders at a time: a second one waits, then finds the first one's files on the list. */
+    private val passes = Any()
+
     /** What was sent from a picked folder: document id → "size:modified". */
     private fun manifest(ctx: Context, uri: String) = File(ctx.filesDir, "phone-folders/${uri.hashCode().toUInt()}.json")
 
@@ -116,26 +124,32 @@ object PhoneFolders {
     fun stamp(d: Doc) = "${d.size}:${d.modified}"
 
     /**
-     * Whether a folder's file goes up now: it isn't on the list already (waiting, sending or failed:
-     * [waiting]), and it was never sent as it is now ([sent]: document id → stamp).
+     * Whether a folder's file goes up now, into [dir] of library [lib]. Not when it's on the upload
+     * list already ([listed]: waiting, sending or failed, or sent to that very place as it is now),
+     * and not when the folder's record has it as it is now ([sent]: document id → stamp).
      */
-    fun shouldQueue(d: Doc, sent: Map<String, String>, waiting: Set<String>): Boolean =
-        !d.isDir && d.id !in waiting && sent[d.id] != stamp(d)
+    fun shouldQueue(d: Doc, sent: Map<String, String>, listed: FileUploads.FolderFiles, lib: Long, dir: String): Boolean =
+        !d.isDir && d.id !in listed.waiting && sent[d.id] != stamp(d) && FileUploads.Went(d.id, stamp(d), lib, dir) !in listed.sent
 
     /**
      * Queues the new and changed files of every backed-up folder (a changed file goes up as a new
      * copy; nothing on the PC is replaced or deleted). A file counts as sent only once its upload
      * is done ([markSent]), so one cancelled or failed goes again with the next pass. Returns how
      * many it queued.
+     *
+     * The PC keeps every copy it's sent, so nothing may go twice. The folder's record is written in
+     * batches while files go up, and a pass can run meanwhile (or after the app was stopped
+     * mid-run): what the upload list shows as sent to the same place counts as much as the record.
      */
-    fun queueChanges(ctx: Context): Int {
+    fun queueChanges(ctx: Context): Int = synchronized(passes) {
         FileUploads.load(ctx)
         var queued = 0
         for (p in all(ctx)) {
             val lib = p.lib ?: continue
             val tree = Uri.parse(p.uri)
+            // The list before the record: a sent file leaves the list only once the record has it.
+            val listed = FileUploads.fromFolder(p.uri)
             val sent = readManifest(manifest(ctx, p.uri))
-            val waiting = FileUploads.waitingFrom(p.uri)
             val batch = mutableListOf<Triple<String, Triple<Uri, String, Long>, FileUploads.Origin>>() // dir on the PC, file, origin
             fun walk(id: String, rel: String, depth: Int) {
                 if (depth > 20) return
@@ -143,10 +157,11 @@ object PhoneFolders {
                     Log.w(TAG, "can't read ${p.name}/$rel", it)
                     return
                 }
+                val to = joinPath(p.dir, rel)
                 for (d in kids) {
                     if (d.isDir) walk(d.id, joinPath(rel, d.name), depth + 1)
-                    else if (shouldQueue(d, sent, waiting)) {
-                        batch += Triple(joinPath(p.dir, rel), Triple(docUri(tree, d.id), d.name, d.size), FileUploads.Origin(p.uri, d.id, stamp(d)))
+                    else if (shouldQueue(d, sent, listed, lib, to)) {
+                        batch += Triple(to, Triple(docUri(tree, d.id), d.name, d.size), FileUploads.Origin(p.uri, d.id, stamp(d)))
                     }
                 }
             }
@@ -156,19 +171,36 @@ object PhoneFolders {
             }
             queued += batch.size
         }
-        return queued
+        queued
     }
 
     /** These folder files arrived on the PC: they count as sent (in folders still kept backed up). */
     fun markSent(ctx: Context, arrived: List<FileUploads.Origin>) {
-        val kept = all(ctx).filter { it.lib != null }.map { it.uri }.toSet()
-        arrived.groupBy { it.folder }.forEach { (folder, files) ->
-            if (folder !in kept) return@forEach // backup off: turned on again, it sends everything
-            val f = manifest(ctx, folder)
-            val m = readManifest(f)
-            files.forEach { m[it.doc] = it.stamp }
-            writeManifest(f, m)
+        if (arrived.isEmpty()) return
+        synchronized(records) {
+            val kept = all(ctx).filter { it.lib != null }.map { it.uri }.toSet()
+            arrived.groupBy { it.folder }.forEach { (folder, files) ->
+                if (folder !in kept) return@forEach // backup off: turned on again, it sends everything
+                val f = manifest(ctx, folder)
+                val m = readManifest(f)
+                if (files.all { m[it.doc] == it.stamp }) return@forEach
+                files.forEach { m[it.doc] = it.stamp }
+                writeManifest(f, m)
+            }
         }
+    }
+
+    /**
+     * Finished uploads are leaving the upload list: from here on their folders' records are all that
+     * keeps them from going again, so they're written there now (the sender writes in batches, and
+     * the app can be stopped before it has). Only those that went where their folder backs up to now.
+     */
+    fun keepSent(ctx: Context, done: List<FileUploads.Item>) {
+        val kept = all(ctx).filter { it.lib != null }.associateBy { it.uri }
+        markSent(ctx, done.mapNotNull { item ->
+            val p = kept[item.origin?.folder] ?: return@mapNotNull null
+            item.origin.takeIf { item.lib == p.lib && (item.dir == p.dir || item.dir.startsWith("${p.dir}/")) }
+        })
     }
 
     /**
@@ -181,21 +213,23 @@ object PhoneFolders {
         if (prefs.getBoolean(ADOPTED, false)) return null
         prefs.edit().putBoolean(ADOPTED, true).apply()
         var out = items
-        for (p in all(ctx).filter { it.lib != null }) {
-            val tree = Uri.parse(p.uri)
-            val f = manifest(ctx, p.uri)
-            val m = readManifest(f)
-            var changed = false
-            out = out.map { item ->
-                if (item.origin != null || item.state == FileUploads.State.Done) return@map item
-                val doc = runCatching { DocumentsContract.getDocumentId(Uri.parse(item.uri)) }.getOrNull() ?: return@map item
-                val stamp = m[doc]
-                if (stamp == null || docUri(tree, doc).toString() != item.uri) return@map item
-                m.remove(doc)
-                changed = true
-                item.copy(origin = FileUploads.Origin(p.uri, doc, stamp))
+        synchronized(records) {
+            for (p in all(ctx).filter { it.lib != null }) {
+                val tree = Uri.parse(p.uri)
+                val f = manifest(ctx, p.uri)
+                val m = readManifest(f)
+                var changed = false
+                out = out.map { item ->
+                    if (item.origin != null || item.state == FileUploads.State.Done) return@map item
+                    val doc = runCatching { DocumentsContract.getDocumentId(Uri.parse(item.uri)) }.getOrNull() ?: return@map item
+                    val stamp = m[doc]
+                    if (stamp == null || docUri(tree, doc).toString() != item.uri) return@map item
+                    m.remove(doc)
+                    changed = true
+                    item.copy(origin = FileUploads.Origin(p.uri, doc, stamp))
+                }
+                if (changed) writeManifest(f, m)
             }
-            if (changed) writeManifest(f, m)
         }
         return out.takeIf { it != items }
     }

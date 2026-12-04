@@ -134,9 +134,25 @@ object FileUploads {
         if (send) start(ctx)
     }
 
-    /** The files of phone folder [folder] still on the list, not yet sent (waiting, sending, or failed). */
-    fun waitingFrom(folder: String): Set<String> =
-        _items.value.filter { it.state != State.Done && it.origin?.folder == folder }.mapNotNull { it.origin?.doc }.toSet()
+    /**
+     * What the list knows of a phone folder's files: those still to go ([waiting]: document ids of
+     * the waiting, sending and failed), and those that went ([sent]).
+     */
+    class FolderFiles(val waiting: Set<String>, val sent: Set<Went>)
+
+    /** A folder file that went: the document, how it was then (its stamp), and where to on the PC. */
+    data class Went(val doc: String, val stamp: String, val lib: Long, val dir: String)
+
+    /** Phone folder [folder]'s files as the list has them now. */
+    fun fromFolder(folder: String): FolderFiles = folderFiles(_items.value, folder)
+
+    internal fun folderFiles(items: List<Item>, folder: String): FolderFiles {
+        val (done, toGo) = items.filter { it.origin?.folder == folder }.partition { it.state == State.Done }
+        return FolderFiles(
+            waiting = toGo.mapNotNull { it.origin?.doc }.toSet(),
+            sent = done.mapNotNull { item -> item.origin?.let { Went(it.doc, it.stamp, item.lib, item.dir) } }.toSet(),
+        )
+    }
 
     fun retry(ctx: Context, id: String) {
         update(ctx, id) { it.copy(state = State.Queued, error = null) }
@@ -146,6 +162,9 @@ object FileUploads {
     /** Forgets finished ones (and failed ones the user let go). */
     fun clearFinished(ctx: Context) {
         val gone = _items.value.filter { it.state == State.Done || it.state == State.Failed }
+        // A sent folder file leaves the list only once its folder's record has it: the record is
+        // written in batches while sending, and until then the list is what keeps it from going again.
+        PhoneFolders.keepSent(ctx, gone.filter { it.state == State.Done })
         gone.forEach { dropCopy(ctx, it) }
         _items.update { it - gone.toSet() }
         save(ctx)

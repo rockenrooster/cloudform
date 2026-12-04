@@ -76,7 +76,9 @@ import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.text.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
+import io.github.rockenrooster.cloudform.graph
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import io.github.rockenrooster.cloudform.ui.Routes
@@ -248,10 +250,15 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                     val dest = joinPath(at, name)
                     PhoneFolders.setBackup(ctx, treeUri, lib.id, lib.name, dest)
                     picked = PhoneFolders.all(ctx).firstOrNull { it.uri == treeUri }
-                    val n = PhoneFolders.queueChanges(ctx)
-                    FileUploads.start(ctx)
-                    snack.show("“$name” backs up to ${lib.name}/$dest. ${if (n > 0) "Sending ${plural(n, "file")} now; then" else "From now on,"} new and changed files go up on the backup schedule.")
                     choosing = null
+                    // Reading a whole folder takes a while when it's big, and waits its turn when a backup
+                    // is reading it too: off the screen's thread, and to the end even if this screen is left.
+                    val app = ctx.applicationContext
+                    app.graph.scope.launch {
+                        val n = withContext(Dispatchers.IO) { PhoneFolders.queueChanges(app) }
+                        withContext(Dispatchers.Main) { FileUploads.start(app) }
+                        snack.show("“$name” backs up to ${lib.name}/$dest. ${if (n > 0) "Sending ${plural(n, "file")} now; then" else "From now on,"} new and changed files go up on the backup schedule.")
+                    }
                 }
             }
         }
