@@ -77,8 +77,12 @@ object Downloads {
             put(MediaStore.MediaColumns.RELATIVE_PATH, folderFor(f.mime))
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        return ctx.contentResolver.insert(collection, values) ?: throw IOException("This phone wouldn't take the file.")
+        return ctx.contentResolver.insert(collection, values) ?: refused()
     }
+
+    // What went wrong here has words of its own, so none of it is thrown as an IOException: those
+    // all read as "Can't reach your PC" ([plain]), which is only true of a broken connection.
+    private fun refused(): Nothing = error("This phone wouldn't take the file.")
 
     private fun run(app: Context, files: List<PcFile>, what: String, target: (PcFile) -> Uri) {
         val g = app.graph
@@ -112,18 +116,23 @@ object Downloads {
 
     private fun copy(ctx: Context, f: PcFile, to: Uri, onBytes: (Long, Long) -> Unit) {
         ctx.graph.http.newCall(Request.Builder().url(f.url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("It couldn't be fetched (error ${resp.code}).")
-            val body = resp.body ?: throw IOException("Nothing came.")
+            if (!resp.isSuccessful) error("It couldn't be fetched (error ${resp.code}).")
+            val body = resp.body ?: error("Nothing came.")
             val total = body.contentLength()
             var done = 0L
             var shown = 0L
-            (ctx.contentResolver.openOutputStream(to, "wt") ?: throw IOException("This phone wouldn't take the file.")).use { out ->
+            (runCatching { ctx.contentResolver.openOutputStream(to, "wt") }.getOrNull() ?: refused()).use { out ->
                 body.byteStream().use { inp ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = inp.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
+                        // The phone's own side failing (its storage is full, say) isn't the PC being out of reach.
+                        try {
+                            out.write(buf, 0, n)
+                        } catch (e: IOException) {
+                            refused()
+                        }
                         done += n
                         if (SystemClock.uptimeMillis() - shown > 700) {
                             shown = SystemClock.uptimeMillis()

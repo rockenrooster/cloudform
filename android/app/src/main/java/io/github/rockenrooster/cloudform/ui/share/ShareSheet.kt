@@ -197,7 +197,8 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
         val dir = File(ctx.cacheDir, "shared").apply { deleteRecursively(); mkdirs() }
         val f = File(dir, item.path.substringAfterLast('/').ifEmpty { item.uid })
         g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("${Words.current.pcStart} couldn't send this file (error ${r.code}).")
+            // Not an IOException: those all read as "Can't reach your PC", and the PC answered.
+            if (!r.isSuccessful) error("${Words.current.pcStart} couldn't send this file (error ${r.code}).")
             r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
         }
         f
