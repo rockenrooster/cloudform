@@ -35,6 +35,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +75,10 @@ fun CloudPicker(
     onPick: (MediaLibrary, String) -> Unit,
 ) {
     val g = LocalContext.current.graph
-    val libraries = remember { runCatching { g.core.libraries() }.getOrDefault(emptyList()).filter { it.writable } }
+    // Read off the screen's thread: the phone's database can be busy with a backup.
+    val libraries by produceState<List<MediaLibrary>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { g.core.libraries() }.getOrDefault(emptyList()).filter { it.writable } }
+    }
     var lib by remember { mutableStateOf<MediaLibrary?>(null) }
     var at by remember { mutableStateOf("") }
     var dirs by remember { mutableStateOf<List<String>?>(null) }
@@ -124,15 +128,17 @@ fun CloudPicker(
         },
     ) { pad ->
         val l = lib
+        val libs = libraries
         when {
             !g.session.isPaired -> StateMessage(Icons.Outlined.CloudOff, "This phone isn't paired yet", "Open Cloudform and pair this phone first.", Modifier.padding(pad), "Close", onCancel)
-            l == null && libraries.isEmpty() -> StateMessage(
+            l == null && libs == null -> LinearProgressIndicator(Modifier.padding(pad).fillMaxWidth())
+            l == null && libs.isNullOrEmpty() -> StateMessage(
                 Icons.Outlined.Folder, "No folder to send to", "None of your library folders can take files." + if (Words.current.admin) "" else " Ask the person who runs Cloudform.",
                 Modifier.padding(pad), "Close", onCancel,
             )
             l == null -> LazyColumn(Modifier.padding(pad).fillMaxSize()) {
                 item { GroupHeader("Pick where they go") }
-                items(libraries, key = { it.id }) { x ->
+                items(libs.orEmpty(), key = { it.id }) { x ->
                     ListItem(
                         leadingContent = { Icon(if (x.kind == "files") Icons.Outlined.Folder else Icons.Outlined.PhotoLibrary, null) },
                         headlineContent = { Text(x.name) },

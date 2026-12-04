@@ -200,7 +200,12 @@ private suspend fun sendOriginal(ctx: Context, item: MediaItem) {
         g.http.newCall(Request.Builder().url(originalUrl(server, item.uid)).build()).execute().use { r ->
             // Not an IOException: those all read as "Can't reach your PC", and the PC answered.
             if (!r.isSuccessful) error(if (r.code == 401) SIGNED_OUT else "${Words.current.pcStart} couldn't send this file (error ${r.code}).")
-            r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+            try {
+                r.body!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+            } catch (e: Exception) {
+                f.delete() // half a file is of no use to another app
+                throw e
+            }
         }
         f
     }

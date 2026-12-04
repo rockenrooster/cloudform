@@ -228,11 +228,13 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
     private suspend fun fetch(es: List<CloudEntry>, into: File, text: String): List<File>? {
         val b = Busy(text, coroutineContext[Job])
         busy = b
+        var going: File? = null // the one coming down now
         return try {
             es.map { e ->
                 val f = File(into, "${libraryId}_${pathOf(e).hashCode()}_${e.modifiedAt}/${e.name}")
                 if (!f.exists() || f.length() != e.size) {
                     f.parentFile?.listFiles()?.forEach { it.delete() }
+                    going = f
                     g.core.downloadFile(
                         libraryId, pathOf(e), f.absolutePath,
                         object : DownloadListener {
@@ -242,6 +244,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
                             }
                         },
                     )
+                    going = null
                 }
                 f
             }
@@ -251,6 +254,8 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
             say(e.plain())
             null
         } finally {
+            // Stopped halfway (cancelled, or the connection went): half a file is of no use to keep.
+            going?.parentFile?.listFiles()?.forEach { it.delete() }
             busy = null
         }
     }
