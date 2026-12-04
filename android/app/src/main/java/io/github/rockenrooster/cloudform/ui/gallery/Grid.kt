@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.toSize
 import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.ui.PhotoPress
+import io.github.rockenrooster.cloudform.ui.PictureMark
 import io.github.rockenrooster.cloudform.ui.VideoBadge
 import io.github.rockenrooster.cloudform.ui.describe
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
@@ -136,7 +137,7 @@ fun PhotoCell(
             AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             if (item.isVideo) VideoBadge(item.durationMs?.toLong(), Modifier.align(Alignment.TopEnd))
             if (item.favorite && !selecting) {
-                Icon(Icons.Filled.Favorite, null, Modifier.align(Alignment.BottomStart).padding(Tokens.Space.xs).size(16.dp), tint = Color.White)
+                PictureMark(Icons.Filled.Favorite, Tokens.Dark.accent, Modifier.align(Alignment.BottomStart))
             }
         }
         if (item != null && selecting) SelectionMark(selected, Modifier.align(Alignment.TopStart))

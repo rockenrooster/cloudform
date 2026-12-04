@@ -563,7 +563,8 @@ fun RowScope.ChromeAction(icon: ImageVector, label: String, enabled: Boolean = t
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = ink)
+            // A favorite's heart is in the accent colour (the chrome is always dark).
+            Icon(icon, null, Modifier.size(20.dp), tint = if (on == true && enabled) Tokens.Dark.accent else ink)
             Text(label, color = ink, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
         }
     }
