@@ -149,76 +149,24 @@ import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.IconLabel
+import io.github.rockenrooster.cloudform.work.BackupHeadline
 
-/**
- * What the backup is doing right now, in plain words. Shared by the status screen and the Photos top bar.
- * [progress] is how far an upload is (0 to 1), when that's known.
- */
-data class BackupHeadline(val icon: ImageVector, val title: String, val detail: String, val tone: Tone, val progress: Float? = null) {
-    enum class Tone { Good, Busy, Waiting, Problem }
-}
-
+/** What the backup is doing right now: one source for every screen (BackupRunner.headline). */
 @Composable
-fun rememberBackupHeadline(): BackupHeadline {
-    val ctx = LocalContext.current
-    val g = ctx.graph
-    val s = g.settings
-    val progress by g.backup.progress.collectAsStateWithLifecycle()
-    val queue by g.backup.queue.collectAsStateWithLifecycle()
-    val running by g.backup.running.collectAsStateWithLifecycle()
-    // Every few seconds: new photos and the queue, and what isn't a flow (Wi-Fi, charging, "Checked 2 minutes ago").
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { g.backup.scan(); tick++; delay(5_000) } }
-    val pending = queue?.pending ?: 0uL
-    val failed = queue?.failed ?: 0uL
-    val size = formatBytes((queue?.pendingBytes ?: 0uL).toLong())
-    val now = remember(tick) { System.currentTimeMillis() }
-    val p = progress
-    return when {
-        PhoneMedia.access(ctx) == MediaAccess.None -> BackupHeadline(Icons.Outlined.ErrorOutline, "Cloudform can't see your photos", "Allow Photos and videos in Settings so backups can run.", BackupHeadline.Tone.Problem)
-        p != null -> BackupHeadline(
-            Icons.Outlined.CloudSync,
-            if (p.total > 0uL) "Backing up ${p.done} of ${p.total}" else "Backing up",
-            when (p.phase) {
-                BackupPhase.HASHING -> "Checking files" + (p.current?.let { ": $it" } ?: "")
-                BackupPhase.CHECKING -> "Asking your PC what it already has"
-                else -> p.current ?: "Uploading"
-            } + if (p.bytesTotal > 0uL) " · ${formatBytes(p.bytesDone.toLong())} of ${formatBytes(p.bytesTotal.toLong())}" else "",
-            BackupHeadline.Tone.Busy,
-            progress = when {
-                p.bytesTotal > 0uL -> (p.bytesDone.toDouble() / p.bytesTotal.toDouble()).toFloat().coerceIn(0f, 1f)
-                p.total > 0uL -> (p.done.toDouble() / p.total.toDouble()).toFloat().coerceIn(0f, 1f)
-                else -> null
-            },
-        )
-        running -> BackupHeadline(Icons.Outlined.CloudSync, "Checking for new photos", "Looking through your chosen folders.", BackupHeadline.Tone.Busy)
-        s.pausedReason.isNotEmpty() -> BackupHeadline(Icons.Outlined.PauseCircle, "Paused by your PC", s.pausedReason, BackupHeadline.Tone.Problem)
-        s.lastRunAt > 0 && now - s.lastRunAt > STALL_MS -> BackupHeadline(
-            Icons.Outlined.BatteryAlert, "Backups have stalled",
-            "Cloudform hasn't been able to run for ${(now - s.lastRunAt) / 86_400_000} days. Check the battery settings.", BackupHeadline.Tone.Problem,
-        )
-        s.buckets.isEmpty() && !s.autoFolders -> BackupHeadline(Icons.Outlined.Folder, "No phone folders chosen", "Nothing on this phone backs up until you choose folders.", BackupHeadline.Tone.Problem)
-        pending > 0uL && !s.backupMobileData && !isUnmetered(ctx) -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for Wi-Fi", "${grouped(pending)} to back up ($size). Mobile data is off for backups.", BackupHeadline.Tone.Waiting)
-        pending > 0uL && s.backupChargingOnly && !isCharging(ctx) -> BackupHeadline(Icons.Outlined.CloudUpload, "Waiting for charging", "${grouped(pending)} to back up ($size). Backups run while the phone charges.", BackupHeadline.Tone.Waiting)
-        pending > 0uL && s.lastRunError.isNotEmpty() -> BackupHeadline(
-            Icons.Outlined.CloudOff, "Couldn't back up",
-            "${grouped(pending)} waiting. ${s.lastRunError} Cloudform tries again by itself.", BackupHeadline.Tone.Problem,
-        )
-        pending > 0uL -> BackupHeadline(Icons.Outlined.CloudUpload, "${grouped(pending)} waiting to back up", "$size. Starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting)
-        failed > 0uL -> BackupHeadline(
-            Icons.Outlined.ErrorOutline, "${plural(failed, "file")} couldn't back up",
-            queue?.lastError ?: "Tap Retry to try again.", BackupHeadline.Tone.Problem,
-        )
-        s.buckets.isEmpty() -> BackupHeadline(Icons.Filled.CloudDone, "Nothing to back up yet", "New photos back up once there are some on this phone.", BackupHeadline.Tone.Good)
-        s.lastBackupAt <= 0 -> BackupHeadline(Icons.Outlined.CloudUpload, "Not backed up yet", "The first backup starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting)
-        else -> BackupHeadline(
-            Icons.Filled.CloudDone, "Backed up",
-            "Everything in your chosen folders is on your PC. Checked ${relativeTime(s.lastBackupAt)}.", BackupHeadline.Tone.Good,
-        )
-    }
-}
+fun rememberBackupHeadline(): BackupHeadline = LocalContext.current.graph.backup.headline.collectAsStateWithLifecycle().value
 
-private fun isCharging(ctx: Context) = ctx.getSystemService(BatteryManager::class.java).isCharging
+/** The picture for a headline. */
+val BackupHeadline.image: ImageVector
+    get() = when (icon) {
+        BackupHeadline.Icon.NoAccess, BackupHeadline.Icon.Failed -> Icons.Outlined.ErrorOutline
+        BackupHeadline.Icon.Syncing -> Icons.Outlined.CloudSync
+        BackupHeadline.Icon.Paused -> Icons.Outlined.PauseCircle
+        BackupHeadline.Icon.Battery -> Icons.Outlined.BatteryAlert
+        BackupHeadline.Icon.Folder -> Icons.Outlined.Folder
+        BackupHeadline.Icon.Upload -> Icons.Outlined.CloudUpload
+        BackupHeadline.Icon.Offline -> Icons.Outlined.CloudOff
+        BackupHeadline.Icon.Done -> Icons.Filled.CloudDone
+    }
 
 /** Which phone folders back up, in a few words. */
 fun foldersSummary(s: Settings): String = when {
@@ -312,7 +260,7 @@ fun BackupStatusScreen() {
             Surface(color = tone.copy(alpha = 0.12f), shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
-                        Icon(headline.icon, null, Modifier.size(32.dp), tint = tone)
+                        Icon(headline.image, null, Modifier.size(32.dp), tint = tone)
                         Text(headline.title, style = MaterialTheme.typography.titleLarge)
                     }
                     Text(headline.detail, style = MaterialTheme.typography.bodyMedium)

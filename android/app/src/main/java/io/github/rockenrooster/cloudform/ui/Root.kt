@@ -90,7 +90,8 @@ import io.github.rockenrooster.cloudform.ui.albums.AlbumScreen
 import io.github.rockenrooster.cloudform.ui.albums.AlbumsScreen
 import io.github.rockenrooster.cloudform.ui.albums.CollectionScreen
 import io.github.rockenrooster.cloudform.ui.albums.CreateAlbumScreen
-import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
+import io.github.rockenrooster.cloudform.work.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.backup.image
 import io.github.rockenrooster.cloudform.ui.backup.BackupStatusScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderScreen
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFoldersScreen
@@ -353,7 +354,7 @@ private fun PhotosScreen(padding: PaddingValues) {
                                     }
                                 }
                                 Icon(
-                                    backup.icon,
+                                    backup.image,
                                     contentDescription = "Backup: ${backup.title}",
                                     modifier = Modifier.size(if (backup.tone == BackupHeadline.Tone.Busy) 20.dp else 24.dp),
                                     tint = when (backup.tone) {

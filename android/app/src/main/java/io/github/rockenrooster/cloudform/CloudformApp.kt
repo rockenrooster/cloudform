@@ -50,6 +50,7 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         FileUploads.createChannel(this)
         Downloads.createChannel(this)
         graph.session.restore()
+        graph.backup.watchHeadline()
         // Another network: plain-HTTP addresses are asked who they are again before the token goes there.
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = graph.core.networkChanged()

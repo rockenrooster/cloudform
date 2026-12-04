@@ -98,7 +98,8 @@ import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.R
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.AppMark
-import io.github.rockenrooster.cloudform.ui.backup.BackupHeadline
+import io.github.rockenrooster.cloudform.work.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.backup.image
 import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.toneColor
 import androidx.compose.material3.LinearProgressIndicator
@@ -572,7 +573,7 @@ private fun DoneStep(backingUp: Boolean, onDone: () -> Unit) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()) {
                 Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-                        Icon(h.icon, null, tint = toneColor(h.tone))
+                        Icon(h.image, null, tint = toneColor(h.tone))
                         Text(h.title, style = MaterialTheme.typography.titleMedium)
                     }
                     Text(h.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)

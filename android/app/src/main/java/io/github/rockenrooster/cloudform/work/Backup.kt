@@ -67,9 +67,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import android.os.BatteryManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import io.github.rockenrooster.cloudform.text.Words
+import io.github.rockenrooster.cloudform.ui.isUnmetered
+import io.github.rockenrooster.cloudform.ui.relativeTime
 
 private const val TAG = "Backup"
-private const val DAY = 24 * 60 * 60 * 1000L
+internal const val DAY = 24 * 60 * 60 * 1000L
 const val STALL_MS = 3 * DAY
 
 /**
@@ -88,6 +97,66 @@ class BackupRunner(private val g: Graph) {
     val running = MutableStateFlow(false)
     /** How the last pass ended, in plain words; "Back up now" shows the one it started. */
     val outcome = MutableStateFlow<Outcome?>(null)
+
+    private val _headline = MutableStateFlow(headlineNow())
+
+    /** What the backup is doing, for every screen that shows it: one source ([watchHeadline]). */
+    val headline: StateFlow<BackupHeadline> = _headline
+
+    /**
+     * While the app is in front, and only then: new photos and the queue every 5 seconds, and the
+     * headline after every change (an upload's progress, the queue, a pass starting or ending).
+     */
+    fun watchHeadline() {
+        val owner = ProcessLifecycleOwner.get()
+        owner.lifecycleScope.launch {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { combine(progress, queue, running) { _, _, _ -> }.collect { refreshHeadline() } }
+                while (true) {
+                    scan()
+                    refreshHeadline()
+                    delay(5_000)
+                }
+            }
+        }
+    }
+
+    fun refreshHeadline() {
+        _headline.value = headlineNow()
+    }
+
+    private fun headlineNow(): BackupHeadline {
+        val s = g.settings
+        val q = queue.value
+        val now = System.currentTimeMillis()
+        val upload = progress.value?.let {
+            Upload(
+                it.done.toLong(), it.total.toLong(), it.bytesDone.toLong(), it.bytesTotal.toLong(),
+                hashing = it.phase == BackupPhase.HASHING, checking = it.phase == BackupPhase.CHECKING, current = it.current,
+            )
+        }
+        val facts = BackupFacts(
+            seesPhotos = PhoneMedia.access(g.app) != MediaAccess.None,
+            upload = upload,
+            running = running.value,
+            pausedReason = s.pausedReason,
+            sinceRun = if (s.lastRunAt > 0) now - s.lastRunAt else 0,
+            noFolders = s.buckets.isEmpty(),
+            autoFolders = s.autoFolders,
+            pending = (q?.pending ?: 0uL).toLong(),
+            pendingBytes = (q?.pendingBytes ?: 0uL).toLong(),
+            failed = (q?.failed ?: 0uL).toLong(),
+            lastError = q?.lastError,
+            mobileDataAllowed = s.backupMobileData,
+            onWifi = isUnmetered(g.app),
+            chargingOnly = s.backupChargingOnly,
+            charging = g.app.getSystemService(BatteryManager::class.java).isCharging,
+            lastRunError = s.lastRunError,
+            everBackedUp = s.lastBackupAt > 0,
+            checked = relativeTime(s.lastBackupAt),
+        )
+        return headlineOf(facts, Words.of(g))
+    }
     private var offline = false // set by upload(), read under the mutex
 
     class Outcome(val startedAt: Long, val message: String, val problem: Boolean)
