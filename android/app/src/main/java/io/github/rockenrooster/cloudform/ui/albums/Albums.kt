@@ -96,6 +96,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -981,12 +982,17 @@ private fun NewAlbumDialog(onDismiss: () -> Unit, onCreate: (String, Boolean) ->
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Album name") }, singleLine = true)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // The whole row flips it, like every other switch row.
+                Row(
+                    Modifier.fillMaxWidth().toggleable(move, role = Role.Switch) { move = it },
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text("Move into a folder")
                         Text("Off: photos stay where they are.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(move, { move = it })
+                    Switch(move, null)
                 }
             }
         },

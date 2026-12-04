@@ -153,6 +153,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -816,12 +817,17 @@ private fun RequestFilesDialog(
                     listOf(1 to "1 GB", 10 to "10 GB", 50 to "50 GB", 0 to "No limit").forEach { (n, l) -> ChoiceChip(gb == n, l) { gb = n } }
                 }
                 PasswordField(password, { password = it }, "Password (optional)")
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // The whole row flips it, like every other switch row.
+                Row(
+                    Modifier.fillMaxWidth().toggleable(perPerson, role = Role.Switch) { perPerson = it },
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text("A folder for each person")
                         Text("Each sender's files go in a folder named after them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(perPerson, { perPerson = it })
+                    Switch(perPerson, null)
                 }
             }
         },
