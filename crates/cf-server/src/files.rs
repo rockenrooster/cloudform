@@ -1045,6 +1045,53 @@ fn slot_of(trash_path: &str) -> String {
         .to_string()
 }
 
+/// One library's Trash as the disk has it: its slot folders, and for each known row (id, trash
+/// path, when deleted) whether its file is there. None when the library isn't there any more once
+/// the reading is done (its drive was unplugged meanwhile): every file would look gone, and that
+/// says nothing about the Trash.
+fn scan_trash(lib: &Library, known: Vec<(i64, String, i64)>) -> Option<(Vec<Slot>, Vec<Row>)> {
+    let mut slots = vec![];
+    if let Ok(dir) = std::fs::read_dir(lib.trash_dir()) {
+        for e in dir.flatten().filter(|e| e.path().is_dir()) {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let entry = std::fs::read_dir(e.path())
+                .ok()
+                .and_then(|mut d| d.next())
+                .and_then(|x| x.ok())
+                .map(|x| {
+                    (
+                        x.file_name().to_string_lossy().into_owned(),
+                        x.path().is_dir(),
+                    )
+                });
+            slots.push(Slot {
+                name: e.file_name().to_string_lossy().into_owned(),
+                entry,
+                modified,
+            });
+        }
+    }
+    let rows: Vec<Row> = known
+        .into_iter()
+        .map(|(id, tp, deleted_at)| Row {
+            id,
+            slot: slot_of(&tp),
+            deleted_at,
+            present: lib
+                .path
+                .join(tp.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .exists(),
+        })
+        .collect();
+    lib.online().then_some((slots, rows))
+}
+
 /// At start and daily: the Trash can't hide a file. A slot no row knows (a crash between moving
 /// and recording, or an older server) is listed again: it restores to the library's top folder,
 /// admins see it, and it's kept the full time from now. A row whose file is gone is dropped.
@@ -1063,49 +1110,14 @@ pub async fn reconcile_trash(app: &Arc<App>) -> anyhow::Result<()> {
             })
             .await?;
         let disk = lib.clone();
-        let (slots, rows) = tokio::task::spawn_blocking(move || {
-            let mut slots = vec![];
-            if let Ok(dir) = std::fs::read_dir(disk.trash_dir()) {
-                for e in dir.flatten().filter(|e| e.path().is_dir()) {
-                    let modified = e
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
-                    let entry = std::fs::read_dir(e.path())
-                        .ok()
-                        .and_then(|mut d| d.next())
-                        .and_then(|x| x.ok())
-                        .map(|x| {
-                            (
-                                x.file_name().to_string_lossy().into_owned(),
-                                x.path().is_dir(),
-                            )
-                        });
-                    slots.push(Slot {
-                        name: e.file_name().to_string_lossy().into_owned(),
-                        entry,
-                        modified,
-                    });
-                }
-            }
-            let rows: Vec<Row> = known
-                .into_iter()
-                .map(|(id, tp, deleted_at)| Row {
-                    id,
-                    slot: slot_of(&tp),
-                    deleted_at,
-                    present: disk
-                        .path
-                        .join(tp.replace('/', std::path::MAIN_SEPARATOR_STR))
-                        .exists(),
-                })
-                .collect();
-            (slots, rows)
-        })
-        .await?;
+        let scanned = tokio::task::spawn_blocking(move || scan_trash(&disk, known)).await?;
+        let Some((slots, rows)) = scanned else {
+            tracing::info!(
+                "trash: {}: its drive went away while its Trash was read; left as it is",
+                lib.name
+            );
+            continue;
+        };
         let plan = plan_trash(&slots, &rows, now_ms());
         for (slot, name, is_dir) in plan.adopt {
             let p = lib.trash_dir().join(&slot).join(&name);
@@ -1169,7 +1181,8 @@ pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, SETTLE_MS, Slot, TrashPlan, plan_trash, slot_of};
+    use super::{Row, SETTLE_MS, Slot, TrashPlan, plan_trash, scan_trash, slot_of};
+    use crate::library::{Kind, Library};
 
     fn slot(name: &str, entry: Option<&str>, age: i64) -> Slot {
         Slot {
@@ -1217,6 +1230,43 @@ mod tests {
     fn a_trash_path_names_its_slot() {
         assert_eq!(slot_of(".cloudform/trash/0a1b/IMG..jpg"), "0a1b");
         assert_eq!(slot_of("elsewhere/x"), "");
+    }
+
+    fn library_at(path: &std::path::Path) -> Library {
+        Library {
+            id: 1,
+            name: "Media".into(),
+            path: path.to_path_buf(),
+            writable: false,
+            marker_id: String::new(),
+            kind: Kind::Photos,
+        }
+    }
+
+    #[test]
+    fn a_trash_scan_says_which_files_are_there() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".cloudform/trash/aa")).unwrap();
+        std::fs::write(d.path().join(".cloudform/trash/aa/kept.jpg"), b"x").unwrap();
+        let known = vec![
+            (1, ".cloudform/trash/aa/kept.jpg".to_string(), 5),
+            (2, ".cloudform/trash/bb/gone.jpg".to_string(), 5),
+        ];
+        let (slots, rows) = scan_trash(&library_at(d.path()), known).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].name, "aa");
+        assert_eq!(slots[0].entry, Some(("kept.jpg".to_string(), false)));
+        let there: Vec<(i64, bool)> = rows.iter().map(|r| (r.id, r.present)).collect();
+        assert_eq!(there, vec![(1, true), (2, false)]);
+    }
+
+    #[test]
+    fn a_library_that_went_away_says_nothing_about_its_trash() {
+        // Its drive was unplugged: every file looks gone, and no row may be dropped for that.
+        let d = tempfile::tempdir().unwrap();
+        let gone = library_at(&d.path().join("unplugged"));
+        let known = vec![(1, ".cloudform/trash/aa/kept.jpg".to_string(), 5)];
+        assert!(scan_trash(&gone, known).is_none());
     }
 
     #[test]
