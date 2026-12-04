@@ -1,6 +1,8 @@
 # Toolchain versions match the other local projects (AGP 9.4.1, Kotlin 2.4.21, Gradle 9.8.2). Upgrade deliberately.
 [versions]
 agp = "9.4.1"
+# Compose Preview Screenshot Testing (the standalone plugin; AGP 9.5+ has test suites for this).
+screenshot = "0.0.1-alpha16"
 kotlin = "2.4.21"
 compose-bom = "2026.09.00"
 compose-icons = "1.7.8"
@@ -60,6 +62,7 @@ media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp"
 media3-cast = { module = "androidx.media3:media3-cast", version.ref = "media3" }
 androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 junit = { module = "junit:junit", version.ref = "junit" }
+screenshot-validation-api = { module = "com.android.tools.screenshot:screenshot-validation-api", version.ref = "screenshot" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
@@ -71,3 +74,4 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 android-test = { id = "com.android.test", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 baselineprofile = { id = "androidx.baselineprofile", version.ref = "androidx-benchmark" }
+screenshot = { id = "com.android.compose.screenshot", version.ref = "screenshot" }

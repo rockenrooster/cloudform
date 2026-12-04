@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.baselineprofile)
+    alias(libs.plugins.screenshot)
 }
 
 val minSdkVersion = 30
@@ -32,6 +33,8 @@ fun signingValue(key: String, env: String): String? = keystoreProps?.getProperty
 
 android {
     namespace = "io.github.rockenrooster.cloudform"
+    // Previews of the shared pieces double as screenshot tests (src/screenshotTest).
+    experimentalProperties["android.experimental.enableScreenshotTest"] = true
     compileSdk = 37
     ndkVersion = "29.0.14206865"
 
@@ -187,6 +190,8 @@ dependencies {
     implementation(libs.compose.icons)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
+    screenshotTestImplementation(libs.screenshot.validation.api)
+    screenshotTestImplementation(libs.compose.ui.tooling)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
