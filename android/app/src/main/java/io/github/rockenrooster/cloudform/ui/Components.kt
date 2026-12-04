@@ -116,11 +116,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Switch
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -383,14 +385,18 @@ fun NavRow(icon: ImageVector, title: String, summary: String, onClick: () -> Uni
     )
 }
 
-/** A setting that's on or off: the whole row flips it. */
+/**
+ * A setting that's on or off. The whole row is the switch: one stop for TalkBack, which says on or
+ * off with the name (a switch with its own handler was a second stop, with no name, and the row had
+ * no on or off). The switch keeps the room it took as a button, so rows look as they did.
+ */
 @Composable
 fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(body) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-        modifier = Modifier.clickable(role = Role.Switch) { onChange(!checked) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize()) },
+        modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
     )
 }
 

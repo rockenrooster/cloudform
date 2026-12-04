@@ -120,6 +120,7 @@ import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.RefreshBox
 import io.github.rockenrooster.cloudform.ui.StateMessage
+import io.github.rockenrooster.cloudform.ui.Toggle
 import io.github.rockenrooster.cloudform.ui.gallery.ListSource
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionActions
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
@@ -749,17 +750,12 @@ fun CreateAlbumScreen() {
                 value = name, onValueChange = { name = it }, label = { Text("Album name") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md),
             )
-            ListItem(
-                headlineContent = { Text("Move into a folder") },
-                supportingContent = {
-                    Text(
-                        if (move) "Photos move into a subfolder of their year folder in Cloud, named after the album."
-                        else "Photos stay where they are in Cloud. No copies are made.",
-                    )
-                },
-                trailingContent = { Switch(checked = move, onCheckedChange = { move = it }) },
-                modifier = Modifier.clickable(role = Role.Switch) { move = !move },
-            )
+            Toggle(
+                "Move into a folder",
+                if (move) "Photos move into a subfolder of their year folder in Cloud, named after the album."
+                else "Photos stay where they are in Cloud. No copies are made.",
+                move,
+            ) { move = it }
             Text(
                 if (count == 0) "Tap photos to add them" else "${grouped(count.toLong())} selected",
                 style = MaterialTheme.typography.labelLarge,
