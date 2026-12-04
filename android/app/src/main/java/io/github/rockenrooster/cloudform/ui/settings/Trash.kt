@@ -79,8 +79,8 @@ import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.text.formatBytes
+import io.github.rockenrooster.cloudform.text.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.launch
@@ -104,7 +104,7 @@ import androidx.compose.ui.semantics.semantics
 import io.github.rockenrooster.cloudform.ui.gallery.ActionBar
 import io.github.rockenrooster.cloudform.ui.gallery.BarAction
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.plural
 
 /** A picture of a deleted file, made on the PC: small for the list, viewer-sized when opened. */
 private fun trashPicture(server: String, id: Long, size: Int) = "$server/api/v1/trash/$id/preview?size=$size"

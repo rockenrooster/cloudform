@@ -53,7 +53,7 @@ import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ChoiceChip
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.originalUrl
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers

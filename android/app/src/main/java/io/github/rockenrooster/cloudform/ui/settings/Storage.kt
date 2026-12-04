@@ -42,7 +42,7 @@ import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.PcCache
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.formatBytes
+import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import java.io.File
 import kotlinx.coroutines.Dispatchers

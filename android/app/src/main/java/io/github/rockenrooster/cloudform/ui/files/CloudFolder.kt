@@ -171,13 +171,13 @@ import io.github.rockenrooster.cloudform.ui.DangerConfirm
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.formatBytes
+import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.ui.gallery.Placeholders
 import io.github.rockenrooster.cloudform.ui.gallery.SectionHeader
 import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
-import io.github.rockenrooster.cloudform.ui.plural
-import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.text.plural
+import io.github.rockenrooster.cloudform.text.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.thumbRequest
 import kotlinx.coroutines.Dispatchers

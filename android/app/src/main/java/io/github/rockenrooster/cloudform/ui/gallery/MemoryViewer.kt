@@ -77,8 +77,8 @@ import io.github.rockenrooster.cloudform.ui.viewer.pcPlayer
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.describe
-import io.github.rockenrooster.cloudform.ui.formatDay
-import io.github.rockenrooster.cloudform.ui.isUnmetered
+import io.github.rockenrooster.cloudform.text.formatDay
+import io.github.rockenrooster.cloudform.isUnmetered
 import io.github.rockenrooster.cloudform.ui.originalUrl
 import io.github.rockenrooster.cloudform.ui.previewUrl
 import io.github.rockenrooster.cloudform.ui.theme.Tokens

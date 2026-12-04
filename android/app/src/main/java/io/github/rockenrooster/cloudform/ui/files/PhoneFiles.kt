@@ -72,9 +72,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.plural
-import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.text.formatBytes
+import io.github.rockenrooster.cloudform.text.plural
+import io.github.rockenrooster.cloudform.text.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

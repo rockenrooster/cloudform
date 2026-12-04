@@ -1,9 +1,9 @@
 package io.github.rockenrooster.cloudform.work
 
 import io.github.rockenrooster.cloudform.text.Words
-import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.formatBytes
+import io.github.rockenrooster.cloudform.text.grouped
+import io.github.rockenrooster.cloudform.text.plural
 
 /**
  * What the backup is doing right now, in plain words: the Photos and Account bars, and the Backup

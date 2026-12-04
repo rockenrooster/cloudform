@@ -52,7 +52,7 @@ import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

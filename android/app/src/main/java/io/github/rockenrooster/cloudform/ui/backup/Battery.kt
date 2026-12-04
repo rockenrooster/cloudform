@@ -1,4 +1,4 @@
-package io.github.rockenrooster.cloudform.ui.onboarding
+package io.github.rockenrooster.cloudform.ui.backup
 
 import android.annotation.SuppressLint
 import android.content.ComponentName

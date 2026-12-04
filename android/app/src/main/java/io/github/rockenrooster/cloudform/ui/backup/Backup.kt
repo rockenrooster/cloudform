@@ -106,8 +106,8 @@ import io.github.rockenrooster.cloudform.ui.LocalChrome
 import androidx.compose.runtime.DisposableEffect
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.StateMessage
-import io.github.rockenrooster.cloudform.ui.formatBytes
-import io.github.rockenrooster.cloudform.ui.formatDay
+import io.github.rockenrooster.cloudform.text.formatBytes
+import io.github.rockenrooster.cloudform.text.formatDay
 import io.github.rockenrooster.cloudform.ui.gallery.CELL
 import io.github.rockenrooster.cloudform.ui.gallery.HEADER
 import io.github.rockenrooster.cloudform.ui.gallery.Scrubber
@@ -127,12 +127,10 @@ import io.github.rockenrooster.cloudform.ui.gallery.dragSelect
 import io.github.rockenrooster.cloudform.ui.gallery.pinchColumns
 import io.github.rockenrooster.cloudform.ui.gallery.pinchScale
 import io.github.rockenrooster.cloudform.ui.gallery.rememberGridPinch
-import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.isUnmetered
-import io.github.rockenrooster.cloudform.ui.onboarding.PhoneFolderPicker
-import io.github.rockenrooster.cloudform.ui.onboarding.isBatteryExempt
-import io.github.rockenrooster.cloudform.ui.plural
-import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.text.grouped
+import io.github.rockenrooster.cloudform.isUnmetered
+import io.github.rockenrooster.cloudform.text.plural
+import io.github.rockenrooster.cloudform.text.relativeTime
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.BackupRunner
@@ -157,7 +155,6 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.ui.semantics.heading
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.saveable.rememberSaveable
-import io.github.rockenrooster.cloudform.ui.onboarding.saveFolders
 import io.github.rockenrooster.cloudform.ui.Routes
 
 /** What the backup is doing right now: one source for every screen (BackupRunner.headline). */

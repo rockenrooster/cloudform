@@ -56,8 +56,8 @@ import io.github.rockenrooster.cloudform.core.MonthCount
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalViewer
-import io.github.rockenrooster.cloudform.ui.dayTitle
-import io.github.rockenrooster.cloudform.ui.isUnmetered
+import io.github.rockenrooster.cloudform.text.dayTitle
+import io.github.rockenrooster.cloudform.isUnmetered
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerRequest
 import kotlinx.coroutines.CoroutineScope

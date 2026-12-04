@@ -83,7 +83,7 @@ import io.github.rockenrooster.cloudform.ui.ListItem
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.ui.backup.foldersSummary
-import io.github.rockenrooster.cloudform.ui.formatBytes
+import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.Scheduler
@@ -109,6 +109,7 @@ import io.github.rockenrooster.cloudform.ui.backup.toneColor
 import io.github.rockenrooster.cloudform.work.BackupHeadline
 import io.github.rockenrooster.cloudform.ui.Routes
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
+import io.github.rockenrooster.cloudform.text.plural
 
 private val qualities = listOf("original" to "Original", "1080" to "1080 px", "1600" to "1600 px", "2160" to "2160 px", "4096" to "4096 px")
 
@@ -491,7 +492,7 @@ private fun Steps(title: String, value: Int, onChange: (Int) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text(
-                if (value == 0) "Off" else "$value photo${if (value == 1) "" else "s"} each side",
+                if (value == 0) "Off" else "${plural(value, "photo")} each side",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
             )
         }

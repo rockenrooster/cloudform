@@ -106,7 +106,6 @@ import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
 import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
-import io.github.rockenrooster.cloudform.ui.onboarding.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.onboarding.Onboarding
 import io.github.rockenrooster.cloudform.ui.search.SearchScreen
 import io.github.rockenrooster.cloudform.ui.settings.AccountButton
@@ -122,6 +121,8 @@ import io.github.rockenrooster.cloudform.ui.albums.Collection
 import io.github.rockenrooster.cloudform.ui.settings.SettingsPage
 import io.github.rockenrooster.cloudform.ui.settings.SettingsPageScreen
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
+import io.github.rockenrooster.cloudform.ui.backup.BatteryChecklist
+import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderPicker
 
 /** Screens navigate with this; it is the app's single NavHostController. */
 val LocalNav = staticCompositionLocalOf<NavHostController> { error("No NavHost") }

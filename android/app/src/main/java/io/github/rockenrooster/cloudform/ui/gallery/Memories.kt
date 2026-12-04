@@ -32,7 +32,7 @@ import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.core.MediaItem
 import io.github.rockenrooster.cloudform.ui.PhotoPress
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.ui.previewUrl
 import io.github.rockenrooster.cloudform.ui.thumbRequest
 import java.time.LocalDate

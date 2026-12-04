@@ -47,7 +47,7 @@ import io.github.rockenrooster.cloudform.ui.LocalChrome
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
-import io.github.rockenrooster.cloudform.ui.grouped
+import io.github.rockenrooster.cloudform.text.grouped
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens

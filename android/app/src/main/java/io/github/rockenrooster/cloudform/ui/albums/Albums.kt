@@ -126,8 +126,8 @@ import io.github.rockenrooster.cloudform.ui.gallery.TimelineGrid
 import io.github.rockenrooster.cloudform.ui.gallery.TimelineViewModel
 import io.github.rockenrooster.cloudform.ui.gallery.fullWidth
 import io.github.rockenrooster.cloudform.ui.gallery.rememberPhotoGridState
-import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.grouped
+import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.ui.previewUrl
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
 import io.github.rockenrooster.cloudform.ui.sharedPicture

@@ -38,6 +38,7 @@ import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import android.net.NetworkCapabilities
 
 class CloudformApp : Application(), SingletonImageLoader.Factory {
     lateinit var graph: Graph
@@ -163,4 +164,11 @@ class Graph(val app: Application) {
             .diskCache { DiskCache.Builder().directory(app.cacheDir.resolve("viewer").toOkioPath()).maxSizeBytes(512L shl 20).build() }
             .build()
     }
+}
+
+/** Wi-Fi / Ethernet (or any unmetered network) counts as "Wi-Fi" for viewing quality. */
+fun isUnmetered(ctx: Context): Boolean {
+    val cm = ctx.getSystemService(ConnectivityManager::class.java)
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }

@@ -47,7 +47,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.formatDuration
+import io.github.rockenrooster.cloudform.text.formatDuration
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.luminance
 import io.github.rockenrooster.cloudform.R

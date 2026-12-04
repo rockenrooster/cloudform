@@ -52,8 +52,8 @@ import io.github.rockenrooster.cloudform.data.PhoneMedia
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
-import io.github.rockenrooster.cloudform.ui.grouped
-import io.github.rockenrooster.cloudform.ui.plural
+import io.github.rockenrooster.cloudform.text.grouped
+import io.github.rockenrooster.cloudform.text.plural
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,8 +74,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.combine
 import io.github.rockenrooster.cloudform.text.Words
-import io.github.rockenrooster.cloudform.ui.isUnmetered
-import io.github.rockenrooster.cloudform.ui.relativeTime
+import io.github.rockenrooster.cloudform.isUnmetered
+import io.github.rockenrooster.cloudform.text.relativeTime
 
 private const val TAG = "Backup"
 internal const val DAY = 24 * 60 * 60 * 1000L

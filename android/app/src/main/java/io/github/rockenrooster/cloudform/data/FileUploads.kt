@@ -35,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import io.github.rockenrooster.cloudform.text.plural
 
 /**
  * Files going up to the PC from this phone: picked in Files, or shared to Cloudform from another app.
@@ -348,18 +349,18 @@ object FileUploads {
             .setContentIntent(Notifications.openApp(ctx, "uploads"))
             .setOnlyAlertOnce(true)
         if (!finished && active.isNotEmpty() && active.none { it.state == State.Sending }) {
-            b.setContentTitle("${active.size} file${if (active.size == 1) "" else "s"} waiting to go to Cloud")
+            b.setContentTitle("${plural(active.size, "file")} waiting to go to Cloud")
                 .setContentText("They go as soon as ${Words.current.pc} can be reached.")
         } else if (!finished && active.isNotEmpty()) {
             val cur = all.firstOrNull { it.state == State.Sending } ?: active.first()
             val total = active.sumOf { it.size } + 1
             val bytes = active.sumOf { it.sent }
-            b.setContentTitle("Sending ${active.size} file${if (active.size == 1) "" else "s"} to Cloud")
+            b.setContentTitle("Sending ${plural(active.size, "file")} to Cloud")
                 .setContentText(cur.name)
                 .setProgress(1000, (bytes * 1000 / total).toInt(), false)
                 .setOngoing(true)
         } else {
-            b.setContentTitle(if (failed > 0) "$failed file${if (failed == 1) "" else "s"} didn't go to Cloud" else "Sent $sent file${if (sent == 1) "" else "s"} to Cloud")
+            b.setContentTitle(if (failed > 0) "${plural(failed, "file")} didn't go to Cloud" else "Sent ${plural(sent, "file")} to Cloud")
                 .setContentText(if (failed > 0) "Tap to try them again." else "They're in Files.")
                 .setAutoCancel(true)
         }
