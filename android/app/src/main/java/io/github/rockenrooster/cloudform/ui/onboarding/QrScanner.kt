@@ -25,10 +25,18 @@ import com.google.zxing.NotFoundException
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
+import androidx.camera.core.Camera
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
-/** CameraX preview + ZXing (no Play services). Calls `onCode` on the main thread with each decoded QR text. */
+/**
+ * CameraX preview + ZXing (no Play services). Calls `onCode` on the main thread with each decoded QR
+ * text. [torch] lights the scene, on a phone with a light: [onTorchAvailable] says whether it has one.
+ */
 @Composable
-fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
+fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier, torch: Boolean = false, onTorchAvailable: (Boolean) -> Unit = {}) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val callback = rememberUpdatedState(onCode)
@@ -37,6 +45,9 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
         MultiFormatReader().apply { setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))) }
     }
     val main = remember { Handler(Looper.getMainLooper()) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    val torchAvailable = rememberUpdatedState(onTorchAvailable)
+    LaunchedEffect(camera, torch) { camera?.cameraControl?.enableTorch(torch) }
     AndroidView(
         modifier = modifier,
         factory = { c ->
@@ -53,7 +64,10 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
                     }
                     runCatching {
                         provider.unbindAll()
-                        provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis).also {
+                            camera = it
+                            torchAvailable.value(it.cameraInfo.hasFlashUnit())
+                        }
                     }
                 }, ContextCompat.getMainExecutor(c))
             }

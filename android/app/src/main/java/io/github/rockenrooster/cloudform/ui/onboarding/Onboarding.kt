@@ -121,6 +121,25 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.contentType
 import io.github.rockenrooster.cloudform.ui.PasswordField
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.FlashlightOff
+import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 
 private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
 
@@ -264,7 +283,16 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
-    var handled by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf<String?>(null) } // read: a tick shows, then pairing starts
+    var torch by remember { mutableStateOf(false) }
+    var hasTorch by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(code) {
+        val c = code ?: return@LaunchedEffect
+        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        delay(700)
+        onCode(c)
+    }
     Page("Scan the pairing code", onBack, step = 1) {
         Text(
             "Open Cloudform in a web browser, choose Devices → Pair a phone, then point the camera at the code.",
@@ -272,12 +300,34 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
         )
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
             if (granted) {
-                QrScanner(onCode = { text ->
-                    if (!handled && text.startsWith("cloudform://pair")) {
-                        handled = true
-                        onCode(text)
+                QrScanner(
+                    onCode = { text -> if (code == null && text.startsWith("cloudform://pair")) code = text },
+                    modifier = Modifier.fillMaxSize(),
+                    torch = torch && code == null,
+                    onTorchAvailable = { hasTorch = it },
+                )
+                ScanFrame(Modifier.fillMaxSize())
+                Text(
+                    if (code == null) "Fit the code inside the frame" else "Got it",
+                    color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(Tokens.Space.md),
+                )
+                if (hasTorch && code == null) {
+                    IconButton(
+                        onClick = { torch = !torch },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(Tokens.Space.sm).background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                    ) {
+                        Icon(if (torch) Icons.Filled.FlashlightOff else Icons.Filled.FlashlightOn, if (torch) "Turn the light off" else "Turn the light on", tint = Color.White)
                     }
-                }, modifier = Modifier.fillMaxSize())
+                }
+                // Over the picture (not the page's column): the plain AnimatedVisibility.
+                androidx.compose.animation.AnimatedVisibility(code != null, enter = scaleIn() + fadeIn()) {
+                    Icon(
+                        Icons.Filled.CheckCircle, "Code read",
+                        Modifier.size(88.dp).background(Color.White, CircleShape),
+                        tint = LocalExtraColors.current.success,
+                    )
+                }
             } else {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxSize()) {
                     Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -288,6 +338,26 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
             }
         }
         TextButton(onClick = onPaste) { Text("Paste a pairing link instead") }
+    }
+}
+
+/** The scanner's frame: the code goes in the clear square, the rest is dimmed. */
+@Composable
+private fun ScanFrame(modifier: Modifier) {
+    Canvas(modifier) {
+        val side = size.minDimension * 0.7f
+        val corner = Offset((size.width - side) / 2, (size.height - side) / 2)
+        val radius = CornerRadius(24.dp.toPx())
+        val hole = RoundRect(Rect(corner, Size(side, side)), radius)
+        drawPath(
+            Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(Offset.Zero, size))
+                addRoundRect(hole)
+            },
+            Color.Black.copy(alpha = 0.45f),
+        )
+        drawRoundRect(Color.White, corner, Size(side, side), radius, style = Stroke(3.dp.toPx()))
     }
 }
 
