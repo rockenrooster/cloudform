@@ -2,4 +2,7 @@
 <resources>
     <color name="ic_launcher_background">#13304F</color>
     <color name="window_background">#0C0E12</color>
+    <!-- AppCompat's dialog ground, which MediaRouter forces on the Cast picker: the app's dialog colour. -->
+    <color name="background_material_dark">@color/token_dark_surface3</color>
+    <color name="background_material_light">@color/token_light_surface3</color>
 </resources>

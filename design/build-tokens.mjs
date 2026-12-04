@@ -133,3 +133,20 @@ ${Object.entries(t.radius).map(([k, v]) => `        val ${k} = ${v}.dp`).join('\
 }
 `;
 write(join(root, 'android/app/src/main/java/io/github/rockenrooster/cloudform/ui/theme/Tokens.kt'), kt);
+
+// ---- Android XML: the same colours for what Compose doesn't draw (the Cast device picker).
+const xmlColor = (hex) => {
+  let h = hex.replace('#', '').toUpperCase();
+  if (h.length === 6) h += 'FF';
+  return '#' + h.slice(6, 8) + h.slice(0, 6);
+};
+const snake = (s) => s.replace(/[A-Z]/g, (m) => '_' + m.toLowerCase());
+const xml = `<?xml version="1.0" encoding="utf-8"?>
+<!-- ${header} -->
+<resources>
+${['dark', 'light']
+  .flatMap((scheme) => Object.entries(t.color[scheme]).map(([k, v]) => `    <color name="token_${scheme}_${snake(k)}">${xmlColor(v)}</color>`))
+  .join('\n')}
+</resources>
+`;
+write(join(root, 'android/app/src/main/res/values/tokens.xml'), xml);

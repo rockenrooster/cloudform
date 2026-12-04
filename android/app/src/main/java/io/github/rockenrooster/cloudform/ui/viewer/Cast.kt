@@ -48,6 +48,9 @@ import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.formatDuration
+import android.view.ContextThemeWrapper
+import androidx.compose.ui.graphics.luminance
+import io.github.rockenrooster.cloudform.R
 
 /** The cast button (Chromecast, Google TV): pick a TV, or stop casting. Nothing where Cast can't work. */
 @OptIn(UnstableApi::class)
@@ -57,7 +60,10 @@ fun CastButton(tint: Color = Color.White) {
     val casting = ctx.graph.casting
     if (!casting.available) return
     LaunchedEffect(Unit) { casting.start(ctx) }
-    CompositionLocalProvider(LocalContentColor provides tint) { MediaRouteButton(Modifier.size(48.dp)) }
+    // The device picker is MediaRouter's own dialog: the app's colours reach it through this theme.
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val themed = remember(ctx, dark) { ContextThemeWrapper(ctx, if (dark) R.style.ThemeOverlay_Cloudform_Cast_Dark else R.style.ThemeOverlay_Cloudform_Cast_Light) }
+    CompositionLocalProvider(LocalContext provides themed, LocalContentColor provides tint) { MediaRouteButton(Modifier.size(48.dp)) }
 }
 
 /**

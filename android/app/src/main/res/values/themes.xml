@@ -12,4 +12,17 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <!-- The Cast device picker is MediaRouter's own dialog, not Compose. CastButton gives it the one that
+         matches the app (dark or light, so a switch shows at once) and the app's blue; MediaRouter lays
+         AppCompat's overlay on top, whose ground colours.xml points at the app's dialog colour. -->
+    <style name="ThemeOverlay.Cloudform.Cast.Dark" parent="ThemeOverlay.AppCompat.Dark">
+        <item name="colorPrimary">@color/token_dark_primary</item>
+        <item name="colorAccent">@color/token_dark_primary</item>
+    </style>
+
+    <style name="ThemeOverlay.Cloudform.Cast.Light" parent="ThemeOverlay.AppCompat.Light">
+        <item name="colorPrimary">@color/token_light_primary</item>
+        <item name="colorAccent">@color/token_light_primary</item>
+    </style>
 </resources>
