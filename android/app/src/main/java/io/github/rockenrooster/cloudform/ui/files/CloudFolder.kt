@@ -206,17 +206,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import io.github.rockenrooster.cloudform.ui.PasswordField
 import io.github.rockenrooster.cloudform.ui.Routes
-
-/** What a download or open is doing right now, for the progress dialog. */
-private class Busy(val text: String, val job: Job? = null) {
-    var done by mutableStateOf(0L)
-    var total by mutableStateOf(0L)
-}
+import android.app.Application
+import androidx.lifecycle.viewmodel.compose.viewModel
 
 /**
  * A folder on the PC, in any library. Subfolders first, then photos and videos, then other files.
  * Photo libraries show the photos the phone already knows (instantly, even offline) in the gallery
- * grid with its viewer; Files libraries' photos are drawn by the PC on request.
+ * grid with its viewer; Files libraries' photos are drawn by the PC on request. Its state and work
+ * live in [CloudFolderViewModel].
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -225,138 +222,45 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     val g = ctx.graph
     val nav = LocalNav.current
     val server = g.session.serverUrl ?: return
-    val scope = rememberCoroutineScope()
     val snack = LocalSnack.current
-    var reload by remember { mutableIntStateOf(0) }
-    var refreshing by remember { mutableStateOf(false) }
-    val library = remember(libraryId) { runCatching { g.core.libraries() }.getOrNull()?.firstOrNull { it.id == libraryId } }
-    val photoLib = library?.kind != "files"
-    var listing by remember { mutableStateOf<CloudListing?>(null) }
-    var local by remember { mutableStateOf<Folder?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val changed by g.listingChanged.collectAsStateWithLifecycle()
-    LaunchedEffect(libraryId, dir, reload, changed) {
-        if (photoLib) local = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
-        try {
-            listing = Cloud.list(g, libraryId, dir)
-            error = null
-        } catch (e: Exception) {
-            if (e is FfiException) g.session.check(e)
-            error = e.plain()
-            if (refreshing) snack.show(e.plain())
+    val app = ctx.applicationContext as Application
+    val vm: CloudFolderViewModel = viewModel(key = "$libraryId/$dir") { CloudFolderViewModel(app, libraryId, dir) }
+    LaunchedEffect(vm) {
+        for (e in vm.events) when (e) {
+            is FolderEvent.Say -> snack.show(e.text)
+            is FolderEvent.Trashed -> snack.show("Moved ${plural(e.count, "item")} to the Trash", "Undo") {
+                // The app's scope: the undo still happens if this folder was left meanwhile.
+                g.scope.launch {
+                    try {
+                        e.ids.forEach { Cloud.restore(g, it) }
+                        g.listingChanged.value++
+                        snack.show("Put back")
+                    } catch (x: Exception) {
+                        snack.show(x.plain())
+                    }
+                }
+            }
         }
-        refreshing = false
     }
+    val library = vm.library
+    val listing = vm.listing
+    val error = vm.error
+    val v = vm.view
+    val photoLib = vm.photoLib
+    val writable = vm.writable
+    val asList = vm.asList
     val title = dir.substringAfterLast('/').ifEmpty { library?.name ?: "Folder" }
-    val writable = listing?.writable ?: (library?.writable == true)
-    // Folders first, then by the order picked in the menu (remembered for every folder).
     val sort = g.settings.filesSort
-    val entries = listing?.entries.orEmpty().sortedWith(
-        when (sort) {
-            "newest" -> compareBy<CloudEntry>({ !it.isDir }, { -it.modifiedAt }, { it.name.lowercase() })
-            "size" -> compareBy({ !it.isDir }, { -it.size }, { it.name.lowercase() })
-            else -> compareBy({ !it.isDir }, { it.name.lowercase() })
-        },
-    )
-    // Offline: the folders the phone knows from its own index.
-    val dirs = if (listing != null) entries.filter { it.isDir } else local?.dirs.orEmpty().map { CloudEntry(it.name, true, 0, 0, null, null) }
-    val covers = local?.dirs.orEmpty().associateBy { it.name }
-    val items = local?.items.orEmpty()
-    val media = if (photoLib) emptyList() else entries.filter { !it.isDir && isPicture(it.name) }
-    val others = entries.filter { !it.isDir && (if (photoLib) it.uid == null else !isPicture(it.name)) }
-    // Mostly documents: a list. Mostly photos (or only folders): a grid. Either can be flipped.
-    val viewKey = "$libraryId/$dir"
-    var flipped by remember(viewKey) { mutableStateOf(flippedViews[viewKey]) }
-    val asList = listing != null && (flipped ?: (others.size > (if (photoLib) items.size else media.size)))
-    // What the swipe viewer shows: a Files library's photos, or any library's when shown as a list.
-    val viewable = if (asList) entries.filter { !it.isDir && isPicture(it.name) } else media
 
-    val sel = remember { mutableStateMapOf<String, CloudEntry>() }
-    val mediaSel = remember { mutableStateMapOf<String, Boolean>() }
+    val sel = vm.sel
+    val mediaSel = vm.mediaSel
     LaunchedEffect(sel.size) { if (sel.isNotEmpty()) mediaSel.clear() }
     LaunchedEffect(mediaSel.size) { if (mediaSel.isNotEmpty()) sel.clear() }
-    LaunchedEffect(libraryId, dir) { sel.clear() }
     BackHandler(sel.isNotEmpty()) { sel.clear() }
-
-    var busy by remember { mutableStateOf<Busy?>(null) }
-    var naming by remember { mutableStateOf<CloudEntry?>(null) }
-    var newFolder by remember { mutableStateOf(false) }
-    var moving by remember { mutableStateOf<List<CloudEntry>?>(null) }
-    var sharing by remember { mutableStateOf<List<CloudEntry>?>(null) } // Share was tapped: these
-    var deleting by remember { mutableStateOf<List<CloudEntry>?>(null) }
-    var requesting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var viewing by remember { mutableStateOf<Int?>(null) }
-    val pathOf = { e: CloudEntry -> joinPath(dir, e.name) }
-
-    fun say(text: String) = snack.show(text)
-
-    fun act(done: String?, f: suspend () -> Unit) = scope.launch {
-        try {
-            f()
-            if (done != null) say(done)
-            sel.clear()
-            reload++
-        } catch (e: Exception) {
-            say(e.plain())
-        }
-    }
-
-    /** Downloads [es] into [into] (a cache folder), showing progress; null if it was cancelled or failed. */
-    suspend fun fetch(es: List<CloudEntry>, into: File, text: String): List<File>? {
-        val b = Busy(text, kotlin.coroutines.coroutineContext[Job])
-        busy = b
-        return try {
-            es.map { e ->
-                val f = File(into, "${libraryId}_${pathOf(e).hashCode()}_${e.modifiedAt}/${e.name}")
-                if (!f.exists() || f.length() != e.size) {
-                    f.parentFile?.listFiles()?.forEach { it.delete() }
-                    Cloud.download(g, libraryId, pathOf(e), f) { d, t -> b.done = d; b.total = if (t > 0) t else e.size }
-                }
-                f
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            null
-        } catch (e: Exception) {
-            say(e.plain())
-            null
-        } finally {
-            busy = null
-        }
-    }
 
     fun open(e: CloudEntry) {
-        if (e.isDir) {
-            nav.navigate(Routes.folder(libraryId, pathOf(e)))
-            return
-        }
-        if ((asList || !photoLib) && isPicture(e.name)) {
-            viewing = viewable.indexOf(e).coerceAtLeast(0)
-            return
-        }
-        scope.launch {
-            val f = fetch(listOf(e), File(ctx.cacheDir, "open"), "Opening “${e.name}”")?.firstOrNull() ?: return@launch
-            openOnPhone(ctx, f, ::say)
-        }
-    }
-
-    /**
-     * A phone renames and moves only what this account added (like it deletes): checks first, so a
-     * dialog never opens just to be refused.
-     */
-    fun ifOwned(list: List<CloudEntry>, what: String, then: () -> Unit) {
-        scope.launch {
-            try {
-                val refused = Cloud.refused(g, libraryId, list.map(pathOf))
-                when {
-                    refused.isEmpty() -> then()
-                    refused.size == list.size -> say("From a phone you can $what only what you added. Do the others in Cloudform in a browser.")
-                    else -> say("${plural(refused.size, "of these isn't", "of these aren't")} yours: from a phone you can $what only what you added. Pick just yours, or use a browser.")
-                }
-            } catch (e: Exception) {
-                say(e.plain())
-            }
-        }
+        if (e.isDir) nav.navigate(Routes.folder(libraryId, vm.pathOf(e))) else vm.open(e)
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -369,36 +273,20 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         snack.show("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.", "See") { nav.navigate(Routes.UPLOADS) }
     }
 
-    // Delete: only what this account may (the PC says which); the rest waits for a browser.
-    fun askDelete(list: List<CloudEntry>) {
-        scope.launch {
-            try {
-                val refused = Cloud.refused(g, libraryId, list.map(pathOf)).toSet()
-                val ok = list.filter { pathOf(it) !in refused }
-                if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in Cloudform in a browser.")
-                else deleting = ok
-            } catch (e: Exception) {
-                say(e.plain())
-            }
-        }
-    }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         bottomBar = {
             when {
-                mediaSel.isNotEmpty() -> SelectionActions(mediaSel) { reload++ }
+                mediaSel.isNotEmpty() -> SelectionActions(mediaSel) { vm.reload() }
                 sel.isNotEmpty() -> FilesActions(
                     picked = sel.values.toList(),
                     writable = writable,
-                    onSave = {
-                        Downloads.save(ctx, sel.values.filter { !it.isDir }.map { PcFile(Cloud.fileUrl(server, libraryId, pathOf(it)), it.name, mimeOf(it.name)) })
-                        sel.clear()
-                    },
-                    onShare = { sharing = sel.values.toList() },
-                    onRename = { sel.values.first().let { e -> ifOwned(listOf(e), "rename") { naming = e } } },
-                    onMove = { sel.values.toList().let { list -> ifOwned(list, "move") { moving = list } } },
-                    onDelete = { askDelete(sel.values.toList()) },
+                    onSave = vm::savePicked,
+                    onShare = { vm.dialog = FolderDialog.Share(sel.values.toList()) },
+                    onRename = { vm.askRename() },
+                    onMove = { vm.askMove() },
+                    onDelete = { vm.askDelete(sel.values.toList()) },
                 )
             }
         },
@@ -413,26 +301,26 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                     actions = {
                         if (writable && listing != null) {
                             IconButton(onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Outlined.Upload, "Upload files here") }
-                            IconButton(onClick = { newFolder = true }) { Icon(Icons.Outlined.CreateNewFolder, "New folder") }
+                            IconButton(onClick = { vm.dialog = FolderDialog.NewFolder }) { Icon(Icons.Outlined.CreateNewFolder, "New folder") }
                         }
                         IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for this folder") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             if (listing != null) {
                                 DropdownMenuItem(text = { Text("Share a link to this folder") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = {
                                     menu = false
-                                    act(null) { shareLink(ctx, title, Cloud.link(g, libraryId, dir, true)) }
+                                    vm.shareFolder(title)
                                 })
                             }
                             if (writable && listing != null) {
                                 DropdownMenuItem(text = { Text("Request files") }, leadingIcon = { Icon(Icons.Outlined.MoveToInbox, null) }, onClick = {
                                     menu = false
-                                    requesting = true
+                                    vm.dialog = FolderDialog.RequestFiles
                                 })
                             }
                             if (photoLib && dir.isNotEmpty()) {
                                 DropdownMenuItem(text = { Text("Show in Albums") }, leadingIcon = { Icon(Icons.Outlined.PhotoAlbum, null) }, onClick = {
                                     menu = false
-                                    act("“$title” is in Albums now") { g.core.linkFolder(libraryId, dir) }
+                                    vm.showInAlbums(title)
                                 })
                             }
                             if (listing != null) {
@@ -441,8 +329,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                                     leadingIcon = { Icon(if (asList) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList, null) },
                                     onClick = {
                                         menu = false
-                                        flipped = !asList
-                                        flippedViews[viewKey] = !asList
+                                        vm.flip()
                                     },
                                 )
                             }
@@ -466,16 +353,20 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
             }
         },
     ) { pad ->
+        val dirs = v.dirs
+        val items = v.items
+        val media = v.media
+        val others = v.others
         val nothing = dirs.isEmpty() && items.isEmpty() && media.isEmpty() && others.isEmpty()
         when {
-            listing == null && local == null && error != null ->
-                StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", error, Modifier.padding(pad), "Try again") { reload++ }
-            listing == null && local == null -> Loading(Modifier.padding(pad))
+            listing == null && vm.local == null && error != null ->
+                StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", error, Modifier.padding(pad), "Try again") { vm.reload() }
+            listing == null && vm.local == null -> Loading(Modifier.padding(pad))
             nothing && listing != null -> StateMessage(
                 Icons.Outlined.Folder, "This folder is empty",
                 if (writable) "Upload files from this phone with the button at the top." else null, Modifier.padding(pad),
             )
-            else -> RefreshBox(refreshing = refreshing, onRefresh = { refreshing = true; reload++ }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
+            else -> RefreshBox(refreshing = vm.refreshing, onRefresh = vm::refresh, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
                 // The box sits under the bar (so the pull shows); what scrolls in it pads only the foot.
                 @Suppress("NAME_SHADOWING") val pad = PaddingValues(bottom = pad.calculateBottomPadding())
                 val selecting = sel.isNotEmpty()
@@ -498,17 +389,17 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                 }
                 val rowFor: @Composable (CloudEntry) -> Unit = { e ->
                     EntryRow(
-                        e, server, libraryId, pathOf(e), cover = covers[e.name]?.cover, count = covers[e.name]?.count?.toInt() ?: e.items,
+                        e, server, libraryId, vm.pathOf(e), cover = v.covers[e.name]?.cover, count = v.covers[e.name]?.count?.toInt() ?: e.items,
                         selected = sel.containsKey(e.name), selecting = selecting,
-                        onClick = { if (selecting) toggle(sel, e) else open(e) },
-                        onLongClick = { toggle(sel, e) },
+                        onClick = { if (selecting) vm.toggle(e) else open(e) },
+                        onLongClick = { vm.toggle(e) },
                     )
                 }
                 if (asList) {
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
                         item(key = "crumbs") { crumbs() }
                         item(key = "note") { note() }
-                        items(entries, key = { (if (it.isDir) "d:" else "f:") + it.name }) { e -> rowFor(e) }
+                        items(v.entries, key = { (if (it.isDir) "d:" else "f:") + it.name }) { e -> rowFor(e) }
                     }
                 } else if (photoLib) {
                     val source = remember(items) { ListSource(items) }
@@ -545,9 +436,9 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                             fullWidth("media-h") { GroupHeader("Photos and videos") }
                             items(media, key = { "m:" + it.name }) { m ->
                                 MediaCell(
-                                    m, server, libraryId, pathOf(m), selected = sel.containsKey(m.name), selecting = selecting,
-                                    onClick = { if (selecting) toggle(sel, m) else open(m) },
-                                    onLongClick = { toggle(sel, m) },
+                                    m, server, libraryId, vm.pathOf(m), selected = sel.containsKey(m.name), selecting = selecting,
+                                    onClick = { if (selecting) vm.toggle(m) else open(m) },
+                                    onLongClick = { vm.toggle(m) },
                                 )
                             }
                         }
@@ -561,96 +452,54 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         }
     }
 
-    busy?.let { b -> BusyDialog(b) { b.job?.cancel(); busy = null } }
+    vm.busy?.let { b -> BusyDialog(b) { vm.cancelBusy() } }
 
-    if (newFolder) {
-        NameDialog("New folder", "Folder name", "", "Create", onDismiss = { newFolder = false }) { name ->
-            newFolder = false
-            act("Made “$name”") { Cloud.mkdir(g, libraryId, dir, name) }
+    when (val d = vm.dialog) {
+        FolderDialog.NewFolder -> NameDialog("New folder", "Folder name", "", "Create", onDismiss = { vm.dialog = null }) { name ->
+            vm.dialog = null
+            vm.makeFolder(name)
         }
-    }
-    naming?.let { e ->
-        NameDialog(if (e.isDir) "Rename folder" else "Rename file", "New name", e.name, "Rename", onDismiss = { naming = null }) { name ->
-            naming = null
-            if (name != e.name) act("Renamed") { Cloud.rename(g, libraryId, pathOf(e), name) }
+        is FolderDialog.Rename -> NameDialog(if (d.entry.isDir) "Rename folder" else "Rename file", "New name", d.entry.name, "Rename", onDismiss = { vm.dialog = null }) { name ->
+            vm.dialog = null
+            vm.rename(d.entry, name)
         }
-    }
-    moving?.let { list ->
-        MoveDialog(libraryId, library?.name ?: "Library", dir, list.map(pathOf), onDismiss = { moving = null }) { dest ->
-            moving = null
-            act("Moved ${plural(list.size, "item")}") { Cloud.move(g, libraryId, list.map(pathOf), dest) }
+        is FolderDialog.Move -> MoveDialog(libraryId, library?.name ?: "Library", dir, d.entries.map(vm::pathOf), onDismiss = { vm.dialog = null }) { dest ->
+            vm.dialog = null
+            vm.move(d.entries, dest)
         }
-    }
-    deleting?.let { list ->
-        DangerConfirm(
-            title = if (list.size == 1) "Move “${list[0].name}” to the Trash?" else "Move ${plural(list.size, "item")} to the Trash?",
+        is FolderDialog.Delete -> DangerConfirm(
+            title = if (d.entries.size == 1) "Move “${d.entries[0].name}” to the Trash?" else "Move ${plural(d.entries.size, "item")} to the Trash?",
             text = "They go to the Trash. You can undo this right after, or restore them from the Trash for a while." +
-                (if (list.any { it.isDir }) " Folders go with everything inside them." else "") +
-                (if (list.size < sel.size) " The others stay: from a phone you delete only what you added." else ""),
+                (if (d.entries.any { it.isDir }) " Folders go with everything inside them." else "") +
+                (if (d.entries.size < sel.size) " The others stay: from a phone you delete only what you added." else ""),
             confirm = "Move to Trash",
             onConfirm = {
-                deleting = null
-                scope.launch {
-                    try {
-                        val ids = Cloud.delete(g, libraryId, list.map(pathOf))
-                        sel.clear()
-                        reload++
-                        snack.show("Moved ${plural(list.size, "item")} to the Trash", "Undo") {
-                            // The app's scope: the undo still happens if this folder was left meanwhile.
-                            g.scope.launch {
-                                try {
-                                    ids.forEach { Cloud.restore(g, it) }
-                                    g.listingChanged.value++
-                                    snack.show("Put back")
-                                } catch (e: Exception) {
-                                    snack.show(e.plain())
-                                }
-                            }
-                        }
-                    } catch (e: Exception) {
-                        say(e.plain())
-                    }
-                }
+                vm.dialog = null
+                vm.delete(d.entries)
             },
-            onDismiss = { deleting = null },
+            onDismiss = { vm.dialog = null },
         )
-    }
-    if (requesting) {
-        RequestFilesDialog(title, onDismiss = { requesting = false }) { t, note, expiresAt, maxBytes, perPerson, password ->
-            requesting = false
-            act(null) {
-                val url = Cloud.requestFiles(g, libraryId, dir, t, note, expiresAt, maxBytes, perPerson, password)
-                shareLink(ctx, t, url)
-            }
+        FolderDialog.RequestFiles -> RequestFilesDialog(title, onDismiss = { vm.dialog = null }) { t, note, expiresAt, maxBytes, perPerson, password ->
+            vm.dialog = null
+            vm.requestFiles(t, note, expiresAt, maxBytes, perPerson, password)
         }
+        // Share means one thing: a link, or a copy to another app (the selection and the viewer alike).
+        is FolderDialog.Share -> {
+            val files = d.entries.filter { !it.isDir }
+            FileShareSheet(
+                onLink = if (d.entries.size == 1) ({ vm.link(d.entries[0]) }) else null,
+                onSend = if (files.isNotEmpty()) ({ vm.send(files) }) else null,
+            ) { vm.dialog = null }
+        }
+        null -> Unit
     }
-    // Share means one thing: a link, or a copy to another app (the selection and the viewer alike).
-    fun send(files: List<CloudEntry>) = scope.launch {
-        val got = fetch(files, File(ctx.cacheDir, "shared"), if (files.size == 1) "Getting “${files[0].name}” ready" else "Getting ${plural(files.size, "file")} ready") ?: return@launch
-        shareFiles(ctx, got)
-    }
-    fun link(e: CloudEntry) = act(null) { shareLink(ctx, e.name, Cloud.link(g, libraryId, pathOf(e), e.isDir)) }
-    sharing?.let { list ->
-        val files = list.filter { !it.isDir }
-        FileShareSheet(
-            onLink = if (list.size == 1) ({ link(list[0]) }) else null,
-            onSend = if (files.isNotEmpty()) ({ send(files) }) else null,
-        ) { sharing = null }
-    }
-    viewing?.let { start ->
+    vm.viewing?.let { start ->
         CloudViewer(
-            server, libraryId, viewable.map { it to pathOf(it) }, start,
-            onShare = { e -> sharing = listOf(e) },
-            onSave = { e -> Downloads.save(ctx, listOf(PcFile(Cloud.fileUrl(server, libraryId, pathOf(e)), e.name, mimeOf(e.name)))) },
-        ) { viewing = null }
+            server, libraryId, vm.viewable.map { it to vm.pathOf(it) }, start,
+            onShare = { e -> vm.dialog = FolderDialog.Share(listOf(e)) },
+            onSave = vm::save,
+        ) { vm.viewing = null }
     }
-}
-
-/** Folders shown the other way round (grid or list), remembered while the app runs. */
-private val flippedViews = mutableMapOf<String, Boolean>()
-
-private fun toggle(sel: MutableMap<String, CloudEntry>, e: CloudEntry) {
-    if (sel.remove(e.name) == null) sel[e.name] = e
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1083,7 +932,7 @@ internal fun describe(ctx: Context, u: Uri): Pair<String, Long>? = runCatching {
 
 private fun mimeOf(f: File): String = mimeOf(f.name)
 
-private fun mimeOf(name: String): String =
+internal fun mimeOf(name: String): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
 
 /** Opens a downloaded file in whatever app on the phone handles it ([say] tells when none does). */
@@ -1098,7 +947,7 @@ internal fun openOnPhone(ctx: Context, f: File, say: (String) -> Unit) {
 }
 
 /** Copies a downloaded file into Downloads/Cloudform. */
-private fun shareFiles(ctx: Context, files: List<File>) {
+internal fun shareFiles(ctx: Context, files: List<File>) {
     val uris = ArrayList(files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", it) })
     val send = if (uris.size == 1) {
         Intent(Intent.ACTION_SEND).setType(mimeOf(files[0])).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -1111,7 +960,7 @@ private fun shareFiles(ctx: Context, files: List<File>) {
 }
 
 /** Copies a link and offers the phone's share sheet for it. */
-private fun shareLink(ctx: Context, title: String, url: String) {
+internal fun shareLink(ctx: Context, title: String, url: String) {
     ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Link", url))
     ctx.startActivity(
         Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, title), "Link copied. Send it with")

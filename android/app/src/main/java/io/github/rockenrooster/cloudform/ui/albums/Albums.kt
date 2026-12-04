@@ -326,6 +326,9 @@ private fun yearSpan(a: Album): String? {
     return if (from == to) "$from" else "${minOf(from, to)}–${maxOf(from, to)}"
 }
 
+/** What is open over an album, one at a time: its menu, a dialog, or picking the cover. */
+private enum class AlbumOver { Menu, Share, Rename, Delete, Unlink, PickCover }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumScreen(id: String) {
@@ -337,12 +340,8 @@ fun AlbumScreen(id: String) {
     val server = g.session.serverUrl ?: return
     var state by remember { mutableStateOf<Load<AlbumPage>>(Load.Loading) }
     var reload by remember { mutableIntStateOf(0) }
-    var share by remember { mutableStateOf(false) }
-    var unlinking by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    var pickingCover by remember { mutableStateOf(false) }
+    var over by rememberSaveable { mutableStateOf<AlbumOver?>(null) } // the menu, a dialog, or picking the cover
+    val pickingCover = over == AlbumOver.PickCover
     var oldestFirst by rememberSaveable { mutableStateOf(false) }
     val selection = remember { mutableStateMapOf<String, Boolean>() }
     val coverPick = remember { mutableStateMapOf<String, Boolean>() }
@@ -377,7 +376,7 @@ fun AlbumScreen(id: String) {
     LaunchedEffect(coverPick.size) {
         val uid = coverPick.keys.firstOrNull() ?: return@LaunchedEffect
         coverPick.clear()
-        pickingCover = false
+        over = null
         try {
             g.core.setAlbumCover(id, uid)
             changed("Cover changed")
@@ -386,7 +385,7 @@ fun AlbumScreen(id: String) {
             snack.show(e.plain())
         }
     }
-    BackHandler(pickingCover) { pickingCover = false }
+    BackHandler(pickingCover) { over = null }
     val gridState = rememberPhotoGridState()
     // The name moves up into the bar once the header has scrolled away.
     val scrolledPast by remember { derivedStateOf { gridState.firstVisibleItemIndex > 0 } }
@@ -397,7 +396,7 @@ fun AlbumScreen(id: String) {
         topBar = {
             if (pickingCover) TopAppBar(
                 title = { Text("Tap a photo for the cover") },
-                navigationIcon = { IconButton(onClick = { pickingCover = false }) { Icon(Icons.Filled.Close, "Cancel") } },
+                navigationIcon = { IconButton(onClick = { over = null }) { Icon(Icons.Filled.Close, "Cancel") } },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -407,15 +406,15 @@ fun AlbumScreen(id: String) {
                 title = { Text(album?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(titleAlpha)) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    IconButton(onClick = { share = true }) { Icon(Icons.Outlined.Share, "Share album") }
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for this album") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    IconButton(onClick = { over = AlbumOver.Share }) { Icon(Icons.Outlined.Share, "Share album") }
+                    IconButton(onClick = { over = AlbumOver.Menu }) { Icon(Icons.Outlined.MoreVert, "More for this album") }
+                    DropdownMenu(expanded = over == AlbumOver.Menu, onDismissRequest = { over = null }) {
                         listOf(false to "Newest first", true to "Oldest first").forEach { (oldest, label) ->
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Sort, null) },
                                 trailingIcon = { if (oldestFirst == oldest) Icon(Icons.Filled.Check, "In use") },
-                                onClick = { menu = false; oldestFirst = oldest },
+                                onClick = { over = null; oldestFirst = oldest },
                             )
                         }
                         if (mine) {
@@ -423,13 +422,13 @@ fun AlbumScreen(id: String) {
                             DropdownMenuItem(
                                 text = { Text("Rename") },
                                 leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                                onClick = { menu = false; renaming = true },
+                                onClick = { over = AlbumOver.Rename },
                             )
                             if (page.items.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text("Change cover") },
                                     leadingIcon = { Icon(Icons.Outlined.Wallpaper, null) },
-                                    onClick = { menu = false; selection.clear(); pickingCover = true },
+                                    onClick = { selection.clear(); over = AlbumOver.PickCover },
                                 )
                             }
                             // Set apart, and red: it's the one that ends something.
@@ -437,7 +436,7 @@ fun AlbumScreen(id: String) {
                             DropdownMenuItem(
                                 text = { Text("Delete album", color = LocalExtraColors.current.danger) },
                                 leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = LocalExtraColors.current.danger) },
-                                onClick = { menu = false; deleting = true },
+                                onClick = { over = AlbumOver.Delete },
                             )
                         }
                         if (album?.linked == true) {
@@ -445,7 +444,7 @@ fun AlbumScreen(id: String) {
                             DropdownMenuItem(
                                 text = { Text("Remove from Albums") },
                                 leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) },
-                                onClick = { menu = false; unlinking = true },
+                                onClick = { over = AlbumOver.Unlink },
                             )
                         }
                     }
@@ -464,7 +463,7 @@ fun AlbumScreen(id: String) {
                 val source = remember(items) { ListSource(items) }
                 val subs = p.subalbums
                 val header: @Composable () -> Unit = {
-                    AlbumHeader(p.album, server, onAdd = if (canAdd) ({ nav.navigate(Routes.addToAlbum(id)) }) else null, onShare = { share = true })
+                    AlbumHeader(p.album, server, onAdd = if (canAdd) ({ nav.navigate(Routes.addToAlbum(id)) }) else null, onShare = { over = AlbumOver.Share })
                 }
                 if (items.isEmpty() && subs.isEmpty()) {
                     Column(Modifier.padding(pad)) {
@@ -512,10 +511,10 @@ fun AlbumScreen(id: String) {
             }
         }
     }
-    if (share) ShareSheet(uids = emptyList(), albumId = id, single = null, onDismiss = { share = false })
-    if (renaming && album != null) {
-        NameDialog("Rename album", album.name, onDismiss = { renaming = false }) { name ->
-            renaming = false
+    if (over == AlbumOver.Share) ShareSheet(uids = emptyList(), albumId = id, single = null, onDismiss = { over = null })
+    if (over == AlbumOver.Rename && album != null) {
+        NameDialog("Rename album", album.name, onDismiss = { over = null }) { name ->
+            over = null
             if (name != album.name) scope.launch {
                 try {
                     g.core.renameAlbum(id, name)
@@ -527,7 +526,7 @@ fun AlbumScreen(id: String) {
             }
         }
     }
-    if (deleting && page != null) {
+    if (over == AlbumOver.Delete && page != null) {
         val a = page.album
         val uids = page.items.map { it.uid }
         DangerConfirm(
@@ -535,7 +534,7 @@ fun AlbumScreen(id: String) {
             text = "Only the album goes: its ${plural(a.count, "photo or video", "photos and videos")} stay exactly where they are in Cloud. You can undo this right after.",
             confirm = "Delete album",
             onConfirm = {
-                deleting = false
+                over = null
                 scope.launch {
                     try {
                         g.core.removeAlbum(id)
@@ -560,16 +559,16 @@ fun AlbumScreen(id: String) {
                     }
                 }
             },
-            onDismiss = { deleting = false },
+            onDismiss = { over = null },
         )
     }
-    if (unlinking) {
+    if (over == AlbumOver.Unlink) {
         DangerConfirm(
             title = "Remove “${album?.name ?: "this album"}” from Albums?",
             text = "Only the album goes. The folder and its photos stay exactly as they are, in Files.",
             confirm = "Remove",
             onConfirm = {
-                unlinking = false
+                over = null
                 scope.launch {
                     try {
                         g.core.removeAlbum(id)
@@ -580,7 +579,7 @@ fun AlbumScreen(id: String) {
                     }
                 }
             },
-            onDismiss = { unlinking = false },
+            onDismiss = { over = null },
         )
     }
 }

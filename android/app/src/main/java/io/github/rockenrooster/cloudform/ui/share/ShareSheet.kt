@@ -64,6 +64,7 @@ import java.io.File
 import java.io.IOException
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import io.github.rockenrooster.cloudform.ui.PasswordField
+import androidx.compose.runtime.produceState
 
 private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, "30 days" to 30L)
 
@@ -76,10 +77,11 @@ private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, 
 fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
-    // One item picked in a grid: look it up (local listing) to name it and offer the original.
-    val one = single ?: remember(uids, albumId) {
-        if (albumId == null && uids.size == 1) runCatching { g.core.item(uids[0]) }.getOrNull() else null
+    // One item picked in a grid: look it up (local listing, off the main thread) to name it and offer the original.
+    val looked by produceState(single, uids, albumId) {
+        if (value == null && albumId == null && uids.size == 1) value = withContext(Dispatchers.IO) { runCatching { g.core.item(uids[0]) }.getOrNull() }
     }
+    val one = looked
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     var options by remember { mutableStateOf(false) }
