@@ -2,7 +2,6 @@ package io.github.rockenrooster.cloudform.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,7 +30,6 @@ import androidx.compose.material3.IconButton
 import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.ui.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -94,6 +92,19 @@ import io.github.rockenrooster.cloudform.ui.viewer.FreeRotationOnClose
 import io.github.rockenrooster.cloudform.ui.viewer.RotateButton
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import io.github.rockenrooster.cloudform.ui.gallery.ActionBar
+import io.github.rockenrooster.cloudform.ui.gallery.BarAction
+import io.github.rockenrooster.cloudform.ui.gallery.SelectionBar
+import io.github.rockenrooster.cloudform.ui.plural
 
 /** A picture of a deleted file, made on the PC: small for the list, viewer-sized when opened. */
 private fun trashPicture(server: String, id: Long, size: Int) = "$server/api/v1/trash/$id/preview?size=$size"
@@ -104,7 +115,10 @@ private val VIDEO = Regex("""\.(mp4|mov|m4v|3gp|3g2|mkv|webm|avi)$""", RegexOpti
 
 private val TrashRow.isVideo get() = VIDEO.containsMatchIn(name)
 
-/** What this account deleted, waiting in the Trash on the PC; Restore puts one back where it was. */
+/**
+ * What this account deleted, waiting in Cloud's Trash. Tap one to see it (Restore is there too);
+ * touch and hold to pick several, then one Restore puts them all back where they were.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashScreen() {
@@ -116,9 +130,10 @@ fun TrashScreen() {
     val server = g.session.serverUrl
     var rows by remember { mutableStateOf<List<TrashRow>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf<Long?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var open by remember { mutableStateOf<TrashRow?>(null) }
+    val sel = remember { mutableStateMapOf<Long, TrashRow>() }
+    var restoring by remember { mutableStateOf<Pair<Int, Int>?>(null) } // which one of how many, while putting back
 
     LaunchedEffect(reload) {
         try {
@@ -130,39 +145,81 @@ fun TrashScreen() {
         }
     }
 
-    fun restore(t: TrashRow) {
-        busy = t.id
+    /** Puts [items] back one after another, then brings the library up to date once. */
+    fun restore(items: List<TrashRow>) {
+        if (restoring != null || items.isEmpty()) return
         scope.launch {
-            try {
-                g.core.restoreTrash(t.id)
-                snack.show("Put back in ${t.folder.ifEmpty { "its library" }}")
-                open = null
-                runCatching { g.core.syncListing() }
-                g.listingChanged.value++
-                reload++
-            } catch (e: FfiException) {
-                g.session.check(e)
-                snack.show(e.plain())
-            } finally {
-                busy = null
+            var done = 0
+            var why: String? = null
+            items.forEachIndexed { i, t ->
+                restoring = i to items.size
+                try {
+                    g.core.restoreTrash(t.id)
+                    done++
+                } catch (e: FfiException) {
+                    g.session.check(e)
+                    why = e.plain()
+                }
             }
+            restoring = null
+            sel.clear()
+            open = null
+            if (done > 0) {
+                // A file put back in Files changes no photo: its folder reloads all the same.
+                if (runCatching { g.syncListing() }.getOrDefault(0uL) == 0uL) g.listingChanged.value++
+            }
+            reload++
+            snack.show(
+                when {
+                    why == null && items.size == 1 -> "Put back in ${items[0].folder.ifEmpty { "its library" }}"
+                    why == null -> "Put back ${plural(done, "item")} where they were"
+                    done == 0 -> why.orEmpty()
+                    else -> "Put back $done of ${items.size}. $why"
+                },
+            )
         }
     }
 
+    fun toggle(t: TrashRow) {
+        if (sel.remove(t.id) == null) sel[t.id] = t
+    }
+
+    val selecting = sel.isNotEmpty()
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
         topBar = {
-            TopAppBar(
-                title = { Text("Trash") },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                scrollBehavior = bar,
-            )
+            if (selecting) {
+                SelectionBar(sel.size, onClear = { if (restoring == null) sel.clear() }) {
+                    val all = rows.orEmpty()
+                    if (sel.size < all.size && restoring == null) TextButton(onClick = { all.forEach { sel[it.id] = it } }) { Text("Select all") }
+                }
+            } else {
+                TopAppBar(
+                    title = { Text("Trash") },
+                    navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    scrollBehavior = bar,
+                )
+            }
+        },
+        bottomBar = {
+            if (selecting) {
+                Column {
+                    restoring?.let { (i, n) -> LinearProgressIndicator(progress = { (i + 1f) / n }, Modifier.fillMaxWidth()) }
+                    ActionBar {
+                        BarAction(
+                            Icons.Outlined.RestoreFromTrash,
+                            restoring?.let { (i, n) -> "Putting back ${i + 1} of $n…" } ?: "Restore",
+                            enabled = restoring == null,
+                        ) { restore(sel.values.sortedByDescending { it.deletedAt }) }
+                    }
+                }
+            }
         },
     ) { pad ->
         val list = rows
         val err = error
-        // Showing the last list when a reload (after a restore) didn't reach the PC: said in the list's flow.
+        // Showing the last list when a reload (after a restore) didn't reach Cloud: said in the list's flow.
         val stale: @Composable () -> Unit = {
             if (list != null && err != null) {
                 Callout(err, Tone.Warning, Modifier.padding(Tokens.Space.md), action = "Try again") { reload++ }
@@ -182,34 +239,46 @@ fun TrashScreen() {
             else -> LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = Tokens.Space.xl)) {
                 if (err != null) item(key = "stale") { stale() }
                 item {
-                    Hint("What you deleted waits here, in Cloud, until its time runs out. Tap one to see it; Restore puts it back where it was.")
+                    Hint("What you deleted waits here, in Cloud, until its time runs out. Tap one to see it, or touch and hold to pick some to put back.")
                 }
                 items(list, key = { it.id }) { t ->
                     val days = ((t.purgeAt - System.currentTimeMillis() + 86_399_999L) / 86_400_000L).coerceAtLeast(0)
+                    val selected = sel.containsKey(t.id)
+                    val opens = !t.isDir && server != null
                     ListItem(
-                        modifier = if (t.isDir || server == null) Modifier else Modifier.clickable { open = t },
+                        modifier = Modifier
+                            .combinedClickable(
+                                enabled = restoring == null,
+                                onClickLabel = if (selecting || !opens) "Select" else "Open",
+                                onLongClickLabel = "Select",
+                                // A folder can't be opened here: a tap picks it.
+                                onClick = { if (selecting || !opens) toggle(t) else open = t },
+                                onLongClick = { toggle(t) },
+                            )
+                            .semantics { if (selecting) this.selected = selected },
                         leadingContent = {
-                            if (t.isDir || server == null) {
-                                Icon(if (t.isDir) Icons.Outlined.Folder else Icons.Outlined.Image, null)
-                            } else {
-                                Thumb(server, t)
-                            }
+                            if (opens && server != null) Thumb(server, t) else Icon(if (t.isDir) Icons.Outlined.Folder else Icons.Outlined.Image, null)
                         },
                         headlineContent = { Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        // Where it was and how big; then when it was deleted and how long it stays.
                         supportingContent = {
-                            Text(
-                                listOf(
-                                    t.folder.ifEmpty { "Library" },
-                                    formatBytes(t.size.toLong()),
-                                    "deleted ${relativeTime(t.deletedAt)}",
-                                    when (days) { 0L -> "goes today"; 1L -> "1 day left"; else -> "$days days left" },
-                                ).joinToString(" · "),
-                                maxLines = 2,
-                            )
+                            Column {
+                                Text("${t.folder.ifEmpty { "Library" }} · ${formatBytes(t.size.toLong())}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "Deleted ${relativeTime(t.deletedAt)} · " + when (days) { 0L -> "goes today"; 1L -> "1 day left"; else -> "$days days left" },
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         },
-                        trailingContent = {
-                            OutlinedButton(onClick = { restore(t) }, enabled = busy == null) { Text("Restore") }
-                        },
+                        trailingContent = if (selecting) {
+                            {
+                                Icon(
+                                    if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                        } else null,
+                        colors = ListItemDefaults.colors(containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
                     )
                 }
             }
@@ -218,7 +287,7 @@ fun TrashScreen() {
 
     val shown = open
     if (shown != null && server != null) {
-        TrashViewer(shown, server, busy == null, onRestore = { restore(shown) }, onClose = { open = null })
+        TrashViewer(shown, server, restoring == null, onRestore = { restore(listOf(shown)) }, onClose = { open = null })
     }
 }
 
