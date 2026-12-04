@@ -74,6 +74,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 
 // What every photo grid shares: the pinch for density, long-press + drag selection, the fast scrubber.
 
@@ -291,6 +298,19 @@ fun yearMarks(total: Int, years: Sequence<Pair<Int, Int>>): List<Pair<String, Fl
     return spaced
 }
 
+/** TalkBack (touch exploration) is on: follows it being turned on or off. */
+@Composable
+private fun rememberTalkBack(): Boolean {
+    val am = LocalContext.current.getSystemService(AccessibilityManager::class.java)
+    var on by remember { mutableStateOf(am?.isTouchExplorationEnabled == true) }
+    DisposableEffect(am) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { on = it }
+        am?.addTouchExplorationStateChangeListener(listener)
+        onDispose { am?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return on
+}
+
 /** The scrubber over month sections ([headerCount] rows, like the memories, come first). */
 @Composable
 fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier, headerCount: Int = 0) = Scrubber(
@@ -299,6 +319,15 @@ fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier, h
         yearMarks(layout.totalEntries + headerCount, layout.starts.indices.asSequence().map { (layout.starts[it] + headerCount) to layout.year(it) })
     },
     labelAt = { layout.monthLabel(layout.monthOfEntry(max(0, it - headerCount))) },
+    months = {
+        // Where each month starts (day sections of one month count once).
+        buildList {
+            for (i in layout.starts.indices) {
+                val label = layout.monthLabel(i)
+                if (lastOrNull()?.second != label) add(layout.starts[i] + headerCount to label)
+            }
+        }
+    },
     modifier = modifier,
 )
 
@@ -306,7 +335,8 @@ fun Scrubber(state: LazyGridState, layout: TimelineLayout, modifier: Modifier, h
  * Fast scrubber: a handle on the right edge that maps its position to the whole grid, so one drag
  * crosses years. Shown while scrolling; touch only the handle, so edge scrolling still scrolls the
  * grid. [labelAt] names where an entry is (its month); [marks] are the year labels along the track.
- * [key] changes when the content does.
+ * [key] changes when the content does. For TalkBack it stays out and is a control whose value is the
+ * month: swipe up or down to go a month on or back ([months]: where each starts, and its name).
  */
 @Composable
 fun Scrubber(
@@ -315,19 +345,29 @@ fun Scrubber(
     key: Any?,
     marks: () -> List<Pair<String, Float>>,
     labelAt: (Int) -> String,
+    months: () -> List<Pair<Int, String>>,
     modifier: Modifier,
 ) {
     if (total < 300) return
+    val talkBack = rememberTalkBack()
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var shown by remember { mutableStateOf(false) }
     val scrolling = state.isScrollInProgress
-    LaunchedEffect(scrolling, dragging) {
-        if (scrolling || dragging) shown = true else { delay(1500); shown = false }
+    LaunchedEffect(scrolling, dragging, talkBack) {
+        if (scrolling || dragging || talkBack) shown = true else { delay(1500); shown = false }
     }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, label = "scrubber")
     if (alpha == 0f && !shown) return
     val years = remember(key) { marks() }
+    val monthStarts = remember(key) { months() }
+    // The month the grid is in now (changes only when the month does).
+    val monthNow by remember(key) {
+        derivedStateOf {
+            val at = state.firstVisibleItemIndex
+            monthStarts.indexOfLast { it.first <= at }.coerceAtLeast(0)
+        }
+    }
     val target = remember { mutableIntStateOf(-1) }
     LaunchedEffect(key) {
         snapshotFlow { target.intValue }.collectLatest { if (it >= 0) state.scrollToItem(it) }
@@ -371,7 +411,17 @@ fun Scrubber(
             modifier = Modifier.align(Alignment.TopEnd)
                 .offset { IntOffset(0, (fraction() * trackPx).toInt()) }
                 .size(width = 40.dp, height = handle)
-                .semantics { contentDescription = "Date scrubber" }
+                .semantics {
+                    contentDescription = "Jump to a month"
+                    if (monthStarts.size > 1) {
+                        stateDescription = monthStarts[monthNow].second
+                        progressBarRangeInfo = ProgressBarRangeInfo(monthNow.toFloat(), 0f..monthStarts.lastIndex.toFloat(), steps = monthStarts.size - 2)
+                        setProgress { v ->
+                            target.intValue = monthStarts[v.roundToInt().coerceIn(0, monthStarts.lastIndex)].first
+                            true
+                        }
+                    }
+                }
                 .pointerInput(key) {
                     detectVerticalDragGestures(
                         onDragStart = { dragFraction = fraction(); dragging = true; lastLabel = "" },

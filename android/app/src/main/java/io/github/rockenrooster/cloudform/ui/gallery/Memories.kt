@@ -49,14 +49,14 @@ fun memoriesOf(items: List<MediaItem>, today: LocalDate): List<Memory> =
         .filter { it.yearsAgo > 0 }
         .sortedBy { it.yearsAgo }
 
-/** The memories at the top of Photos: a row of cards, or one wide card when there's just one. */
+/** The memories at the top of Photos: a row of cards, or one wide card when there's just one (lower with only a photo or two). */
 @Composable
 fun MemoriesLane(memories: List<Memory>, server: String, onOpen: (Memory) -> Unit) {
     if (memories.size == 1) {
         val m = memories[0]
         MemoryCard(
             m, server,
-            Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm).fillMaxWidth().height(184.dp),
+            Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm).fillMaxWidth().height(if (m.items.size < 3) 120.dp else 184.dp),
             wide = true,
         ) { onOpen(m) }
         return
