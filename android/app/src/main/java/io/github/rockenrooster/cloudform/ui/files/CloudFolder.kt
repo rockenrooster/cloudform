@@ -196,6 +196,9 @@ import androidx.compose.foundation.layout.width
 import io.github.rockenrooster.cloudform.data.Downloads
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material.icons.automirrored.outlined.Send
+import io.github.rockenrooster.cloudform.ui.gallery.ActionBar
+import io.github.rockenrooster.cloudform.ui.gallery.BarAction
+import io.github.rockenrooster.cloudform.ui.LocalChrome
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -359,17 +362,28 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
         snack.show("Sending ${plural(files.size, "file")} to “$title”. You can leave the app.", "See") { nav.navigate("uploads") }
     }
 
+    // Delete: only what this account may (the PC says which); the rest waits for a browser.
+    fun askDelete(list: List<CloudEntry>) {
+        scope.launch {
+            try {
+                val refused = Cloud.refused(g, libraryId, list.map(pathOf)).toSet()
+                val ok = list.filter { pathOf(it) !in refused }
+                if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in Cloudform in a browser.")
+                else deleting = ok
+            } catch (e: Exception) {
+                say(e.plain())
+            }
+        }
+    }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
-        bottomBar = { if (mediaSel.isNotEmpty()) SelectionActions(mediaSel) { reload++ } },
-        topBar = {
+        bottomBar = {
             when {
-                mediaSel.isNotEmpty() -> SelectionBar(mediaSel)
-                sel.isNotEmpty() -> FilesBar(
+                mediaSel.isNotEmpty() -> SelectionActions(mediaSel) { reload++ }
+                sel.isNotEmpty() -> FilesActions(
                     picked = sel.values.toList(),
                     writable = writable,
-                    onClear = { sel.clear() },
                     onSave = {
                         Downloads.save(ctx, sel.values.filter { !it.isDir }.map { PcFile(Cloud.fileUrl(server, libraryId, pathOf(it)), it.name, mimeOf(it.name)) })
                         sel.clear()
@@ -377,20 +391,14 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                     onShare = { sharing = sel.values.toList() },
                     onRename = { sel.values.first().let { e -> ifOwned(listOf(e), "rename") { naming = e } } },
                     onMove = { sel.values.toList().let { list -> ifOwned(list, "move") { moving = list } } },
-                    onDelete = {
-                        val list = sel.values.toList()
-                        scope.launch {
-                            try {
-                                val refused = Cloud.refused(g, libraryId, list.map(pathOf)).toSet()
-                                val ok = list.filter { pathOf(it) !in refused }
-                                if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in Cloudform in a browser.")
-                                else deleting = ok
-                            } catch (e: Exception) {
-                                say(e.plain())
-                            }
-                        }
-                    },
+                    onDelete = { askDelete(sel.values.toList()) },
                 )
+            }
+        },
+        topBar = {
+            when {
+                mediaSel.isNotEmpty() -> SelectionBar(mediaSel)
+                sel.isNotEmpty() -> SelectionBar(sel.size, onClear = { sel.clear() })
                 else -> TopAppBar(
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
@@ -758,38 +766,42 @@ private fun Crumb(name: String, current: Boolean = false, onClick: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The bar under picked files, like the one under picked photos: Share, Save and More, then Delete
+ * past a line, so a tap meant for the others can't land on it.
+ */
 @Composable
-private fun FilesBar(
+private fun FilesActions(
     picked: List<CloudEntry>,
     writable: Boolean,
-    onClear: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val chrome = LocalChrome.current
+    DisposableEffect(Unit) {
+        chrome.selectionBars++
+        onDispose { chrome.selectionBars-- }
+    }
     var more by remember { mutableStateOf(false) }
     val files = picked.count { !it.isDir }
-    SelectionBar(picked.size, onClear) {
-        run {
-            if (files > 0 || picked.size == 1) IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share") }
-            if (files > 0) IconButton(onClick = onSave) { Icon(Icons.Outlined.Download, "Save to phone") }
-            IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-            // Set apart, so a tap meant for Share or Save can't land on it.
-            if (writable) {
-                VerticalDivider(Modifier.height(24.dp).padding(horizontal = Tokens.Space.xs), color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.4f))
-                IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Move to Trash") }
-            }
-            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                if (writable && picked.size == 1) {
-                    DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { more = false; onRename() })
-                }
-                if (writable) {
+    ActionBar {
+        BarAction(Icons.Outlined.Share, "Share", enabled = files > 0 || picked.size == 1, onClick = onShare)
+        BarAction(Icons.Outlined.Download, "Save", enabled = files > 0, onClick = onSave)
+        if (writable) {
+            Box(Modifier.weight(1f)) {
+                Row { BarAction(Icons.Outlined.MoreVert, "More") { more = true } } // the menu opens from it
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    if (picked.size == 1) {
+                        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { more = false; onRename() })
+                    }
                     DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { more = false; onMove() })
                 }
             }
+            VerticalDivider(Modifier.height(32.dp).padding(horizontal = Tokens.Space.xs))
+            BarAction(Icons.Outlined.Delete, "Delete", danger = true, onClick = onDelete)
         }
     }
 }
