@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.core.content.FileProvider
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.MediaItem
@@ -64,6 +63,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import io.github.rockenrooster.cloudform.ui.IconLabel
+import io.github.rockenrooster.cloudform.ui.PasswordField
 
 private val EXPIRY = listOf("No expiry" to null, "1 day" to 1L, "1 week" to 7L, "30 days" to 30L)
 
@@ -112,13 +112,7 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                         EXPIRY.forEach { (label, days) -> ChoiceChip(expiryDays == days, label) { expiryDays = days } }
                     }
-                    OutlinedTextField(
-                        value = password, onValueChange = { password = it },
-                        label = { Text("Password (optional)") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    PasswordField(password, { password = it }, "Password (optional)", Modifier.fillMaxWidth())
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm), verticalAlignment = Alignment.CenterVertically) {
                     Button(

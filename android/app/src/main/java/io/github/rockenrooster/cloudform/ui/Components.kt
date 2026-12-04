@@ -115,6 +115,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 
 /** Designed empty / error / offline state: icon, one-line title, plain-words body, optional action. */
 @Composable
@@ -178,6 +191,34 @@ fun ListItem(
     trailingContent = trailingContent,
     colors = colors,
 )
+
+/**
+ * A password box with an eye to show what's typed. [autofill] marks it for password managers: for
+ * signing in, not for a link's own password. [onDone] runs from the keyboard's Done.
+ */
+@Composable
+fun PasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    autofill: ContentType? = null,
+    onDone: (() -> Unit)? = null,
+) {
+    var shown by rememberSaveable { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value, onValueChange = onValueChange, label = { Text(label) }, singleLine = true,
+        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default),
+        keyboardActions = KeyboardActions(onDone = onDone?.let { f -> { f() } }),
+        trailingIcon = {
+            IconButton(onClick = { shown = !shown }) {
+                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (shown) "Hide password" else "Show password")
+            }
+        },
+        modifier = modifier.then(if (autofill != null) Modifier.semantics { contentType = autofill } else Modifier),
+    )
+}
 
 /** The title over a group of rows on a list page (Settings, Files, a folder's subfolders): small and blue. */
 @Composable

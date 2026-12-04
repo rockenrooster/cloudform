@@ -22,6 +22,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -201,6 +202,9 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import io.github.rockenrooster.cloudform.ui.gallery.ActionBar
 import io.github.rockenrooster.cloudform.ui.gallery.BarAction
 import io.github.rockenrooster.cloudform.ui.LocalChrome
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import io.github.rockenrooster.cloudform.ui.PasswordField
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -950,19 +954,19 @@ private fun RequestFilesDialog(
         onDismissRequest = onDismiss,
         title = { Text("Request files") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm), modifier = Modifier.heightIn(max = 520.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text("Anyone with the link can send files into “$folder”, without seeing what's there.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(title, { title = it }, label = { Text("Title they see") }, singleLine = true)
                 OutlinedTextField(note, { note = it }, label = { Text("A note for them (optional)") }, minLines = 2)
                 Text("Works for", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     listOf(1 to "1 day", 7 to "7 days", 30 to "30 days", 0 to "Never").forEach { (d, l) -> ChoiceChip(days == d, l) { days = d } }
                 }
                 Text("Room for", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     listOf(1 to "1 GB", 10 to "10 GB", 50 to "50 GB", 0 to "No limit").forEach { (n, l) -> ChoiceChip(gb == n, l) { gb = n } }
                 }
-                OutlinedTextField(password, { password = it }, label = { Text("Password (optional)") }, singleLine = true)
+                PasswordField(password, { password = it }, "Password (optional)")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("A folder for each person")

@@ -81,7 +81,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -117,6 +116,10 @@ import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.IconLabel
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import io.github.rockenrooster.cloudform.ui.PasswordField
 
 private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
 
@@ -318,6 +321,7 @@ private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
             value = text, onValueChange = { text = it }, label = { Text("Pairing link") },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { if (!busy && text.isNotBlank()) pair() }),
         )
         if (host != null && !auto) Callout("This pairs with Cloudform at $host. Pair only with a Cloudform you trust: this phone's photos back up to it.")
         error?.let { Callout(it, Tone.Error) }
@@ -374,7 +378,21 @@ private fun SignInStep(onBack: () -> Unit) {
         }
     }
 
+    val canSignIn = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty()
+
+    fun signIn() {
+        if (!canSignIn) return
+        server = withScheme(server)
+        run { g.core.login(server, user.trim(), pass, g.session.hello()) }
+    }
+
     val token = mfaToken
+    val canVerify = !busy && code.isNotBlank()
+
+    fun verify() {
+        if (canVerify && token != null) run { g.core.loginMfa(server.trim(), token, if (recovery) "recovery" else "totp", code.trim()) }
+    }
+
     Page(if (token == null) "Sign in" else "Two-step sign-in", onBack = { if (token != null) mfaToken = null else onBack() }, step = 1) {
         if (token == null) {
             OutlinedTextField(
@@ -385,18 +403,14 @@ private fun SignInStep(onBack: () -> Unit) {
             )
             OutlinedTextField(
                 user, { user = it }, label = { Text("Username") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
             )
-            OutlinedTextField(
-                pass, { pass = it }, label = { Text("Password") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            PasswordField(pass, { pass = it }, "Password", Modifier.fillMaxWidth(), autofill = ContentType.Password, onDone = ::signIn)
             error?.let { Callout(it, Tone.Error) }
             Button(
-                enabled = !busy && server.substringAfter("://").isNotBlank() && user.isNotBlank() && pass.isNotEmpty(),
-                onClick = { server = withScheme(server); run { g.core.login(server, user.trim(), pass, g.session.hello()) } },
+                enabled = canSignIn,
+                onClick = ::signIn,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in") }
         } else {
@@ -408,12 +422,13 @@ private fun SignInStep(onBack: () -> Unit) {
             OutlinedTextField(
                 code, { code = it }, label = { Text(if (recovery) "Recovery code" else "6-digit code") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { verify() }),
                 modifier = Modifier.fillMaxWidth(),
             )
             error?.let { Callout(it, Tone.Error) }
             Button(
-                enabled = !busy && code.isNotBlank(),
-                onClick = { run { g.core.loginMfa(server.trim(), token, if (recovery) "recovery" else "totp", code.trim()) } },
+                enabled = canVerify,
+                onClick = ::verify,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Verify") }
             if ("totp" in methods && "recovery" in methods) {
