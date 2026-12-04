@@ -194,6 +194,8 @@ import io.github.rockenrooster.cloudform.ui.viewer.TvVideo
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import io.github.rockenrooster.cloudform.data.Downloads
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material.icons.automirrored.outlined.Send
 
 /** What a download or open is doing right now, for the progress dialog. */
 private class Busy(val text: String, val job: Job? = null) {
@@ -270,6 +272,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
     var naming by remember { mutableStateOf<CloudEntry?>(null) }
     var newFolder by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf<List<CloudEntry>?>(null) }
+    var sharing by remember { mutableStateOf<List<CloudEntry>?>(null) } // Share was tapped: these
     var deleting by remember { mutableStateOf<List<CloudEntry>?>(null) }
     var requesting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -371,20 +374,7 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
                         Downloads.save(ctx, sel.values.filter { !it.isDir }.map { PcFile(Cloud.fileUrl(server, libraryId, pathOf(it)), it.name, mimeOf(it.name)) })
                         sel.clear()
                     },
-                    onShare = {
-                        scope.launch {
-                            val files = sel.values.filter { !it.isDir }
-                            val got = fetch(files, File(ctx.cacheDir, "shared"), "Getting ${plural(files.size, "file")} ready") ?: return@launch
-                            shareFiles(ctx, got)
-                        }
-                    },
-                    onLink = {
-                        val e = sel.values.first()
-                        act(null) {
-                            val url = Cloud.link(g, libraryId, pathOf(e), e.isDir)
-                            shareLink(ctx, e.name, url)
-                        }
-                    },
+                    onShare = { sharing = sel.values.toList() },
                     onRename = { sel.values.first().let { e -> ifOwned(listOf(e), "rename") { naming = e } } },
                     onMove = { sel.values.toList().let { list -> ifOwned(list, "move") { moving = list } } },
                     onDelete = {
@@ -619,15 +609,23 @@ fun CloudFolderScreen(libraryId: Long, dir: String) {
             }
         }
     }
+    // Share means one thing: a link, or a copy to another app (the selection and the viewer alike).
+    fun send(files: List<CloudEntry>) = scope.launch {
+        val got = fetch(files, File(ctx.cacheDir, "shared"), if (files.size == 1) "Getting “${files[0].name}” ready" else "Getting ${plural(files.size, "file")} ready") ?: return@launch
+        shareFiles(ctx, got)
+    }
+    fun link(e: CloudEntry) = act(null) { shareLink(ctx, e.name, Cloud.link(g, libraryId, pathOf(e), e.isDir)) }
+    sharing?.let { list ->
+        val files = list.filter { !it.isDir }
+        FileShareSheet(
+            onLink = if (list.size == 1) ({ link(list[0]) }) else null,
+            onSend = if (files.isNotEmpty()) ({ send(files) }) else null,
+        ) { sharing = null }
+    }
     viewing?.let { start ->
         CloudViewer(
             server, libraryId, viewable.map { it to pathOf(it) }, start,
-            onShare = { e ->
-                scope.launch {
-                    val got = fetch(listOf(e), File(ctx.cacheDir, "shared"), "Getting “${e.name}” ready") ?: return@launch
-                    shareFiles(ctx, got)
-                }
-            },
+            onShare = { e -> sharing = listOf(e) },
             onSave = { e -> Downloads.save(ctx, listOf(PcFile(Cloud.fileUrl(server, libraryId, pathOf(e)), e.name, mimeOf(e.name)))) },
         ) { viewing = null }
     }
@@ -768,7 +766,6 @@ private fun FilesBar(
     onClear: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
-    onLink: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
@@ -777,10 +774,8 @@ private fun FilesBar(
     val files = picked.count { !it.isDir }
     SelectionBar(picked.size, onClear) {
         run {
-            if (files > 0) {
-                IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Send to another app") }
-                IconButton(onClick = onSave) { Icon(Icons.Outlined.Download, "Save to this phone") }
-            }
+            if (files > 0 || picked.size == 1) IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share") }
+            if (files > 0) IconButton(onClick = onSave) { Icon(Icons.Outlined.Download, "Save to phone") }
             IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
             // Set apart, so a tap meant for Share or Save can't land on it.
             if (writable) {
@@ -788,15 +783,38 @@ private fun FilesBar(
                 IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Move to Trash") }
             }
             DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                if (picked.size == 1) {
-                    DropdownMenuItem(text = { Text("Share a link") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { more = false; onLink() })
-                }
                 if (writable && picked.size == 1) {
                     DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { more = false; onRename() })
                 }
                 if (writable) {
                     DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { more = false; onMove() })
                 }
+            }
+        }
+    }
+}
+
+/** Share, in Files: a link anyone can open, or a copy sent to another app. A row shows only when it can work. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileShareSheet(onLink: (() -> Unit)?, onSend: (() -> Unit)?, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(bottom = Tokens.Space.lg)) {
+            onLink?.let { go ->
+                ListItem(
+                    leadingContent = { Icon(Icons.Outlined.Link, null) },
+                    headlineContent = { Text("Create link") },
+                    supportingContent = { Text("Anyone with the link can open it") },
+                    modifier = Modifier.clickable { onDismiss(); go() },
+                )
+            }
+            onSend?.let { go ->
+                ListItem(
+                    leadingContent = { Icon(Icons.AutoMirrored.Outlined.Send, null) },
+                    headlineContent = { Text("Send to another app") },
+                    supportingContent = { Text("A copy, at full quality") },
+                    modifier = Modifier.clickable { onDismiss(); go() },
+                )
             }
         }
     }
@@ -1025,7 +1043,7 @@ private fun CloudViewer(
         if (cur != null) {
             AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = barEnter(top = false), exit = barExit(top = false)) {
                 ViewerActions(if (isVideo(cur.name)) VideoBarColor else Color.Black.copy(alpha = 0.45f), onHeight = { row = it }) {
-                    ChromeAction(Icons.Outlined.Share, "Send") { onShare(cur) }
+                    ChromeAction(Icons.Outlined.Share, "Share") { onShare(cur) }
                     ChromeAction(Icons.Outlined.Download, "Save") { onSave(cur) }
                 }
             }
