@@ -145,6 +145,8 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
         try {
             gotListing = g.core.files(libraryId, dir)
             error = null
+        } catch (e: CancellationException) {
+            throw e // a newer load took over: it's not an error, and the newer one ends the pull
         } catch (e: Exception) {
             if (e is FfiException) g.session.check(e)
             error = e.plain()
