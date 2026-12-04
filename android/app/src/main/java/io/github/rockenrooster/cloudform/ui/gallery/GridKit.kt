@@ -298,6 +298,18 @@ fun yearMarks(total: Int, years: Sequence<Pair<Int, Int>>): List<Pair<String, Fl
     return spaced
 }
 
+/**
+ * The month a request to set the scrubber to [v] lands on, from month [now] of 0..[last]. TalkBack's
+ * swipe asks for one step on or back; with only two months Compose sees no steps between them and
+ * asks for a twentieth of the way, which would round back to the same month. So a move always goes
+ * at least one month.
+ */
+internal fun scrubberMonth(v: Float, now: Int, last: Int): Int = when {
+    v > now -> maxOf(v.roundToInt(), now + 1)
+    v < now -> minOf(v.roundToInt(), now - 1)
+    else -> now
+}.coerceIn(0, last)
+
 /** TalkBack (touch exploration) is on: follows it being turned on or off. */
 @Composable
 private fun rememberTalkBack(): Boolean {
@@ -417,7 +429,7 @@ fun Scrubber(
                         stateDescription = monthStarts[monthNow].second
                         progressBarRangeInfo = ProgressBarRangeInfo(monthNow.toFloat(), 0f..monthStarts.lastIndex.toFloat(), steps = monthStarts.size - 2)
                         setProgress { v ->
-                            target.intValue = monthStarts[v.roundToInt().coerceIn(0, monthStarts.lastIndex)].first
+                            target.intValue = monthStarts[scrubberMonth(v, monthNow, monthStarts.lastIndex)].first
                             true
                         }
                     }

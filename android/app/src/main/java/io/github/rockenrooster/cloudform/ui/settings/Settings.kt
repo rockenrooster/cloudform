@@ -101,6 +101,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
@@ -260,7 +261,8 @@ fun AccountButton() {
     val nav = LocalNav.current
     val h = rememberBackupHeadline()
     IconButton(onClick = { nav.navigate(Routes.ACCOUNT) }, modifier = Modifier.semantics { contentDescription = "Account. Backup: ${h.title}" }) {
-        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        // Said once, by that description: not the initial ("capital G") or the ring's percent as well.
+        Box(Modifier.size(40.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             if (h.tone == BackupHeadline.Tone.Busy) {
                 val p = h.progress
                 if (p != null) CircularProgressIndicator(progress = { p }, Modifier.size(38.dp), strokeWidth = 2.dp)
