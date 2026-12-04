@@ -266,19 +266,17 @@ private fun Collections() {
         }
     }
     val accent = MaterialTheme.colorScheme.tertiary
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-        item { CollectionTile(Icons.Filled.Favorite, accent, "Favorites", counts?.first?.let { plural(it, "item") }) { nav.navigate("favorites") } }
-        item { CollectionTile(Icons.Outlined.SmartDisplay, LocalKindColors.current.movie, "Videos", counts?.second?.let { plural(it, "video") }) { nav.navigate("videos") } }
-        item { CollectionTile(Icons.Outlined.NewReleases, LocalKindColors.current.picture, "Recently added", "Newest first") { nav.navigate("recent") } }
-        item { CollectionTile(Icons.Outlined.PhoneAndroid, MaterialTheme.colorScheme.primary, "On this phone", "Free up space") { nav.navigate("phone") } }
-        item { CollectionTile(Icons.Outlined.Delete, MaterialTheme.colorScheme.onSurfaceVariant, "Trash", "Put things back") { nav.navigate("trash") } }
+    // Three that share the width: nothing hides off the edge. (On this phone and Trash are on Account.)
+    Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+        CollectionTile(Icons.Filled.Favorite, accent, "Favorites", counts?.first?.let { plural(it, "item") }, Modifier.weight(1f)) { nav.navigate("favorites") }
+        CollectionTile(Icons.Outlined.SmartDisplay, LocalKindColors.current.movie, "Videos", counts?.second?.let { plural(it, "video") }, Modifier.weight(1f)) { nav.navigate("videos") }
+        CollectionTile(Icons.Outlined.NewReleases, LocalKindColors.current.picture, "Recent", "Newest first", Modifier.weight(1f)) { nav.navigate("recent") }
     }
 }
 
 @Composable
-private fun CollectionTile(icon: ImageVector, tint: Color, label: String, detail: String?, onClick: () -> Unit) {
-    // Narrow enough that the next one peeks in at the edge: the row reads as one that scrolls.
-    Surface(onClick = onClick, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(140.dp)) {
+private fun CollectionTile(icon: ImageVector, tint: Color, label: String, detail: String?, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
         Column(Modifier.padding(Tokens.Space.md), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
             Box(Modifier.size(40.dp).background(tint.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = tint)

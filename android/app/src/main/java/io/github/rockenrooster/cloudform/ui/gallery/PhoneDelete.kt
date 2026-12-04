@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 /**
  * Deleting mistaken pictures from this phone, for the viewer and the selection bar. Only photos this
  * phone backed up in the last 30 days qualify (the PC checks); their PC copies go to the Trash there
- * (Albums → Trash puts them back), then Android asks before this phone's own copies go to its trash.
+ * (Account → Trash puts them back), then Android asks before this phone's own copies go to its trash.
  * Returns the function to call with the uids picked; [onDone] runs once something was deleted.
  */
 @Composable
@@ -141,10 +141,10 @@ private class DeleteAsk(val items: List<MediaItem>, val others: Int) {
     fun text(): String {
         val one = items.size == 1
         val main = if (one) {
-            "It moves to the Trash on your PC, where you can put it back (Albums → Trash). " +
+            "It moves to the Trash on your PC, where you can put it back (Account → Trash). " +
                 "If it's still on this phone, Android asks about this phone's copy next."
         } else {
-            "They move to the Trash on your PC, where you can put them back (Albums → Trash). " +
+            "They move to the Trash on your PC, where you can put them back (Account → Trash). " +
                 "Android then asks about this phone's copies."
         }
         val rest = when (others) {

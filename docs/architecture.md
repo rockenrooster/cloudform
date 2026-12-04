@@ -248,7 +248,7 @@ so every path is guarded:
   allows it only for files that phone uploaded itself in the last 30 days, so a lost phone can't
   empty the library; a dry run first tells the app which of the picked photos qualify, and the
   confirmation says how many others stay. The PC's copies go to its Trash; then Android asks
-  before the phone's own copies go to the phone's trash. Settings → Trash on the phone lists what
+  before the phone's own copies go to the phone's trash. Account → Trash on the phone lists what
   the account deleted and puts it back. Free up space removes only phone copies the PC has just
   re-verified.
 - Folders on the phone lists the PC's libraries and the phone's own folders (MediaStore buckets),
