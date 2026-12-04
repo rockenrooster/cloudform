@@ -95,6 +95,11 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
     var view by mutableStateOf(FolderView())
         private set
 
+    // What came in last, from the PC and from the phone's own index. The screen gets them ([listing],
+    // [local]) together with their [view], once that's worked out.
+    private var gotListing by mutableStateOf<CloudListing?>(null)
+    private var gotLocal by mutableStateOf<Folder?>(null)
+
     val sel = mutableStateMapOf<String, CloudEntry>()
     val mediaSel = mutableStateMapOf<String, Boolean>()
     var busy by mutableStateOf<Busy?>(null)
@@ -125,16 +130,20 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
         }
         // Sorted and split whenever the listing or the order changes.
         viewModelScope.launch {
-            snapshotFlow { Triple(listing, local, g.settings.filesSort) }.collectLatest { (l, f, sort) ->
-                view = withContext(Dispatchers.Default) { split(l, f, sort, photoLib) }
+            snapshotFlow { Triple(gotListing, gotLocal, g.settings.filesSort) }.collectLatest { (l, f, sort) ->
+                val v = withContext(Dispatchers.Default) { split(l, f, sort, photoLib) }
+                // All at once: a listing shown before its view would look like an empty folder for a moment.
+                listing = l
+                local = f
+                view = v
             }
         }
     }
 
     private suspend fun load() {
-        if (photoLib) local = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
+        if (photoLib) gotLocal = withContext(Dispatchers.IO) { runCatching { g.core.folder(libraryId, dir) }.getOrNull()?.also { Placeholders.warm(it.items) } }
         try {
-            listing = g.core.files(libraryId, dir)
+            gotListing = g.core.files(libraryId, dir)
             error = null
         } catch (e: Exception) {
             if (e is FfiException) g.session.check(e)
