@@ -116,6 +116,7 @@ import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.rockenrooster.cloudform.ui.viewer.VideoSurface
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerWindow
 import io.github.rockenrooster.cloudform.ui.viewer.rememberPcPlayer
 import io.github.rockenrooster.cloudform.ui.ChoiceChip
 import io.github.rockenrooster.cloudform.ui.GroupHeader
@@ -1017,6 +1018,7 @@ private fun CloudViewer(
     }
     DismissableViewer(onClose, dismissEnabled = !zoomed) {
         FreeRotationOnClose()
+        ViewerWindow(bars)
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { files[it].second }, userScrollEnabled = !zoomed) { i ->
             val (e, path) = files[i]
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

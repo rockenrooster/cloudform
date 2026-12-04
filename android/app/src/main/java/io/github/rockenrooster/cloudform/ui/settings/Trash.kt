@@ -62,6 +62,7 @@ import io.github.rockenrooster.cloudform.ui.viewer.ChromeAction
 import io.github.rockenrooster.cloudform.ui.viewer.DismissableViewer
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerActions
 import io.github.rockenrooster.cloudform.ui.viewer.ViewerHeader
+import io.github.rockenrooster.cloudform.ui.viewer.ViewerWindow
 import io.github.rockenrooster.cloudform.ui.viewer.ZoomPhoto
 import io.github.rockenrooster.cloudform.ui.viewer.barEnter
 import io.github.rockenrooster.cloudform.ui.viewer.barExit
@@ -244,6 +245,7 @@ private fun TrashViewer(t: TrashRow, server: String, canRestore: Boolean, onRest
         var row by remember { mutableIntStateOf(0) } // the Restore row's height: a video's time bar sits on it
         var bars by remember { mutableStateOf(true) } // the header and Restore: a tap flips them
         FreeRotationOnClose()
+        ViewerWindow(bars)
         if (t.isVideo) {
             TrashVideo(trashOriginal(server, t.id), row, bars) { bars = it }
         } else {

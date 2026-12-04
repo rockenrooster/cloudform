@@ -3,11 +3,15 @@ package io.github.rockenrooster.cloudform
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.metrics.performance.JankStats
 import io.github.rockenrooster.cloudform.ui.CloudformRoot
 import io.github.rockenrooster.cloudform.ui.Smoothness
@@ -43,7 +47,26 @@ class MainActivity : ComponentActivity() {
         Updater.reopened(this)
         if (savedInstanceState == null) handle(intent)
         setContent { CloudformRoot(pendingLink, openRoute) }
+        stableBars(findViewById(android.R.id.content))
         jank = JankStats.createAndTrack(window) { Smoothness.record(it) }
+    }
+
+    /**
+     * The app lays out against the status and navigation bars' stable size: when a viewer hides
+     * them, nothing behind it moves, and a photo flies back to exactly where it came from.
+     */
+    private fun stableBars(content: View) {
+        val types = intArrayOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars(), WindowInsetsCompat.Type.captionBar())
+        fun stable(i: WindowInsetsCompat) =
+            WindowInsetsCompat.Builder(i).apply { types.forEach { setInsets(it, i.getInsetsIgnoringVisibility(it)) } }.build()
+        ViewCompat.setOnApplyWindowInsetsListener(content) { _, i -> stable(i) }
+        // While the bars slide in or out too.
+        ViewCompat.setWindowInsetsAnimationCallback(
+            content,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(insets: WindowInsetsCompat, running: MutableList<WindowInsetsAnimationCompat>) = stable(insets)
+            },
+        )
     }
 
     /** Casting: the volume keys move the TV's volume. */

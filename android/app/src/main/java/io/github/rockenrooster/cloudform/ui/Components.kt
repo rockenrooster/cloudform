@@ -86,6 +86,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -503,11 +504,17 @@ fun formatBytes(bytes: Long): String {
 }
 
 /** Date and time as they were where the photo was taken (no raw UTC offset in the text). */
-fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle.MEDIUM): String {
+fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle.MEDIUM): String =
+    DateTimeFormatter.ofLocalizedDateTime(style, FormatStyle.SHORT).format(takenLocal(takenAt, tzMinutes))
+
+/** When it was taken, on the clock where it was taken (this phone's zone when that's not known). */
+fun takenLocal(takenAt: Long, tzMinutes: Int?): LocalDateTime {
     val zone = tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()
-    val local = Instant.ofEpochMilli(takenAt).atZone(zone).toLocalDateTime()
-    return DateTimeFormatter.ofLocalizedDateTime(style, FormatStyle.SHORT).format(local)
+    return Instant.ofEpochMilli(takenAt).atZone(zone).toLocalDateTime()
 }
+
+/** "3:42 PM": the time it was taken. */
+fun formatTime(takenAt: Long, tzMinutes: Int?): String = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(takenLocal(takenAt, tzMinutes))
 
 fun formatDay(takenAt: Long, tzMinutes: Int?): String {
     val zone = tzMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: ZoneId.systemDefault()

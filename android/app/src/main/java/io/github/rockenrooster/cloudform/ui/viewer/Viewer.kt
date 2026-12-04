@@ -1,6 +1,7 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class) // the bars' stable insets
+
 package io.github.rockenrooster.cloudform.ui.viewer
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.PredictiveBackHandler
@@ -27,18 +28,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -94,12 +98,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import androidx.media3.common.ErrorMessageProvider
 import androidx.media3.common.PlaybackException
 import coil3.compose.AsyncImage
@@ -111,6 +112,7 @@ import io.github.rockenrooster.cloudform.data.plain
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.albums.AddToAlbumSheet
 import io.github.rockenrooster.cloudform.ui.albums.albumRoute
+import io.github.rockenrooster.cloudform.ui.dayTitle
 import io.github.rockenrooster.cloudform.ui.files.folderRoute
 import io.github.rockenrooster.cloudform.ui.LocalNav
 import io.github.rockenrooster.cloudform.ui.LocalSnack
@@ -129,6 +131,7 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -136,11 +139,13 @@ import io.github.rockenrooster.cloudform.ui.describe
 import io.github.rockenrooster.cloudform.ui.formatBytes
 import io.github.rockenrooster.cloudform.ui.formatDuration
 import io.github.rockenrooster.cloudform.ui.formatTaken
+import io.github.rockenrooster.cloudform.ui.formatTime
 import io.github.rockenrooster.cloudform.ui.gallery.rememberPhoneDelete
 import io.github.rockenrooster.cloudform.ui.isUnmetered
 import io.github.rockenrooster.cloudform.ui.originalUrl
 import io.github.rockenrooster.cloudform.ui.previewUrl
 import io.github.rockenrooster.cloudform.ui.share.ShareSheet
+import io.github.rockenrooster.cloudform.ui.takenLocal
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.ui.thumbRequest
 import kotlinx.coroutines.CancellationException
@@ -235,6 +240,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     val back = remember { mutableFloatStateOf(0f) }
     var chrome by remember { mutableStateOf(true) }
     var actions by remember { mutableIntStateOf(0) } // the action row's height: a video's time bar sits on it
+    var tiles by remember { mutableIntStateOf(0) } // the tiles' own height (they grow with the font)
     var zoomed by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) } // "info" | "share" | "album"
     var menu by remember { mutableStateOf(false) } // the ⋮ menu is open
@@ -252,16 +258,6 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     val settled by remember { derivedStateOf { progress.value == 1f && !closing } }
     val heroVisible by remember { derivedStateOf { progress.value < 1f || closing } }
     val dragging by remember { derivedStateOf { dragY.floatValue != 0f } }
-
-    // Light status-bar icons over the black viewer, whatever the app theme.
-    val view = LocalView.current
-    DisposableEffect(Unit) {
-        val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        val wasLight = controller?.isAppearanceLightStatusBars ?: false
-        controller?.isAppearanceLightStatusBars = false
-        onDispose { controller?.isAppearanceLightStatusBars = wasLight }
-    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
@@ -289,6 +285,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
             }
         }
 
+        ViewerWindow(chrome && !closing)
         PredictiveBackHandler(enabled = !closing) { events ->
             try {
                 events.collect { back.floatValue = it.progress }
@@ -384,8 +381,8 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     label = "header",
                 )
                 ViewerHeader(
-                    title = current?.let { formatTaken(it.takenAt, it.tz, FormatStyle.LONG) }.orEmpty(),
-                    subtitle = current?.path?.substringAfterLast('/'),
+                    title = current?.let { dayTitle(takenLocal(it.takenAt, it.tz).toLocalDate()) }.orEmpty(),
+                    subtitle = current?.let { listOf(formatTime(it.takenAt, it.tz), it.path.substringAfterLast('/')).filter(String::isNotEmpty).joinToString(" · ") },
                     color = headerColor,
                     onClose = ::close,
                     modifier = Modifier.animateEnterExit(barEnter(top = true), barExit(top = true)),
@@ -424,14 +421,16 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     // the black band under the picture is about their height, sit their tops right on its
                     // edge: worked out from the picture and this phone's own navigation bar, not guessed.
                     val density = LocalDensity.current
-                    val nav = WindowInsets.navigationBars.getBottom(density)
+                    val nav = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
                     val lift by animateDpAsState(
                         with(density) {
-                            val rise = screen.height - (pic?.bottom ?: screen.height) - nav - TileTop.toPx()
+                            val gap = Tokens.Space.xs.toPx() // under the tiles, always
+                            val rise = screen.height - (pic?.bottom ?: screen.height) - nav - tiles - gap
                             when {
+                                tiles == 0 -> Tokens.Space.xs // not measured yet
                                 rise > 32.dp.toPx() -> Tokens.Space.xs // the picture ends well above: tiles stay low
-                                rise < 0f -> 0.dp // no room under the picture: as low as they go
-                                else -> rise.toDp()
+                                rise < 0f -> Tokens.Space.xs // no room under the picture: as low as they go
+                                else -> (rise + gap).toDp()
                             }
                         },
                         label = "tiles",
@@ -440,11 +439,15 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                         Modifier.align(Alignment.BottomCenter).animateEnterExit(barEnter(top = false), barExit(top = false))
                             .fillMaxWidth().background(rowColor)
                             .onSizeChanged { actions = it.height }
-                            .navigationBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = lift),
+                            .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                            .padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = lift),
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         // Four equal buttons; on a wide screen they stay a hand's width, centered.
-                        Row(Modifier.widthIn(max = 560.dp), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                        Row(
+                            Modifier.widthIn(max = 560.dp).height(IntrinsicSize.Min).onSizeChanged { tiles = it.height },
+                            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
+                        ) {
                         ChromeAction(Icons.Outlined.Share, "Share") { sheet = "share" }
                         ChromeAction(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite", on = fav) {
                             val uid = current.uid
@@ -486,9 +489,6 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     }
 }
 
-/** A tile's top above the bottom of its touch area: the 40 dp tile plus 4 dp under it. */
-private val TileTop = 44.dp
-
 /** A viewer's bars come and go like a video's own controls, at their pace: the top one up, the bottom one down. */
 private const val BAR_MS = 250
 
@@ -510,7 +510,7 @@ fun ViewerHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
-        modifier.fillMaxWidth().background(color).statusBarsPadding()
+        modifier.fillMaxWidth().background(color).windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
             .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -533,40 +533,41 @@ fun ViewerHeader(
 fun ViewerActions(color: Color, modifier: Modifier = Modifier, onHeight: (Int) -> Unit = {}, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier.fillMaxWidth().background(color).onSizeChanged { onHeight(it.height) }
-            .navigationBarsPadding().padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = Tokens.Space.xs),
+            .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+            .padding(start = Tokens.Space.md, end = Tokens.Space.md, bottom = Tokens.Space.xs),
         horizontalArrangement = Arrangement.Center,
     ) {
-        Row(Modifier.widthIn(max = 560.dp), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm), content = content)
+        Row(
+            Modifier.widthIn(max = 560.dp).height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
+            content = content,
+        )
     }
 }
 
 /**
- * One of a viewer's actions: a faint tile so it reads as a button, plainly lit while pressed.
- * Fixed sizes (a 40 dp tile at the top of a 44 dp touch area) so [TileTop] holds, the row starts
- * right at the tiles' tops, and it can set them exactly on a picture's edge.
+ * One of a viewer's actions: a faint tile so it reads as a button, plainly lit while pressed. At
+ * least 48 dp, taller with a bigger font; its row (IntrinsicSize.Min) keeps them all one height,
+ * and the photo viewer measures it to set the tiles on a picture's edge.
  */
 @Composable
 fun RowScope.ChromeAction(icon: ImageVector, label: String, enabled: Boolean = true, on: Boolean? = null, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     val ink = if (enabled) Color.White else Color.White.copy(alpha = 0.4f)
-    Box(
-        Modifier.weight(1f).height(TileTop)
+    Column(
+        Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+            .background(Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), MaterialTheme.shapes.medium)
             .clickable(interactionSource = press, indication = null, enabled = enabled, role = if (on != null) Role.Switch else Role.Button, onClick = onClick)
             // A toggle (the heart) says whether it's on.
-            .then(if (on != null) Modifier.semantics { stateDescription = if (on) "On" else "Off" } else Modifier),
-        contentAlignment = Alignment.TopCenter,
+            .then(if (on != null) Modifier.semantics { stateDescription = if (on) "On" else "Off" } else Modifier)
+            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xs),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(
-            Modifier.fillMaxWidth().height(40.dp)
-                .background(Color.White.copy(alpha = if (pressed) 0.24f else 0.08f), MaterialTheme.shapes.medium),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            // A favorite's heart is in the accent colour (the chrome is always dark).
-            Icon(icon, null, Modifier.size(20.dp), tint = if (on == true && enabled) Tokens.Dark.accent else ink)
-            Text(label, color = ink, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp), maxLines = 1)
-        }
+        // A favorite's heart is in the accent colour (the chrome is always dark).
+        Icon(icon, null, Modifier.size(20.dp), tint = if (on == true && enabled) Tokens.Dark.accent else ink)
+        Text(label, color = ink, style = MaterialTheme.typography.labelSmall, maxLines = 2, textAlign = TextAlign.Center)
     }
 }
 

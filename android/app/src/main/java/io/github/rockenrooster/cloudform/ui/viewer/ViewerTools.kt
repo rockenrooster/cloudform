@@ -23,6 +23,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.PcFile
 
@@ -113,6 +119,33 @@ fun RotateButton() {
 fun FreeRotationOnClose() {
     val activity = LocalContext.current.activity()
     DisposableEffect(activity) { onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
+}
+
+/**
+ * A full-screen viewer's window: the phone's status and navigation bars come and go with the
+ * viewer's own bars ([visible]), with light icons over the black. Everything lays out against the
+ * bars' stable size (MainActivity, [ViewerHeader]), so nothing moves when they go.
+ */
+@Composable
+fun ViewerWindow(visible: Boolean) {
+    val view = LocalView.current
+    // A viewer in a dialog has a window of its own; the photo viewer shares the activity's.
+    val window = (view.parent as? DialogWindowProvider)?.window ?: view.context.activity()?.window ?: return
+    val bars = remember(window) { WindowCompat.getInsetsController(window, view) }
+    DisposableEffect(bars) {
+        val light = bars.isAppearanceLightStatusBars to bars.isAppearanceLightNavigationBars
+        bars.isAppearanceLightStatusBars = false
+        bars.isAppearanceLightNavigationBars = false
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            bars.isAppearanceLightStatusBars = light.first
+            bars.isAppearanceLightNavigationBars = light.second
+        }
+    }
+    LaunchedEffect(bars, visible) {
+        if (visible) bars.show(WindowInsetsCompat.Type.systemBars()) else bars.hide(WindowInsetsCompat.Type.systemBars())
+    }
 }
 
 /** The activity behind a context (a dialog's context wraps it). */

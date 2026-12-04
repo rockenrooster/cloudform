@@ -1,3 +1,5 @@
+@file:kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class) // the bars' stable insets
+
 package io.github.rockenrooster.cloudform.ui.viewer
 
 import android.content.Context
@@ -9,7 +11,7 @@ import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -141,7 +143,7 @@ fun VideoSurface(
         setShown(false)
     }
     val density = LocalDensity.current
-    val nav = WindowInsets.navigationBars
+    val nav = WindowInsets.navigationBarsIgnoringVisibility
     val side = LocalLayoutDirection.current
     val left = nav.getLeft(density, side)
     val right = nav.getRight(density, side)

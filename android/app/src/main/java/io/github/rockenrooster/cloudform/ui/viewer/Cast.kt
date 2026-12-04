@@ -1,3 +1,5 @@
+@file:kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class) // the bars' stable insets
+
 package io.github.rockenrooster.cloudform.ui.viewer
 
 import androidx.annotation.OptIn
@@ -6,11 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
@@ -103,7 +107,7 @@ fun TvVideo(tv: String, rowHeight: Int) {
         val lift = with(LocalDensity.current) { rowHeight.toDp() }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = lift)
-                .then(if (rowHeight == 0) Modifier.navigationBarsPadding() else Modifier)
+                .then(if (rowHeight == 0) Modifier.windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility) else Modifier)
                 .background(VideoBarColor).padding(horizontal = 16.dp),
         ) {
             val f = if (length > 0) (at.toFloat() / length).coerceIn(0f, 1f) else 0f
