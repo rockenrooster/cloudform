@@ -915,7 +915,10 @@ fn convert(
         ));
     }
     let mtime = md.modified()?;
-    let _busy = crypto::Busy::new(path);
+    // Not while it's being edited (turned): the sweep that edit asks for comes back to it.
+    let Some(_busy) = crypto::Busy::try_new(path) else {
+        return Err(std::io::Error::other("it's being changed right now"));
+    };
     let dir = crypt_dir(lib);
     std::fs::create_dir_all(&dir)?;
     let n = hex::encode(crypto::random::<8>());
@@ -979,7 +982,7 @@ fn convert(
 /// Opens a file to be rewritten in place. One marked read-only (cameras mark "protected" photos
 /// so, and copies keep it) has the mark lifted for the rewrite; [`rewrite`] puts it back.
 #[allow(clippy::permissions_set_readonly_false)] // on Windows this is only that attribute
-fn open_rewrite(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+pub(crate) fn open_rewrite(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
     let mut perms = std::fs::metadata(path)?.permissions();
     let readonly = perms.readonly();
     if readonly {
@@ -999,7 +1002,7 @@ fn open_rewrite(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
 
 /// Copies `part` over the opened file (the same file, so the same file id), restores its time,
 /// and its read-only mark if it had one.
-fn rewrite(
+pub(crate) fn rewrite(
     path: &Path,
     (mut f, readonly): (std::fs::File, bool),
     part: &Path,
@@ -1018,7 +1021,7 @@ fn rewrite(
     r
 }
 
-fn mark_readonly(path: &Path) {
+pub(crate) fn mark_readonly(path: &Path) {
     if let Ok(md) = std::fs::metadata(path) {
         let mut p = md.permissions();
         p.set_readonly(true);
@@ -1027,7 +1030,7 @@ fn mark_readonly(path: &Path) {
 }
 
 /// Copies `part` over `path` in place (same file, so the same file id), then restores its time.
-fn overwrite(path: &Path, part: &Path, mtime: SystemTime) -> std::io::Result<()> {
+pub(crate) fn overwrite(path: &Path, part: &Path, mtime: SystemTime) -> std::io::Result<()> {
     let opened = open_rewrite(path)?;
     rewrite(path, opened, part, mtime)
 }
@@ -1037,6 +1040,13 @@ fn first_bytes(p: &Path) -> Option<Vec<u8>> {
     let n = std::fs::File::open(p).ok()?.read(&mut b).ok()?;
     b.truncate(n);
     Some(b)
+}
+
+/// Is `target` visibly part-way through being replaced by `part` (it starts like it)? Empty counts:
+/// a crash right after it was cut to nothing.
+pub(crate) fn starts_alike(target: &Path, part: &Path) -> bool {
+    first_bytes(target)
+        .is_some_and(|t| first_bytes(part).is_some_and(|p| p.starts_with(&t) || t.starts_with(&p)))
 }
 
 /// Finishes copies a crash interrupted, but only onto a file that is still the original (same size
@@ -1064,11 +1074,7 @@ fn finish_interrupted(lib: &Library) {
             && let Ok(md) = std::fs::metadata(&target)
         {
             let untouched = md.len() == size && crate::fsutil::mtime_ms(&md) == ms;
-            let halfway = first_bytes(&target).is_some_and(|t| {
-                // Empty counts: the crash came right after it was cut to zero.
-                first_bytes(&part).is_some_and(|p| p.starts_with(&t) || t.starts_with(&p))
-            });
-            if untouched || halfway {
+            if untouched || starts_alike(&target, &part) {
                 let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64);
                 match overwrite(&target, &part, t) {
                     Ok(()) => {

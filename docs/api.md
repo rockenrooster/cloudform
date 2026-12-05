@@ -84,7 +84,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | POST | `/api/v1/admin/libraries/{id}/rescan` | A | → 202 |
 | GET | `/api/v1/admin/users` | A | → `AdminUser[]` |
 | POST | `/api/v1/admin/users` | A | `NewUser` → `AdminUser` |
-| PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` (`backup_dir`: any folder for their phones, paired ones too, `""` = default; outside the libraries it becomes a new library granted to them) |
+| PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` (`backup_dir`: any folder for their phones, paired ones too, `""` = default; outside the libraries it becomes a new library granted to them; `can_edit_photos`: they may turn photos they see, whoever's phone they came from) |
 | DELETE | `/api/v1/admin/users/{id}` | A | → 204 |
 | GET | `/api/v1/admin/groups` | A | → `Group[]` |
 | POST | `/api/v1/admin/groups` | A | `GroupPatch` (name required) → `Group` (`backup_dir`: inside one of the group's libraries, or outside every library: it becomes one of the group's) |
@@ -161,13 +161,14 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | GET | `/api/v1/favorites` | `ItemList` |
 | PUT | `/api/v1/favorites/{uid}` | 204 |
 | DELETE | `/api/v1/favorites/{uid}` | 204 |
+| POST | `/api/v1/items/{uid}/rotate` | `RotateRequest` (`degrees`: 90, 180 or 270 clockwise; `op`: a new random id per turn, so a request sent again doesn't turn it twice) → `ItemSummary` with a new `thumb_v`. Admins, and accounts with `can_edit_photos`; any item the caller sees in a writable library. JPEG, HEIC/HEIF/AVIF and MP4/MOV/3GP only (else 422 `unsupported`); nothing is re-encoded and the file keeps its dates (see architecture.md, Editing photos) |
 
 ## Media bytes (signed-in user or device)
 
 | Path | Notes |
 | --- | --- |
 | `/api/v1/media/{uid}/thumb?v={thumb_v}` | Grid thumbnail (WebP or JPEG). Immutable per `v`; cache forever. |
-| `/api/v1/media/{uid}/preview?size=1080\|1600\|2160\|4096` | Viewer preview, made on first request. |
+| `/api/v1/media/{uid}/preview?size=1080\|1600\|2160\|4096&v={thumb_v}` | Viewer preview, made on first request. Cached a year: clients add `v` so a turned photo is fetched again. |
 | `/api/v1/media/{uid}/original` | The original file, Range supported (video seeking). `?download=1` forces a download. |
 
 `<img>` tags in the web app work through the session cookie. Phones send the bearer token.

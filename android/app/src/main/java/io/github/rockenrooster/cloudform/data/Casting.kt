@@ -83,8 +83,9 @@ class Casting(private val g: Graph) {
      * Puts [item] on the TV (photos at TV size, videos as they are, playing). Cheap to call again:
      * what's already there isn't sent twice.
      */
-    suspend fun show(item: MediaItem) = put(item.uid, item.isVideo, item.mime, item.path.substringAfterLast('/')) { base ->
-        if (item.isVideo) "$base/api/v1/media/${item.uid}/original" else "$base/api/v1/media/${item.uid}/preview?size=2160"
+    suspend fun show(item: MediaItem) = put("${item.uid}:${item.thumbV}", item.isVideo, item.mime, item.path.substringAfterLast('/')) { base ->
+        // The version too: a photo turned since is a new picture for the TV (and its cache).
+        if (item.isVideo) "$base/api/v1/media/${item.uid}/original?v=${item.thumbV}" else "$base/api/v1/media/${item.uid}/preview?size=2160&v=${item.thumbV}"
     }
 
     /** A photo or video in a Files library ([modified]: its time, which names its picture). */

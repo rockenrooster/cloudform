@@ -60,6 +60,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import android.content.Context
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
+import io.github.rockenrooster.cloudform.core.FfiException
+import io.github.rockenrooster.cloudform.data.plain
+import io.github.rockenrooster.cloudform.text.plural
+import io.github.rockenrooster.cloudform.ui.turnable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.data.Downloads
 import io.github.rockenrooster.cloudform.data.PcFile
@@ -117,6 +128,7 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
     }
     var sharing by remember { mutableStateOf<List<String>?>(null) }
     var adding by remember { mutableStateOf<List<String>?>(null) }
+    var rotating by remember { mutableStateOf(false) }
     val delete = rememberPhoneDelete(onDone = {
         selection.clear()
         onDeleted()
@@ -138,7 +150,7 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
                     snack.show("This phone's copy of your library doesn't have ${if (left == 1) "it" else "these"} yet. Pull down on Photos to refresh, then try again.")
                     return@launch
                 }
-                Downloads.save(ctx, known.map { (_, it) -> PcFile(originalUrl(server, it.uid), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
+                Downloads.save(ctx, known.map { (_, it) -> PcFile(originalUrl(server, it.uid, it.thumbV), it.path.substringAfterLast('/').ifEmpty { it.uid }, it.mime) })
                 known.forEach { (uid, _) -> selection.remove(uid) }
                 if (left > 0) {
                     snack.show(
@@ -149,6 +161,18 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
             }
         }
         BarAction(Icons.Outlined.LibraryAdd, "Add to album") { adding = picked }
+        if (ctx.graph.settings.canEditPhotos) {
+            BarAction(Icons.Outlined.Rotate90DegreesCw, "Rotate", enabled = !rotating) {
+                rotating = true
+                scope.launch {
+                    try {
+                        snack.show(rotatePicked(ctx, picked))
+                    } finally {
+                        rotating = false
+                    }
+                }
+            }
+        }
         VerticalDivider(Modifier.height(32.dp).padding(horizontal = Tokens.Space.xs))
         BarAction(Icons.Outlined.Delete, "Delete", danger = true) { delete(picked) }
     }
@@ -159,6 +183,43 @@ fun SelectionActions(selection: MutableMap<String, Boolean>, onDeleted: () -> Un
             selection.clear()
             if (albumId != null) snack.show(done, "View") { nav.navigate(Routes.album(albumId)) } else snack.show(done)
         }
+    }
+}
+
+/**
+ * Turns the picked photos and videos a quarter turn clockwise on the PC (the ones that can be), two at
+ * a time; they stay picked, to turn again. What happened, in plain words.
+ */
+private suspend fun rotatePicked(ctx: Context, picked: List<String>): String {
+    val g = ctx.graph
+    val items = withContext(Dispatchers.IO) { picked.mapNotNull { uid -> runCatching { g.core.item(uid) }.getOrNull() } }
+    val can = items.filter(::turnable)
+    if (can.isEmpty()) return "These can't be turned here: only JPEG, HEIC and AVIF photos and MP4 or MOV videos can."
+    val gate = Semaphore(2)
+    val failures = coroutineScope {
+        can.map { item ->
+            async {
+                gate.withPermit {
+                    try {
+                        g.core.rotate(item.uid, 90)
+                        null
+                    } catch (e: FfiException) {
+                        g.session.check(e)
+                        if (e is FfiException.Server && e.status.toInt() == 403) g.settings.canEditPhotos = false
+                        e
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+    val done = can.size - failures.size
+    if (done > 0) g.listingChanged.value++
+    val skipped = picked.size - can.size
+    return when {
+        failures.isNotEmpty() && done == 0 -> failures.first().plain()
+        failures.isNotEmpty() -> "Turned ${plural(done, "photo or video", "photos and videos")}; ${grouped(failures.size.toLong())} couldn't be. ${failures.first().plain()}"
+        skipped > 0 -> "Turned ${plural(done, "photo or video", "photos and videos")}. ${plural(skipped, "item")} can't be turned here."
+        else -> "Turned ${plural(done, "photo or video", "photos and videos")}."
     }
 }
 

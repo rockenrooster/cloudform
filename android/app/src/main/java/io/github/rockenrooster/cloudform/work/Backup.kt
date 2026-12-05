@@ -281,6 +281,7 @@ class BackupRunner(private val g: Graph) {
         }
         device.value = st
         g.settings.admin = st.admin
+        g.settings.canEditPhotos = st.canEditPhotos
         g.session.updateAlternates(st.altUrls)
         val s = g.settings
         s.pausedReason = if (st.backupReady) "" else st.backupBlockedReason ?: "Backups can't run right now."

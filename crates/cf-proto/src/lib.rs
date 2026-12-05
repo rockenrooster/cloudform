@@ -58,6 +58,8 @@ pub mod codes {
     pub const EXISTS: &str = "exists";
     /// A file or folder name Windows can't hold.
     pub const BAD_NAME: &str = "bad_name";
+    /// A file of a kind (or built in a way) that can't be changed like that, e.g. turned.
+    pub const UNSUPPORTED: &str = "unsupported";
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +335,9 @@ pub struct UserInfo {
     /// ...and those people may change them too (name, cover, photos; not delete them).
     #[serde(default)]
     pub share_albums_edit: bool,
+    /// An admin let this account edit photos (turn them the right way up). Admins always may.
+    #[serde(default)]
+    pub can_edit_photos: bool,
 }
 
 /// `PATCH /api/v1/account` (a browser or a phone): the caller's own settings → `UserInfo`.
@@ -530,6 +535,9 @@ pub struct UserPatch {
     /// ...and those people may change them too.
     #[serde(default)]
     pub share_albums_edit: Option<bool>,
+    /// They may edit photos they see (turn them the right way up), whoever's phone they came from.
+    #[serde(default)]
+    pub can_edit_photos: Option<bool>,
 }
 
 /// A group, like "Us" or "In-laws": only its members see its folders, admins included.
@@ -692,6 +700,10 @@ pub struct DeviceStatus {
     pub share_albums: bool,
     #[serde(default)]
     pub share_albums_edit: bool,
+    /// This phone's account may edit photos (`POST /api/v1/items/{uid}/rotate`): an admin, or an
+    /// account an admin let.
+    #[serde(default)]
+    pub can_edit_photos: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -839,6 +851,18 @@ pub struct ItemSummary {
     pub mime: String,
     pub origin_device: Option<i64>,
     pub favorite: bool,
+}
+
+/// `POST /api/v1/items/{uid}/rotate` → the item as it is now (`ItemSummary`, with a new
+/// `thumb_v`). Turns the photo or video clockwise without re-encoding it; the file keeps its dates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RotateRequest {
+    /// 90, 180 or 270 (clockwise; -90 is 270).
+    pub degrees: i32,
+    /// A new random id for each turn asked for: the same request sent again (a retry after a
+    /// timeout, at another address) answers without turning it twice.
+    #[serde(default)]
+    pub op: Option<String>,
 }
 
 /// `GET /api/v1/library/changes?cache_id=&since=&limit=` (phone listing sync).

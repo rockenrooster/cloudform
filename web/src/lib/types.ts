@@ -195,6 +195,8 @@ export interface UserInfo {
 	share_albums: boolean;
 	/** ...and those people may change them (name, cover, photos; never delete them). */
 	share_albums_edit: boolean;
+	/** An admin let this account edit photos (turn them the right way up). Admins always may. */
+	can_edit_photos: boolean;
 }
 
 /** `PATCH /api/v1/account`: your own settings. */
@@ -320,6 +322,8 @@ export interface UserPatch {
 	backup_dir?: string | null;
 	share_albums?: boolean | null;
 	share_albums_edit?: boolean | null;
+	/** May edit photos they see (turn them), whoever's phone they came from. */
+	can_edit_photos?: boolean | null;
 }
 
 /** A group, like "Us" or "In-laws": only its members see its folders, admins included. */

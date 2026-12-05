@@ -208,6 +208,11 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
         |r| r.get(0),
     )?;
     let sharing = album_sharing(c, u.id)?;
+    let can_edit_photos: bool = c.query_row(
+        "SELECT can_edit_photos FROM users WHERE id = ?1",
+        [u.id],
+        |r| r.get(0),
+    )?;
     Ok(UserInfo {
         id: u.id,
         username: u.username.clone(),
@@ -218,6 +223,7 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
         recovery_codes_left: codes as u32,
         share_albums: sharing.0,
         share_albums_edit: sharing.1,
+        can_edit_photos,
     })
 }
 

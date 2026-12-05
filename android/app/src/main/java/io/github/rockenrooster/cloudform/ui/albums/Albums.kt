@@ -603,7 +603,7 @@ private fun AlbumHeader(a: Album, server: String, onAdd: (() -> Unit)?, onShare:
             val cover = a.cover
             if (cover != null) {
                 AsyncImage(
-                    ImageRequest.Builder(ctx).data(previewUrl(server, cover, "1080")).placeholderMemoryCacheKey(coverKey(a)).build(),
+                    ImageRequest.Builder(ctx).data(previewUrl(server, cover, "1080", a.coverThumbV)).placeholderMemoryCacheKey(coverKey(a)).build(),
                     null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                 )
             } else {

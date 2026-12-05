@@ -8,6 +8,7 @@ mod cache;
 mod cast;
 mod crypto;
 mod db;
+mod edit;
 mod error;
 mod files;
 mod fsutil;
@@ -347,6 +348,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         common.data_dir.display()
     );
     private::startup(&app).await;
+    edit::startup(&app).await;
     scanner::start(&app);
     music::start(&app);
     tasks::start(&app);

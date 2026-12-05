@@ -415,35 +415,7 @@ impl Store {
             tx.execute("DELETE FROM items", [])?;
         }
         {
-            let mut up = tx.prepare(
-                "INSERT INTO items(uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms,
-                                   thumbhash, thumb_v, mime, origin_device, favorite)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                 ON CONFLICT(uid) DO UPDATE SET library_id = excluded.library_id, path = excluded.path,
-                   kind = excluded.kind, taken_at = excluded.taken_at, tz = excluded.tz, width = excluded.width,
-                   height = excluded.height, size = excluded.size, duration_ms = excluded.duration_ms,
-                   thumbhash = excluded.thumbhash, thumb_v = excluded.thumb_v, mime = excluded.mime,
-                   origin_device = excluded.origin_device, favorite = excluded.favorite",
-            )?;
-            for it in &ch.items {
-                up.execute(params![
-                    it.uid,
-                    it.library_id,
-                    it.path,
-                    kind_code(it.kind),
-                    it.taken_at,
-                    it.tz,
-                    it.width,
-                    it.height,
-                    it.size as i64,
-                    it.duration_ms.map(|d| d as i64),
-                    it.thumbhash,
-                    it.thumb_v,
-                    it.mime,
-                    it.origin_device,
-                    it.favorite,
-                ])?;
-            }
+            upsert_items(&tx, &ch.items)?;
             let mut del = tx.prepare("DELETE FROM items WHERE uid = ?1")?;
             for uid in &ch.deleted {
                 del.execute([uid])?;
@@ -459,6 +431,11 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Items as the server just gave them (one changed here: turned, say), ahead of the next sync.
+    pub fn put_items(&self, items: &[ItemSummary]) -> Result<()> {
+        upsert_items(&self.c(), items)
     }
 
     /// Drops items from the local listing copy (the server sends their tombstones later too).
@@ -691,6 +668,39 @@ impl Store {
 }
 
 const COLS: &str = "uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms, thumbhash, thumb_v, mime, origin_device, favorite";
+
+fn upsert_items(c: &rusqlite::Connection, items: &[ItemSummary]) -> Result<()> {
+    let mut up = c.prepare_cached(
+        "INSERT INTO items(uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms,
+                           thumbhash, thumb_v, mime, origin_device, favorite)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(uid) DO UPDATE SET library_id = excluded.library_id, path = excluded.path,
+           kind = excluded.kind, taken_at = excluded.taken_at, tz = excluded.tz, width = excluded.width,
+           height = excluded.height, size = excluded.size, duration_ms = excluded.duration_ms,
+           thumbhash = excluded.thumbhash, thumb_v = excluded.thumb_v, mime = excluded.mime,
+           origin_device = excluded.origin_device, favorite = excluded.favorite",
+    )?;
+    for it in items {
+        up.execute(params![
+            it.uid,
+            it.library_id,
+            it.path,
+            kind_code(it.kind),
+            it.taken_at,
+            it.tz,
+            it.width,
+            it.height,
+            it.size as i64,
+            it.duration_ms.map(|d| d as i64),
+            it.thumbhash,
+            it.thumb_v,
+            it.mime,
+            it.origin_device,
+            it.favorite,
+        ])?;
+    }
+    Ok(())
+}
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
     Ok(ItemSummary {

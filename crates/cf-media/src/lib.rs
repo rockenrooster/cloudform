@@ -11,6 +11,7 @@
 mod gps;
 mod meta;
 pub mod pool;
+pub mod rotate;
 pub mod worker;
 
 use std::borrow::Cow;

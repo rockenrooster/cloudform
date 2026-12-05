@@ -3,9 +3,9 @@
 	import type { Snippet } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { originalUrl } from '#lib/api.ts';
-	import { download, isWritable, setFavorite, trashItems } from '#lib/actions.ts';
+	import { canRotate, download, isWritable, rotateItems, setFavorite, trashItems } from '#lib/actions.ts';
 	import { fmtNum } from '#lib/format.ts';
-	import { isFav } from '#lib/state.svelte.ts';
+	import { isFav, latest } from '#lib/state.svelte.ts';
 	import { sectionCount, type Section } from '#lib/timeline.svelte.ts';
 	import type { ItemSummary } from '#lib/types.ts';
 	import MediaGrid from '#lib/components/MediaGrid.svelte';
@@ -45,6 +45,16 @@
 	const selected = $derived([...selection.values()]);
 	const allFav = $derived(selected.length > 0 && selected.every(isFav));
 	const canDelete = $derived(selected.some((it) => isWritable(it.library_id)));
+	const turnable = $derived(selected.some(canRotate));
+	let rotating = $state(false);
+	async function rotateSelected(degrees: number) {
+		rotating = true;
+		try {
+			await rotateItems(selected.map(latest), degrees);
+		} finally {
+			rotating = false;
+		}
+	}
 	const clear = () => selection.clear();
 
 	export const zoom = (d: number) => grid?.zoom(d);
@@ -89,12 +99,20 @@
 		>
 			<Icon name="heart" filled={allFav} /><span class="max-lg:hidden">{allFav ? 'Unfavorite' : 'Favorite'}</span>
 		</button>
+		{#if turnable}
+			<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate left" title="Rotate left" disabled={rotating} onclick={() => rotateSelected(270)}>
+				<Icon name="rotate-ccw" />
+			</button>
+			<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate right" title="Rotate right" disabled={rotating} onclick={() => rotateSelected(90)}>
+				<Icon name="rotate-cw" />
+			</button>
+		{/if}
 		<button
 			type="button"
 			class="btn btn-ghost px-2.5 lg:px-3"
 			aria-label="Download"
 			title="Download originals"
-			onclick={() => download(selected.map((it) => originalUrl(it.uid, true)))}
+			onclick={() => download(selected.map((it) => originalUrl(it.uid, true, latest(it).thumb_v)))}
 		>
 			<Icon name="download" /><span class="max-lg:hidden">Download</span>
 		</button>

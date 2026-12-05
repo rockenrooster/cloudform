@@ -163,6 +163,14 @@ import io.github.rockenrooster.cloudform.data.PcFile
 import androidx.compose.runtime.collectAsState
 import io.github.rockenrooster.cloudform.ui.Routes
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
+import androidx.compose.runtime.snapshots.Snapshot
+import coil3.imageLoader
+import io.github.rockenrooster.cloudform.ui.turnable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlin.math.abs
+import kotlin.math.sin
 
 /** What the viewer pages through. `reveal` scrolls the source grid to an index and returns that cell's bounds. */
 @Stable
@@ -252,17 +260,88 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
     val nav = LocalNav.current
     val haptics = LocalHapticFeedback.current
     val deletePhotos = rememberPhoneDelete(onDone = { viewer.dismiss() })
+    // Turning (accounts that may edit photos): a tap turns the picture at once, taps in a row add up,
+    // and the PC is asked once they stop, for the total. Its answer (the turned file's new picture)
+    // then takes over, fetched first so nothing flashes. Sent from the app's own scope, so closing
+    // the viewer right after a tap still turns the file.
+    val turned = remember { mutableStateMapOf<String, MediaItem>() } // as the PC gave them back
+    val turns = remember { mutableStateMapOf<String, Int>() } // quarter turns shown on top of the picture as loaded
+    val queued = remember { mutableMapOf<String, Int>() } // quarter turns not sent yet
+    val sending = remember { mutableSetOf<String>() }
+    val timers = remember { mutableMapOf<String, Job>() }
+    val gone = remember { booleanArrayOf(false) }
+    fun live(item: MediaItem?) = item?.let { turned[it.uid] ?: it }
+
+    /** Fetches a turned item's pictures (its thumbnail and what the viewer shows), so they're ready. */
+    suspend fun preload(it: MediaItem) {
+        runCatching {
+            ctx.imageLoader.execute(thumbRequest(ctx, server, it, request.thumbPx))
+            if (!it.isVideo) {
+                val url = if (quality == "original") originalUrl(server, it.uid, it.thumbV) else previewUrl(server, it.uid, quality, it.thumbV)
+                g.viewerLoader.execute(ImageRequest.Builder(ctx).data(url).build())
+            }
+        }
+    }
+
+    suspend fun send(uid: String) {
+        if (uid in sending) return
+        val q = (queued.remove(uid) ?: 0).mod(4)
+        if (q == 0) {
+            turns.remove(uid) // whole turns: the same picture
+            return
+        }
+        sending += uid
+        try {
+            val now = g.core.rotate(uid, q * 90)
+            preload(now)
+            Snapshot.withMutableSnapshot {
+                turned[uid] = now
+                turns[uid] = (turns[uid] ?: 0) - q
+            }
+            if (gone[0]) g.listingChanged.value++
+        } catch (e: FfiException) {
+            g.session.check(e)
+            if (e is FfiException.Server && e.status.toInt() == 403) g.settings.canEditPhotos = false
+            queued.remove(uid)
+            turns.remove(uid)
+            snack.show(e.plain())
+        } finally {
+            sending -= uid
+        }
+        // Taps while it was on its way, or whole turns to tidy away.
+        if (queued.containsKey(uid) || (turns[uid] ?: 0) != 0) send(uid)
+    }
+
+    fun rotate(item: MediaItem) {
+        val uid = item.uid
+        turns[uid] = (turns[uid] ?: 0) + 1
+        queued[uid] = (queued[uid] ?: 0) + 1
+        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        timers[uid]?.cancel()
+        timers[uid] = scope.launch {
+            delay(900)
+            g.scope.launch(Dispatchers.Main) { send(uid) }
+        }
+    }
+
     // Hearts changed here show in Favorites (and every grid) once the viewer closes, not under the
-    // finger while paging: the grids reload then.
-    DisposableEffect(Unit) { onDispose { if (favorites.isNotEmpty()) g.listingChanged.value++ } }
+    // finger while paging: the grids reload then. So do turned photos; turns still waiting go now.
+    DisposableEffect(Unit) {
+        onDispose {
+            gone[0] = true
+            timers.values.forEach { it.cancel() }
+            queued.keys.toList().forEach { uid -> g.scope.launch(Dispatchers.Main) { send(uid) } }
+            if (favorites.isNotEmpty() || turned.isNotEmpty()) g.listingChanged.value++
+        }
+    }
     val settled by remember { derivedStateOf { progress.value == 1f && !closing } }
     val heroVisible by remember { derivedStateOf { progress.value < 1f || closing } }
     val dragging by remember { derivedStateOf { dragY.floatValue != 0f } }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-        val current = request.itemAt(pager.currentPage)
-        val settledItem = request.itemAt(pager.settledPage)
+        val current = live(request.itemAt(pager.currentPage))
+        val settledItem = live(request.itemAt(pager.settledPage))
         LaunchedEffect(settledItem?.uid, tv) { if (tv != null) settledItem?.let { g.casting.show(it) } }
         fun dragFraction() = (dragY.floatValue / screen.height).coerceIn(0f, 1f) // a drag up doesn't fade or shrink
         fun contentScale() = (1f - back.floatValue * 0.1f) * (1f - dragFraction() * 0.35f)
@@ -275,7 +354,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
         fun close() {
             if (closing) return
             val index = pager.currentPage
-            heroTo = fitRect(request.itemAt(index), screen).scaled(contentScale(), dragY.floatValue)
+            heroTo = fitRect(live(request.itemAt(index)), screen).scaled(contentScale(), dragY.floatValue)
             closing = true
             scope.launch {
                 heroFrom = request.reveal(index)
@@ -339,12 +418,14 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                         },
                     ),
             ) { page ->
-                val item = request.itemAt(page)
+                val item = live(request.itemAt(page))
                 val isCurrent = page == pager.settledPage
                 when {
                     item == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-                    item.isVideo -> VideoPage(item, server, request.thumbPx, isCurrent, actions, chrome, menu, tv, onChrome = { chrome = it })
-                    else -> PhotoPage(item, server, request.thumbPx, quality, isCurrent, onTap = { chrome = !chrome }, onZoomed = { zoomed = it })
+                    else -> TurnBox(item, turns[item.uid] ?: 0, screen) {
+                        if (item.isVideo) VideoPage(item, server, request.thumbPx, isCurrent, actions, chrome, menu, tv, onChrome = { chrome = it })
+                        else PhotoPage(item, server, request.thumbPx, quality, isCurrent, onTap = { chrome = !chrome }, onZoomed = { zoomed = it })
+                    }
                 }
             }
         }
@@ -392,7 +473,7 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                     ViewerMenu(menu, { menu = it }) {
                         current?.let { item ->
                             val name = item.path.substringAfterLast('/').ifEmpty { item.uid }
-                            SaveItems(PcFile(originalUrl(server, item.uid), name, item.mime), save) { menu = false }
+                            SaveItems(PcFile(originalUrl(server, item.uid, item.thumbV), name, item.mime), save) { menu = false }
                             // Away from Share and Favorite, below a line and its own confirmation: only for
                             // what this phone backed up.
                             if (item.originDevice != null && item.originDevice == g.settings.deviceId) {
@@ -464,6 +545,10 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
                             }
                         }
                         ChromeAction(Icons.Outlined.LibraryAdd, "Add to album") { sheet = Sheet.Album }
+                        // A quarter turn clockwise per tap, for accounts that may edit photos.
+                        if (g.settings.canEditPhotos && turnable(current)) {
+                            ChromeAction(Icons.Outlined.Rotate90DegreesCw, "Rotate") { rotate(current) }
+                        }
                         ChromeAction(Icons.Outlined.Info, "Info") { sheet = Sheet.Info }
                         }
                     }
@@ -488,6 +573,33 @@ private fun Viewer(request: ViewerRequest, viewer: ViewerController) {
             null -> Unit
         }
     }
+}
+
+/**
+ * A page shown [turn] quarter turns clockwise on top of its picture (while the PC turns the file
+ * itself), fitted to the screen. Turning on animates; the PC's turned picture takes over at once.
+ */
+@Composable
+private fun TurnBox(item: MediaItem, turn: Int, screen: Size, content: @Composable () -> Unit) {
+    val angle = remember(item.uid) { Animatable(turn * 90f) }
+    LaunchedEffect(turn) {
+        val to = turn * 90f
+        if (to > angle.targetValue) angle.animateTo(to, tween(Tokens.Motion.base, easing = Standard)) else angle.snapTo(to)
+    }
+    // On its side, the picture fits the screen by its other sides.
+    val fit = fitRect(item, screen)
+    val sideways = min(screen.width / fit.height, screen.height / fit.width)
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            val a = angle.value
+            if (a != 0f) {
+                rotationZ = a
+                val s = 1f + (sideways - 1f) * abs(sin(Math.toRadians(a.toDouble())).toFloat())
+                scaleX = s
+                scaleY = s
+            }
+        },
+    ) { content() }
 }
 
 /** The sheets over the photo viewer. */
@@ -586,9 +698,9 @@ private fun PhotoPage(
     onZoomed: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
-    val model = remember(item.uid, quality) {
+    val model = remember(item.uid, item.thumbV, quality) {
         ImageRequest.Builder(ctx)
-            .data(if (quality == "original") originalUrl(server, item.uid) else previewUrl(server, item.uid, quality))
+            .data(if (quality == "original") originalUrl(server, item.uid, item.thumbV) else previewUrl(server, item.uid, quality, item.thumbV))
             .build()
     }
     ZoomPhoto(model, thumbRequest(ctx, server, item, thumbPx), describe(item), isCurrent, onTap, onZoomed)
@@ -695,7 +807,7 @@ private fun VideoPage(
             TvVideo(tv, actions)
             return@Box
         }
-        val player = rememberPcPlayer(item.uid, originalUrl(server, item.uid))
+        val player = rememberPcPlayer("${item.uid}:${item.thumbV}", originalUrl(server, item.uid, item.thumbV))
         // Centered like its thumbnail; only the time bar is lifted, onto the viewer's action row.
         VideoSurface(player, rowHeight = actions, description = describe(item), shown = chrome, onShown = onChrome, hold = hold)
     }

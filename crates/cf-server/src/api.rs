@@ -1894,6 +1894,12 @@ async fn patch_user(
                     params![id, on],
                 )?;
             }
+            if let Some(on) = p.can_edit_photos {
+                tx.execute(
+                    "UPDATE users SET can_edit_photos = ?2 WHERE id = ?1",
+                    params![id, on],
+                )?;
+            }
             if let Some(libs) = p.library_ids {
                 // Music grants are kept: they're set under Settings → Music sync.
                 tx.execute(
@@ -2595,7 +2601,10 @@ async fn device_me(
         Err(e) => (false, Some(e.message)),
     };
     let uid = caller.user.id;
-    let sharing = app.state.read(move |c| auth::album_sharing(c, uid)).await?;
+    let (sharing, can_edit_photos) = app
+        .state
+        .read(move |c| Ok((auth::album_sharing(c, uid)?, crate::edit::can_edit(c, uid)?)))
+        .await?;
     Ok(Json(DeviceStatus {
         device,
         server_version: VERSION.into(),
@@ -2607,6 +2616,7 @@ async fn device_me(
         alt_urls: net::alt_urls(&app),
         share_albums: sharing.0,
         share_albums_edit: sharing.1,
+        can_edit_photos,
     }))
 }
 

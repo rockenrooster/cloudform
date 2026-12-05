@@ -504,9 +504,11 @@ pub fn unmark_user(prefix: &str) {
 pub struct Busy(PathBuf);
 
 impl Busy {
-    pub fn new(p: &Path) -> Self {
-        lock(&BUSY).insert(p.to_path_buf());
-        Busy(p.to_path_buf())
+    /// Marks it unless something else is rewriting it right now.
+    pub fn try_new(p: &Path) -> Option<Self> {
+        lock(&BUSY)
+            .insert(p.to_path_buf())
+            .then(|| Busy(p.to_path_buf()))
     }
 }
 

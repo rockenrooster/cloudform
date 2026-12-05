@@ -84,5 +84,7 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+kamadak-exif = "0.6"
 proptest.workspace = true
 cf-core.workspace = true

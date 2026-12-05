@@ -527,8 +527,15 @@ object PhotoPress : IndicationNodeFactory {
 // --- media URLs --------------------------------------------------------------
 
 fun thumbUrl(server: String, item: MediaItem) = "$server/api/v1/media/${item.uid}/thumb?v=${item.thumbV}"
-fun originalUrl(server: String, uid: String) = "$server/api/v1/media/$uid/original"
-fun previewUrl(server: String, uid: String, size: String) = "$server/api/v1/media/$uid/preview?size=$size"
+/** [v] (the item's thumbnail version) only keeps caches honest: a turned photo gets a new one. */
+fun originalUrl(server: String, uid: String, v: UInt? = null) = "$server/api/v1/media/$uid/original" + (v?.let { "?v=$it" } ?: "")
+fun previewUrl(server: String, uid: String, size: String, v: UInt? = null) = "$server/api/v1/media/$uid/preview?size=$size" + (v?.let { "&v=$it" } ?: "")
+
+/** Kinds of file that turn without being re-encoded (EXIF Orientation, HEIF `irot`, a video track's matrix). */
+private val TURNABLE = setOf("image/jpeg", "image/heic", "image/heif", "image/avif", "video/mp4", "video/quicktime", "video/3gpp")
+
+/** Can this be turned the right way up (its kind; the account and folder are the PC's to say)? */
+fun turnable(item: MediaItem) = item.mime in TURNABLE
 
 /** The grid thumbnail request. The hero and the viewer placeholder reuse it, so they hit the memory cache. */
 fun thumbRequest(ctx: Context, server: String, item: MediaItem, px: Int): ImageRequest =

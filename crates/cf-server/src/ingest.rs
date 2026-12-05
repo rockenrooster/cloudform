@@ -316,6 +316,11 @@ fn find_existing(
     if mine.is_some() {
         return Ok(mine);
     }
+    // The photo as the phone has it, and every version Cloudform made of it (turned).
+    let versions = app
+        .state
+        .read_blocking(|c| crate::edit::versions(c, hash))?;
+    let edited = versions.len() > 1;
     let lib = &dest.library;
     // Sizes as the phone knows them (an encrypted file is a little bigger on disk).
     let present = |rel: &str| -> bool {
@@ -331,14 +336,22 @@ fn find_existing(
         let rows = st.query_map(params![hash, lib.id], |r| r.get(0))?;
         Ok(rows.collect::<Result<Vec<String>, _>>()?)
     })?;
-    // 3. A file in this library is already known to have this hash.
+    // 3. A file in this library is already known to have this hash (or a version's).
     let known: Vec<String> = app.cache.read_blocking(|c| {
         let mut st = c.prepare("SELECT path FROM hashes WHERE hash = ?1 AND library_id = ?2")?;
-        let rows = st.query_map(params![hash, lib.id], |r| r.get(0))?;
-        Ok(rows.collect::<Result<Vec<String>, _>>()?)
+        let mut out = vec![];
+        for v in &versions {
+            let rows = st.query_map(params![v, lib.id], |r| r.get(0))?;
+            out.extend(rows.collect::<Result<Vec<String>, _>>()?);
+        }
+        Ok(out)
     })?;
+    // A turned version can differ in size: it's checked by its hash instead.
+    let a_version = |rel: &str| {
+        edited && matches!(hash_library_file(app, lib, rel), Ok(Some(h)) if versions.contains(&h))
+    };
     for rel in others.iter().chain(known.iter()) {
-        if present(rel) {
+        if present(rel) || a_version(rel) {
             record_ledger(
                 app,
                 device_id,
@@ -364,7 +377,7 @@ fn find_existing(
         if present(&rel) {
             *budget -= it.size;
             if let Some(h) = hash_library_file(app, lib, &rel)?
-                && h == hash
+                && versions.contains(&h)
             {
                 record_ledger(
                     app,
@@ -1091,13 +1104,18 @@ async fn place(
     // ("IMG (Pixel).jpg", "notes (2).txt"). Then nothing new is written.
     if let Some(hash) = hash {
         let (app2, lib2, dir2) = (app.clone(), lib.clone(), dest_dir.clone());
-        let (name2, tag2, rel_dir, want) =
-            (name.clone(), tag.clone(), norm_rel(dir), hash.to_string());
+        let h2 = hash.to_string();
+        // This photo and the versions Cloudform made of it (turned, maybe another size).
+        let want = app
+            .state
+            .read(move |c| crate::edit::versions(c, &h2))
+            .await?;
+        let (name2, tag2, rel_dir) = (name.clone(), tag.clone(), norm_rel(dir));
         let same = tokio::task::spawn_blocking(move || {
             library::names_taken_by(&dir2, &name2, tag2.as_deref())
                 .into_iter()
                 .find_map(|n| {
-                    if crate::crypto::plain_len(&dir2.join(&n)).ok()? != size {
+                    if want.len() == 1 && crate::crypto::plain_len(&dir2.join(&n)).ok()? != size {
                         return None;
                     }
                     let rel = if rel_dir.is_empty() {
@@ -1106,7 +1124,7 @@ async fn place(
                         format!("{rel_dir}/{n}")
                     };
                     match hash_library_file(&app2, &lib2, &rel) {
-                        Ok(h) => (h.as_deref() == Some(want.as_str())).then_some(rel),
+                        Ok(h) => h.is_some_and(|h| want.contains(&h)).then_some(rel),
                         // Unreadable: not known to be the same, so the new one is kept beside it.
                         Err(e) => {
                             tracing::warn!("can't read {rel} to compare an upload with it: {e:#}");
@@ -1190,6 +1208,10 @@ pub async fn verify(
         let mut ok = vec![];
         for it in req.items {
             let hash = it.hash.to_ascii_lowercase();
+            // The photo as the phone has it, or a version Cloudform made of it (turned).
+            let versions = app2
+                .state
+                .read_blocking(|c| crate::edit::versions(c, &hash))?;
             let mut places: Vec<(i64, String)> = app2.state.read_blocking(|c| {
                 let mut st = c.prepare(
                     "SELECT library_id, rel_path FROM ledger WHERE device_id = ?1 AND hash = ?2",
@@ -1200,8 +1222,12 @@ pub async fn verify(
             })?;
             places.extend(app2.cache.read_blocking(|c| {
                 let mut st = c.prepare("SELECT library_id, path FROM hashes WHERE hash = ?1")?;
-                let rows = st.query_map([&hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+                let mut out = vec![];
+                for v in &versions {
+                    let rows = st.query_map([v], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    out.extend(rows.collect::<Result<Vec<_>, _>>()?);
+                }
+                Ok(out)
             })?);
             // A fresh re-hash of the file on disk; the ledger alone is not enough.
             let found = places.iter().any(|(lib_id, rel)| {
@@ -1214,8 +1240,7 @@ pub async fn verify(
                 safe_join(&lib.path, rel)
                     .ok()
                     .and_then(|p| fsutil::hash_file(&p).ok())
-                    .as_deref()
-                    == Some(hash.as_str())
+                    .is_some_and(|h| versions.contains(&h))
             });
             if found {
                 ok.push(it.local_id);
@@ -1277,6 +1302,11 @@ pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
                 // An encrypted group that's locked: checked another time.
                 Err(e) if crate::crypto::is_locked(&e) => res.checked -= 1,
                 Ok(h) if h == hash => {}
+                // Turned in Cloudform.
+                Ok(h) if app2
+                    .state
+                    .read_blocking(|c| crate::edit::same_photo(c, &hash, &h))
+                    .unwrap_or(false) => res.edited += 1,
                 Ok(_) if fsutil::mtime_ms(&md) > received => res.edited += 1,
                 Ok(_) => res.damaged.push(format!("{}\\{}", lib.name, rel.replace('/', "\\"))),
                 Err(e) => res.damaged.push(format!("{}\\{} (can't be read: {e})", lib.name, rel.replace('/', "\\"))),

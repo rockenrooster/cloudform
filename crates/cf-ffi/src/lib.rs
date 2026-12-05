@@ -238,6 +238,9 @@ pub struct DeviceState {
     pub share_albums: bool,
     /// ...and those people may change them (name, cover, photos; never delete them).
     pub share_albums_edit: bool,
+    /// This phone's account may edit photos (turn them the right way up): an admin, or an
+    /// account an admin let.
+    pub can_edit_photos: bool,
 }
 
 /// The PC's cache folder, as an admin's phone sees it.
@@ -834,6 +837,7 @@ impl CloudformCore {
             backup_template: s.device.dest_template,
             share_albums: s.share_albums,
             share_albums_edit: s.share_albums_edit,
+            can_edit_photos: s.can_edit_photos,
         })
     }
 
@@ -1069,6 +1073,12 @@ impl CloudformCore {
 
     pub async fn set_favorite(&self, uid: String, on: bool) -> R<()> {
         Ok(self.core.set_favorite(&uid, on).await?)
+    }
+
+    /// Turns a photo or video on the PC `degrees` clockwise (90, 180 or 270) without re-encoding
+    /// it; it keeps its dates. The item as it is now (a new `thumb_v`, maybe a new shape).
+    pub async fn rotate(&self, uid: String, degrees: i32) -> R<MediaItem> {
+        Ok(self.core.rotate(&uid, degrees).await?.into())
     }
 
     /// Which of these this phone may delete: the ones it backed up itself in the last 30 days.

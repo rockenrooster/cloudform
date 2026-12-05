@@ -299,7 +299,7 @@ private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted
     val ctx = LocalContext.current
     val ended by rememberUpdatedState(onEnded)
     // Muted at first: it leaves the user's music alone until the sound is turned on.
-    val player = remember(item.uid) { pcPlayer(ctx, originalUrl(server, item.uid), focus = false) }
+    val player = remember(item.uid, item.thumbV) { pcPlayer(ctx, originalUrl(server, item.uid, item.thumbV), focus = false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -338,5 +338,5 @@ private fun MemoryVideo(item: MediaItem, server: String, running: Boolean, muted
 /** Sharp enough for a phone screen without waiting on an original: 2160 px on Wi-Fi, the mobile setting otherwise. */
 private fun storyRequest(ctx: Context, server: String, item: MediaItem): ImageRequest {
     val q = if (isUnmetered(ctx)) "2160" else ctx.graph.settings.qualityMobile.takeIf { it != "original" } ?: "2160"
-    return ImageRequest.Builder(ctx).data(previewUrl(server, item.uid, q)).build()
+    return ImageRequest.Builder(ctx).data(previewUrl(server, item.uid, q, item.thumbV)).build()
 }

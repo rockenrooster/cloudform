@@ -43,7 +43,8 @@
 		library_ids: [] as number[],
 		backup_dir: null as string | null,
 		share_albums: false,
-		share_albums_edit: false
+		share_albums_edit: false,
+		can_edit_photos: false
 	});
 	let picking = $state(false);
 	let busy = $state(false);
@@ -105,7 +106,8 @@
 					library_ids: [...u.library_ids],
 					backup_dir: u.backup_dir,
 					share_albums: u.user.share_albums,
-					share_albums_edit: u.user.share_albums_edit
+					share_albums_edit: u.user.share_albums_edit,
+					can_edit_photos: u.user.can_edit_photos
 				}
 			: {
 					username: '',
@@ -116,7 +118,8 @@
 					library_ids: [],
 					backup_dir: null,
 					share_albums: false,
-					share_albums_edit: false
+					share_albums_edit: false,
+					can_edit_photos: false
 				};
 		open = true;
 	}
@@ -136,7 +139,8 @@
 					// Only when it changed: '' sends their phones back to the default.
 					backup_dir: form.backup_dir === editing.backup_dir ? null : (form.backup_dir ?? ''),
 					share_albums: form.share_albums,
-					share_albums_edit: form.share_albums && form.share_albums_edit
+					share_albums_edit: form.share_albums && form.share_albums_edit,
+					can_edit_photos: form.can_edit_photos
 				});
 				toast('Saved');
 			} else {
@@ -327,6 +331,23 @@
 					<input type="checkbox" role="switch" class="switch" bind:checked={form.share_albums_edit} />
 				</label>
 			{/if}
+			<label class="flex items-start gap-3">
+				<span class="min-w-0 flex-1">
+					<span class="block font-semibold">Can edit photos</span>
+					<span class="hint">
+						{form.is_admin ? 'Admins always can. ' : ''}Turn photos and videos they see the right way up, whoever's phone they came
+						from. The file on the PC changes; its dates stay.
+					</span>
+				</span>
+				<input
+					type="checkbox"
+					role="switch"
+					class="switch"
+					checked={form.is_admin || form.can_edit_photos}
+					disabled={form.is_admin}
+					onchange={(e) => (form.can_edit_photos = e.currentTarget.checked)}
+				/>
+			</label>
 			<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
 				{#if !editing.disabled}
 					<button type="button" class="btn btn-sm" onclick={() => pairPhone(editing!.user.id, editing!.user.display_name)}>

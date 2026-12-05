@@ -1406,6 +1406,78 @@ async fn process_job(app: &Arc<App>, job: Job) -> Result<()> {
     Ok(())
 }
 
+/// An item kept out of the background processing (and thumbnails made on request) while its file
+/// is rewritten; let go when dropped.
+pub struct Hold {
+    app: Arc<App>,
+    uid: String,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.app
+            .scanner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.uid);
+    }
+}
+
+/// Holds an item, once a run already processing it has finished (waiting up to a minute).
+pub async fn hold(app: &Arc<App>, uid: &str) -> Option<Hold> {
+    for _ in 0..240 {
+        let free = app
+            .scanner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(uid.to_string());
+        if free {
+            return Some(Hold {
+                app: app.clone(),
+                uid: uid.to_string(),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    None
+}
+
+impl Hold {
+    /// Processes the held item again now (its file just changed): its size and shape, thumbnail
+    /// and placeholder, and a new version for everything that shows it.
+    pub async fn process(&self) -> Result<()> {
+        let uid = self.uid.clone();
+        let row: Option<(i64, String, i64, i64)> = self
+            .app
+            .cache
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT library_id, path, size, mtime FROM items WHERE uid = ?1",
+                    [&uid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
+            })
+            .await?;
+        let Some((library_id, path, size, mtime)) = row else {
+            return Ok(());
+        };
+        process_job(
+            &self.app,
+            Job {
+                uid: self.uid.clone(),
+                library_id,
+                path,
+                size: size as u64,
+                mtime,
+            },
+        )
+        .await
+    }
+}
+
 /// Makes a grid thumbnail now for a request that's waiting on it.
 pub async fn thumb_now(app: &Arc<App>, uid: &str) -> Result<Option<PathBuf>> {
     let uid2 = uid.to_string();

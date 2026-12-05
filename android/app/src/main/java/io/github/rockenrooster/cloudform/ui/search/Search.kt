@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -111,15 +112,23 @@ fun SearchScreen(padding: PaddingValues) {
     var state by remember { mutableStateOf<Load<SearchHits>?>(null) }
     var filter by rememberSaveable { mutableStateOf("all") }
     val selection = remember { mutableStateMapOf<String, Boolean>() }
-    LaunchedEffect(query, submit) {
+    // A change in the library (photos turned, deleted) shows in the results already on screen.
+    val changed by g.listingChanged.collectAsStateWithLifecycle()
+    var shownFor by remember { mutableStateOf("") } // what the results on screen were found for
+    LaunchedEffect(query, submit, changed) {
         val q = query.trim()
         if (q.length < 2) { state = null; return@LaunchedEffect }
-        delay(350) // debounce typing
-        state = Load.Loading
+        // Fetched again in place: the results stay on screen until the new ones are here.
+        val again = q == shownFor && state is Load.Ready
+        if (!again) {
+            delay(350) // debounce typing
+            state = Load.Loading
+        }
         state = try {
-            Load.Ready(g.core.search(q).also { withContext(Dispatchers.IO) { Placeholders.warm(it.items) } })
+            Load.Ready(g.core.search(q).also { withContext(Dispatchers.IO) { Placeholders.warm(it.items) } }).also { shownFor = q }
         } catch (e: FfiException) {
             g.session.check(e)
+            if (again) return@LaunchedEffect
             Load.Failed(e.plain())
         }
     }

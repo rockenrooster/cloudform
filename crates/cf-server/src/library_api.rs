@@ -43,6 +43,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/backup/uploads/{id}/commit", post(backup_commit))
         .route("/backup/verify", post(backup_verify))
         .merge(albums::routes())
+        .merge(crate::edit::routes())
 }
 
 // ---------------------------------------------------------------------------

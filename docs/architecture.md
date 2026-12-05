@@ -82,7 +82,8 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
    free space below the floor → pause + alert.
 6. Nightly (after the rescan) a self-check re-reads the newest backups and a random sample of older
    ones and compares them with the ledger. Content that changed while the file's date did not is
-   damage → alert; edits, moves and deletes made in Explorer are not.
+   damage → alert; edits, moves and deletes made in Explorer are not, and neither are photos turned
+   in Cloudform (see Editing photos).
 
 On the phone, runs come from a new-media trigger, a periodic safety-net job (every 2 hours by
 default; Settings offers 15 minutes to a day) and "Back up now" (a user-initiated transfer job on
@@ -237,6 +238,29 @@ Choosing or clearing a folder moves the phones whose destination changes; files 
 stay put. A phone whose library turned read-only pauses with that reason instead of spilling into
 another library, and a phone never backs up into a library of a group its account isn't in: it
 pauses and says so (an admin can't point it there either).
+
+## Editing photos
+
+Turning a photo or video the right way up (the viewer's Rotate, on the phone and in the web app,
+and the selection bars) is for admins and for accounts given "Can edit photos" under Settings →
+Users, on anything they see in a writable library, whoever's phone it came from.
+
+- Nothing is re-encoded (`cf-media` `rotate.rs`): a JPEG's EXIF Orientation changes (added when it
+  has none), a HEIF/AVIF image's `irot` (added, with `iloc` offsets moved along; its thumbnails and
+  a matching EXIF Orientation follow), an MP4/MOV video track's display matrix. PNG, WebP, GIF, MKV
+  and WebM would need re-encoding, so they aren't offered.
+- The file changes in place: same file id (uid), name, albums, hearts and links. Its dates stay;
+  the modified time moves within its second (a millisecond; ten on exFAT, two seconds on FAT32), so
+  nothing shown changes but backup programs see it changed and `thumb_v` (made from it) is new.
+  Clients put `thumb_v` in preview and original URLs, so caches fetch the new picture.
+- A sealed file (encrypted group) is opened, turned and sealed again whole with a new salt: no
+  chunk is ever sealed twice with one key and nonce. A group being decrypted waits.
+- Crash-safe: the new bytes (in-place patches, or the whole new file next to a note) are noted in
+  `.cloudform\edits` before the file is touched; the next start finishes a noted edit onto a file
+  that's still as noted or visibly half-written, and leaves one someone changed since.
+- Each version's hash is remembered with the hash it had before Cloudform first changed it
+  (`edited_versions`), so backups (`/backup/check`, commit), Free up space and the self-check
+  count every version as the photo the phone sent. Retries can't turn it twice (`op`).
 
 ## Deleting
 

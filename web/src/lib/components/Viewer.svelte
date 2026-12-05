@@ -10,9 +10,9 @@
 	import type PhotoSwipe from 'photoswipe';
 	import type { SlideData } from 'photoswipe';
 	import { api, originalUrl, previewSize, previewUrl, thumbUrl } from '#lib/api.ts';
-	import { setFavorite } from '#lib/actions.ts';
+	import { canRotate, rotate, setFavorite } from '#lib/actions.ts';
 	import { basename, dirname, encPath, fmtBytes, fmtDate, fmtDuration, fmtTz, plural } from '#lib/format.ts';
-	import { isFav } from '#lib/state.svelte.ts';
+	import { isFav, latest, report } from '#lib/state.svelte.ts';
 	import type { AlbumSummary, ItemDetail, ItemSummary } from '#lib/types.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import ShareSheet from '#lib/components/ShareSheet.svelte';
@@ -47,36 +47,42 @@
 	let albums = $state.raw<AlbumSummary[] | null>(null);
 	let originals = $state(new Set<string>());
 	let pushed = false;
+	let size = 1600;
 	const wide = new MediaQuery('(min-width: 900px)');
 	const WEB_IMAGES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
 
+	/** Item `i` as it is now (turned here since its page loaded, say). */
+	const at = (i: number) => {
+		const it = itemAt(i);
+		return it && latest(it);
+	};
+
 	const current = $derived.by(() => {
 		void refresh;
-		return pswp ? itemAt(index) : undefined;
+		return pswp ? at(index) : undefined;
 	});
 
 	const pending = '<div class="cf-pending"><span class="spinner"></span></div>';
 
-	function slide(i: number, size: number): SlideData {
-		const it = itemAt(i);
+	/** What a photo's slide shows: the preview, or the original once asked for. */
+	const imageSrc = (it: ItemSummary) => (originals.has(it.uid) ? originalUrl(it.uid, false, it.thumb_v) : previewUrl(it.uid, size, it.thumb_v));
+
+	function slide(i: number): SlideData {
+		const it = at(i);
 		if (!it) {
 			need?.(i);
 			return { html: pending, pending: true, width: innerWidth, height: innerHeight };
 		}
-		const base = { uid: it.uid, width: it.width || 1600, height: it.height || 1200, alt: basename(it.path), thumbCropped: true };
-		if (it.kind === 'video') return { ...base, type: 'video', poster: previewUrl(it.uid, size) };
-		return {
-			...base,
-			src: originals.has(it.uid) ? originalUrl(it.uid) : previewUrl(it.uid, size),
-			msrc: thumbUrl(it.uid, it.thumb_v)
-		};
+		const base = { uid: it.uid, v: it.thumb_v, width: it.width || 1600, height: it.height || 1200, alt: basename(it.path), thumbCropped: true };
+		if (it.kind === 'video') return { ...base, type: 'video', poster: previewUrl(it.uid, size, it.thumb_v) };
+		return { ...base, src: imageSrc(it), msrc: thumbUrl(it.uid, it.thumb_v) };
 	}
 
 	function videoElement(data: SlideData) {
 		const wrap = document.createElement('div');
 		wrap.className = 'pswp__content cf-video';
 		const v = document.createElement('video');
-		Object.assign(v, { src: originalUrl(data.uid), poster: data.poster, controls: true, playsInline: true, preload: 'metadata' });
+		Object.assign(v, { src: originalUrl(data.uid, false, data.v), poster: data.poster, controls: true, playsInline: true, preload: 'metadata' });
 		v.onerror = () => {
 			const box = document.createElement('div');
 			box.className = 'cf-video-error';
@@ -93,7 +99,7 @@
 	export async function open(f: number) {
 		if (pswp) return;
 		const { default: PS } = await import('photoswipe');
-		const size = previewSize();
+		size = previewSize();
 		const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const p = new PS({
 			index: f,
@@ -113,7 +119,7 @@
 			paddingFn: (vp) => ({ top: 0, bottom: 0, left: 0, right: info && vp.x >= 900 ? 360 : 0 })
 		});
 		p.addFilter('numItems', () => count);
-		p.addFilter('itemData', (_d, i) => slide(i, size));
+		p.addFilter('itemData', (_d, i) => slide(i));
 		p.addFilter('thumbEl', (el, _d, i) => (cellEl?.(i) ?? el) as HTMLElement);
 		p.addFilter('placeholderSrc', (src, content) => content.data.msrc || src);
 		p.on('contentLoad', (e) => {
@@ -124,6 +130,9 @@
 		p.on('contentActivate', ({ content }) => content.element?.querySelector('video')?.play().catch(() => {}));
 		p.on('contentDeactivate', ({ content }) => content.element?.querySelector('video')?.pause());
 		p.on('change', () => {
+			// Turns of the photo left behind go now rather than after their pause.
+			const was = at(index)?.uid;
+			if (was && was !== at(p.currIndex)?.uid) send(was);
 			index = p.currIndex;
 			for (const d of [-2, 2, 4]) if (!itemAt(p.currIndex + d)) need?.(p.currIndex + d);
 		});
@@ -137,9 +146,14 @@
 		p.on('keydown', (e) => {
 			const t = e.originalEvent.target as Element;
 			if (t?.closest?.('dialog, input, textarea, select')) return e.preventDefault();
-			if (e.originalEvent.key === 'i' && !e.originalEvent.ctrlKey && !e.originalEvent.metaKey) {
+			const k = e.originalEvent;
+			if (k.ctrlKey || k.metaKey || k.altKey) return;
+			if (k.key === 'i') {
 				e.preventDefault();
 				toggleInfo();
+			} else if (k.key.toLowerCase() === 'r') {
+				e.preventDefault();
+				turn(k.shiftKey ? -1 : 1);
 			}
 		});
 		p.on('wheel', (e) => {
@@ -153,6 +167,7 @@
 			}
 		});
 		p.on('destroy', () => {
+			for (const uid of [...turns.keys()]) send(uid);
 			pswp = null;
 			root = null;
 			info = false;
@@ -230,6 +245,84 @@
 		pswp.refreshSlideContent(index);
 	}
 
+	// ---- Turning --------------------------------------------------------------
+	// A press turns the picture on screen at once; presses in a row add up, and the PC is asked
+	// once they stop, for the total. Its answer (the turned file's new preview) then takes over.
+
+	/** Per item being turned: degrees shown on screen (relative to its slide as loaded), and
+	 * quarter turns not sent yet. */
+	type Turn = { it: ItemSummary; shown: number; queued: number; busy: boolean; timer?: ReturnType<typeof setTimeout> };
+	const turns = new Map<string, Turn>();
+
+	function turn(by: 1 | -1) {
+		const it = current;
+		if (!it || !canRotate(it)) return;
+		let t = turns.get(it.uid);
+		if (!t) turns.set(it.uid, (t = { it, shown: 0, queued: 0, busy: false }));
+		t.shown += 90 * by;
+		t.queued += by;
+		paint(it.uid, true);
+		clearTimeout(t.timer);
+		t.timer = setTimeout(() => send(it.uid), 700);
+	}
+
+	/** The slide's picture element for `uid`, when it's loaded. */
+	function pictureOf(uid: string) {
+		for (const h of pswp?.mainScroll.itemHolders ?? []) {
+			if (h.slide?.data.uid === uid) return { el: h.slide.content?.element as HTMLElement | undefined, index: h.slide.index };
+		}
+		return null;
+	}
+
+	/** Shows an item's turn on screen, fitted to it. */
+	function paint(uid: string, animate: boolean) {
+		const el = pictureOf(uid)?.el;
+		if (!el || !pswp) return;
+		const shown = turns.get(uid)?.shown ?? 0;
+		const odd = Math.abs(shown / 90) % 2 === 1;
+		const { x, y } = pswp.viewportSize;
+		const s = odd ? Math.min(x / el.offsetHeight, y / el.offsetWidth) : 1;
+		el.style.transition = animate ? 'transform 220ms var(--ease-standard, ease)' : 'none';
+		el.style.transform = shown % 360 ? `rotate(${shown}deg) scale(${s})` : '';
+	}
+
+	async function send(uid: string) {
+		const t = turns.get(uid);
+		if (!t || t.busy) return;
+		clearTimeout(t.timer);
+		const q = ((t.queued % 4) + 4) % 4;
+		if (q === 0) {
+			// Round to where it started: nothing to change.
+			turns.delete(uid);
+			paint(uid, false);
+			return;
+		}
+		t.busy = true;
+		t.queued -= q;
+		try {
+			t.it = await rotate(t.it, q * 90);
+			// The new picture, fetched before it replaces the turned old one (no flash).
+			if (t.it.kind === 'image') {
+				const img = new Image();
+				img.src = imageSrc(t.it);
+				await img.decode().catch(() => {});
+			}
+			t.shown -= q * 90;
+			const p = pictureOf(uid);
+			if (p) pswp?.refreshSlideContent(p.index);
+			paint(uid, false);
+		} catch (e) {
+			report(e);
+			t.shown = 0;
+			t.queued = 0;
+			paint(uid, true);
+		} finally {
+			t.busy = false;
+		}
+		if (t.queued) send(uid);
+		else if (t.shown % 360 === 0) turns.delete(uid);
+	}
+
 	const portal = (target: HTMLElement) => (node: HTMLElement) => {
 		target.append(node);
 		return () => node.remove();
@@ -253,7 +346,15 @@
 			</button>
 			<button type="button" class="icon-btn" aria-label="Share" onclick={() => (shareOpen = true)}><Icon name="share" /></button>
 			<button type="button" class="icon-btn" aria-label="Add to album" onclick={() => (albumOpen = true)}><Icon name="image-plus" /></button>
-			<a class="icon-btn" href={originalUrl(current.uid, true)} download aria-label="Download original"><Icon name="download" /></a>
+			{#if canRotate(current)}
+				<button type="button" class="icon-btn max-xs:hidden" aria-label="Rotate left" title="Rotate left (Shift+R)" onclick={() => turn(-1)}>
+					<Icon name="rotate-ccw" />
+				</button>
+				<button type="button" class="icon-btn" aria-label="Rotate right" title="Rotate right (R)" onclick={() => turn(1)}>
+					<Icon name="rotate-cw" />
+				</button>
+			{/if}
+			<a class="icon-btn" href={originalUrl(current.uid, true, current.thumb_v)} download aria-label="Download original"><Icon name="download" /></a>
 			{#if current.kind === 'image' && WEB_IMAGES.includes(current.mime) && !originals.has(current.uid)}
 				<button type="button" class="icon-btn max-xs:hidden" aria-label="Show the original" title="Show the original" onclick={original}>
 					<Icon name="expand" />

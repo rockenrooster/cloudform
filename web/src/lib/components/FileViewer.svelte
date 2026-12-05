@@ -19,7 +19,7 @@
 	const cur = $derived(index >= 0 ? files[index] : undefined);
 	const size = previewSize();
 
-	const src = (f: ViewFile) => (f.uid ? previewUrl(f.uid, size) : fileThumbUrl(libraryId, f.path, f.modified_at, size));
+	const src = (f: ViewFile) => (f.uid ? previewUrl(f.uid, size, f.modified_at) : fileThumbUrl(libraryId, f.path, f.modified_at, size));
 
 	export function open(i: number) {
 		opener = document.activeElement;

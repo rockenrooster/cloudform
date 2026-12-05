@@ -315,6 +315,18 @@ impl Core {
         self.client()?.trash(uids, true).await
     }
 
+    /// Turns a photo or video on the PC `degrees` clockwise (it keeps its dates), and puts the
+    /// item as it is now (a new thumbnail version, its new shape) in the local listing.
+    pub async fn rotate(&self, uid: &str, degrees: i32) -> Result<ItemSummary> {
+        let op: String = rand::random::<[u8; 16]>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let it = self.client()?.rotate(uid, degrees, &op).await?;
+        self.store.put_items(std::slice::from_ref(&it))?;
+        Ok(it)
+    }
+
     pub async fn set_favorite(&self, uid: &str, on: bool) -> Result<()> {
         self.store.set_favorite_local(uid, on)?;
         let r = self.client()?.set_favorite(uid, on).await;

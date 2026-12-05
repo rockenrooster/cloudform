@@ -109,8 +109,8 @@
     if (it.kind === 'video') {
       const v = document.createElement('video');
       v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.autoplay = true;
-      v.poster = base + '/p/' + it.uid + '?size=1080';
-      v.src = base + '/o/' + it.uid;
+      v.poster = base + '/p/' + it.uid + '?size=1080&v=' + it.thumb_v;
+      v.src = base + '/o/' + it.uid + '?v=' + it.thumb_v;
       v.onerror = () => {
         const n = document.createElement('div');
         n.className = 'note';
@@ -124,12 +124,12 @@
       if (it.thumbhash) { try { img.src = decodeHash(b64bytes(it.thumbhash)); } catch (_) {} }
       const full = new Image();
       full.onload = () => { if (items[cur] === it) img.src = full.src; };
-      full.src = base + '/p/' + it.uid + '?size=' + previewSize();
+      full.src = base + '/p/' + it.uid + '?size=' + previewSize() + '&v=' + it.thumb_v;
       stage.appendChild(img);
       // Warm the neighbours.
-      [cur + 1, cur - 1].forEach((n) => { const o = items[(n + items.length) % items.length]; if (o.kind !== 'video') new Image().src = base + '/p/' + o.uid + '?size=' + previewSize(); });
+      [cur + 1, cur - 1].forEach((n) => { const o = items[(n + items.length) % items.length]; if (o.kind !== 'video') new Image().src = base + '/p/' + o.uid + '?size=' + previewSize() + '&v=' + o.thumb_v; });
     }
-    if (dl) dl.href = base + '/o/' + it.uid + '?download=1';
+    if (dl) dl.href = base + '/o/' + it.uid + '?download=1&v=' + it.thumb_v;
     wake();
   }
   function open(i) {

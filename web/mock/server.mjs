@@ -328,7 +328,8 @@ const userInfo = (u) => ({
 	passkeys: passkeys.filter((p) => p.user === u.id).length,
 	recovery_codes_left: u.recovery_codes_left,
 	share_albums: !!u.share_albums,
-	share_albums_edit: !!u.share_albums_edit
+	share_albums_edit: !!u.share_albums_edit,
+	can_edit_photos: !!u.can_edit_photos
 });
 const libsFor = (u) => libraries.filter((l) => u.library_ids.includes(l.id)).map((l) => ({ ...l, path: u.is_admin ? l.path : null, item_count: [...items.values()].filter((it) => it.library_id === l.id).length }));
 const meFor = (u) => ({ user: userInfo(u), home: !AWAY, libraries: libsFor(u), server_name: settings.server_name, version: VERSION });
@@ -640,7 +641,7 @@ on('POST', `${A}/admin/users`, ({ u, body }) => {
 on('PATCH', `${A}/admin/users/(\\d+)`, ({ u, m, body }) => {
 	need(u, true);
 	const x = users.find((y) => y.id === Number(m[1])) ?? fail(404, 'not_found', 'No such user.');
-	for (const k of ['display_name', 'password', 'is_admin', 'disabled', 'library_ids', 'share_albums', 'share_albums_edit']) if (body[k] != null) x[k] = body[k];
+	for (const k of ['display_name', 'password', 'is_admin', 'disabled', 'library_ids', 'share_albums', 'share_albums_edit', 'can_edit_photos']) if (body[k] != null) x[k] = body[k];
 	if (body.reset_mfa) Object.assign(x, { has_totp: false, recovery_codes_left: 0 });
 	return adminUser(x);
 });
@@ -799,6 +800,22 @@ on('DELETE', `${A}/favorites/([^/]+)`, ({ u, m }) => {
 	need(u);
 	const it = items.get(m[1]);
 	if (it) it.favorite = false;
+});
+// Turning: a new version, and the shape swapped for a quarter turn (the mock's pictures don't turn).
+const turnedOps = new Set();
+on('POST', `${A}/items/([^/]+)/rotate`, ({ u, m, body }) => {
+	need(u);
+	if (!u.is_admin && !u.can_edit_photos) fail(403, 'forbidden', "Your account can't change photos. An admin can allow it under Settings → Users.");
+	const it = items.get(m[1]) ?? fail(404, 'not_found', "That photo isn't there anymore.");
+	if (!['image/jpeg', 'image/heic', 'video/mp4'].includes(it.mime)) fail(422, 'unsupported', 'Only JPEG, HEIC and AVIF photos and MP4 or MOV videos can be turned.');
+	const deg = (((body?.degrees ?? 0) % 360) + 360) % 360;
+	if (![90, 180, 270].includes(deg)) fail(400, 'bad_request', 'Turn it by 90, 180 or 270 degrees.');
+	if (!body.op || !turnedOps.has(body.op)) {
+		turnedOps.add(body.op);
+		if (deg !== 180) [it.width, it.height] = [it.height, it.width];
+		it.thumb_v += 1;
+	}
+	return pub(it);
 });
 
 // Albums

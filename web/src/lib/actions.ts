@@ -3,7 +3,7 @@ import { invalidateAll } from '$app/navigation';
 import { page } from '$app/state';
 import { api } from '#lib/api.ts';
 import { plural } from '#lib/format.ts';
-import { confirmDialog, favs, isFav, report, toast } from '#lib/state.svelte.ts';
+import { confirmDialog, favs, isFav, noteEdited, report, toast } from '#lib/state.svelte.ts';
 import type { ItemSummary } from '#lib/types.ts';
 
 /** Runs `fn` over `items` with at most `n` in flight; returns the errors. */
@@ -37,6 +37,40 @@ export async function setFavorite(items: ItemSummary[], on: boolean) {
 		}
 	});
 	if (errors.length) report(errors[0]);
+}
+
+// ---- Turning photos the right way up ----
+
+/** Kinds of file that turn without being re-encoded (EXIF Orientation, HEIF `irot`, a track's matrix). */
+const ROTATABLE = ['image/jpeg', 'image/heic', 'image/heif', 'image/avif', 'video/mp4', 'video/quicktime', 'video/3gpp'];
+
+/** This account may edit photos: admins, and accounts an admin let. */
+export const canEditPhotos = () => !!(page.data.me?.user.is_admin || page.data.me?.user.can_edit_photos);
+
+/** Can this one be turned here (its kind, its folder, this account)? */
+export const canRotate = (it: ItemSummary) => ROTATABLE.includes(it.mime) && isWritable(it.library_id) && canEditPhotos();
+
+const newOp = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+
+/** Turns one item on the PC; the item as it is now, which every grid and viewer then shows. */
+export async function rotate(it: ItemSummary, degrees: number) {
+	const now = await api.rotate(it.uid, degrees, newOp());
+	noteEdited(it, now);
+	return now;
+}
+
+/** Turns the picked items `degrees` clockwise (those that can be), two at a time. */
+export async function rotateItems(items: ItemSummary[], degrees: number) {
+	const can = items.filter(canRotate);
+	if (!can.length) {
+		toast("These can't be turned here: only JPEG, HEIC and AVIF photos and MP4 or MOV videos in folders Cloudform can change.", { kind: 'error' });
+		return;
+	}
+	const errors = await pool(can, 2, (it) => rotate(it, degrees));
+	const done = can.length - errors.length;
+	const skipped = items.length - can.length;
+	if (errors.length) report(errors[0]);
+	if (done) toast(`Turned ${plural(done, 'item')}${skipped ? `. ${plural(skipped, 'item')} can't be turned here.` : '.'}`);
 }
 
 /** Starts one browser download per URL. */

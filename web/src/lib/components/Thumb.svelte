@@ -2,6 +2,7 @@
 	// Square thumbnail over its thumbhash, so a cell is never an empty grey box.
 	import { thumbUrl } from '#lib/api.ts';
 	import { placeholder } from '#lib/format.ts';
+	import { editedNow } from '#lib/state.svelte.ts';
 
 	let {
 		uid,
@@ -16,13 +17,15 @@
 	$effect.pre(() => {
 		if (load) started = true;
 	});
-	const ph = $derived(placeholder(hash));
+	// Turned here since its page loaded: the new thumbnail and placeholder.
+	const now = $derived(editedNow(uid, v));
+	const ph = $derived(placeholder(now ? now.thumbhash : hash));
 </script>
 
 <span class="thumb {klass}" style:background-image={ph ? `url(${ph})` : undefined}>
 	{#if started}
 		<img
-			src={thumbUrl(uid, v)}
+			src={thumbUrl(uid, now?.thumb_v ?? v)}
 			alt=""
 			decoding="async"
 			draggable="false"

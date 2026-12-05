@@ -91,7 +91,7 @@ pub fn gps_patches_from<R: Read + Seek>(f: &mut R) -> Result<Vec<Patch>> {
     Ok(patches)
 }
 
-fn read_head<R: Read>(f: &mut R) -> Result<Vec<u8>> {
+pub(crate) fn read_head<R: Read>(f: &mut R) -> Result<Vec<u8>> {
     let mut head = Vec::with_capacity(12);
     f.by_ref().take(12).read_to_end(&mut head)?;
     Ok(head)
@@ -221,13 +221,13 @@ pub(crate) fn is_bmff(path: &Path) -> Result<bool> {
     Ok(is_bmff_head(&read_head(&mut File::open(path)?)?))
 }
 
-fn is_bmff_head(head: &[u8]) -> bool {
+pub(crate) fn is_bmff_head(head: &[u8]) -> bool {
     head.get(4..8)
         .is_some_and(|t| matches!(t, b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"))
 }
 
 /// Top-level boxes, read by seeking: (type, payload offset, payload length).
-fn top_boxes<R: Read + Seek>(f: &mut R) -> Result<Vec<([u8; 4], u64, u64)>> {
+pub(crate) fn top_boxes<R: Read + Seek>(f: &mut R) -> Result<Vec<([u8; 4], u64, u64)>> {
     let len = f.seek(SeekFrom::End(0))?;
     let (mut pos, mut out) = (0, Vec::new());
     while pos + 8 <= len {
@@ -254,7 +254,7 @@ fn top_boxes<R: Read + Seek>(f: &mut R) -> Result<Vec<([u8; 4], u64, u64)>> {
     Ok(out)
 }
 
-fn read_at<R: Read + Seek>(f: &mut R, offset: u64, len: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_at<R: Read + Seek>(f: &mut R, offset: u64, len: u64) -> Result<Vec<u8>> {
     ensure!(len <= MAX_BOX, "metadata box too large");
     let mut buf = vec![0; len as usize];
     f.seek(SeekFrom::Start(offset))?;
@@ -262,15 +262,15 @@ fn read_at<R: Read + Seek>(f: &mut R, offset: u64, len: u64) -> Result<Vec<u8>> 
     Ok(buf)
 }
 
-struct Bx {
-    kind: [u8; 4],
+pub(crate) struct Bx {
+    pub(crate) kind: [u8; 4],
     /// Offset of the box header.
-    at: usize,
-    body: Range<usize>,
+    pub(crate) at: usize,
+    pub(crate) body: Range<usize>,
 }
 
 /// Child boxes of `b[range]`; all offsets index `b`.
-fn boxes(b: &[u8], range: Range<usize>) -> impl Iterator<Item = Bx> + '_ {
+pub(crate) fn boxes(b: &[u8], range: Range<usize>) -> impl Iterator<Item = Bx> + '_ {
     let end = range.end.min(b.len());
     let mut pos = range.start;
     std::iter::from_fn(move || {
@@ -299,25 +299,25 @@ fn boxes(b: &[u8], range: Range<usize>) -> impl Iterator<Item = Bx> + '_ {
     })
 }
 
-fn find_box(b: &[u8], range: Range<usize>, kind: &[u8; 4]) -> Option<Range<usize>> {
+pub(crate) fn find_box(b: &[u8], range: Range<usize>, kind: &[u8; 4]) -> Option<Range<usize>> {
     boxes(b, range).find(|x| &x.kind == kind).map(|x| x.body)
 }
 
 /// Big-endian reader over `b[p..]`.
-struct Cur<'a> {
-    b: &'a [u8],
-    p: usize,
+pub(crate) struct Cur<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) p: usize,
 }
 
 impl<'a> Cur<'a> {
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
         let s = self.b.get(self.p..self.p.checked_add(n)?)?;
         self.p += n;
         Some(s)
     }
 
     /// `n` (0..=8) bytes as an unsigned integer; `n == 0` reads nothing and gives 0.
-    fn uint(&mut self, n: usize) -> Option<u64> {
+    pub(crate) fn uint(&mut self, n: usize) -> Option<u64> {
         Some(
             self.bytes(n)?
                 .iter()
@@ -343,6 +343,11 @@ pub(crate) fn heif_layout(path: &Path) -> Result<HeifLayout> {
         .find(|b| &b.0 == b"meta")
         .context("no HEIF meta box")?;
     parse_meta(&read_at(&mut f, off, len)?).context("unreadable HEIF meta box")
+}
+
+/// [`heif_layout`] of a `meta` box payload already read.
+pub(crate) fn heif_layout_of(m: &[u8]) -> Option<HeifLayout> {
+    parse_meta(m)
 }
 
 /// A top-level HEIF `meta` box payload (FullBox: starts with version + flags).
@@ -420,7 +425,7 @@ fn parse_meta(m: &[u8]) -> Option<HeifLayout> {
 }
 
 /// The `Exif` item's data when stored as one extent in the file (`iinf` + `iloc`).
-fn exif_extent(m: &[u8], body: Range<usize>) -> Option<(u64, u64)> {
+pub(crate) fn exif_extent(m: &[u8], body: Range<usize>) -> Option<(u64, u64)> {
     let iinf = find_box(m, body.clone(), b"iinf")?;
     let skip = if *m.get(iinf.start)? == 0 { 6 } else { 8 };
     let id = boxes(m, iinf.start + skip..iinf.end)

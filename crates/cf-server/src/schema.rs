@@ -374,6 +374,19 @@ CREATE INDEX cast_keys_device ON cast_keys(device_id);
 ALTER TABLE users ADD COLUMN share_albums INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN share_albums_edit INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Accounts an admin lets edit photos (turn them the right way up); admins always may.
+ALTER TABLE users ADD COLUMN can_edit_photos INTEGER NOT NULL DEFAULT 0;
+
+-- Files Cloudform changed (photos turned): each version's hash, with the hash the file had before
+-- Cloudform first changed it. Backups, Free up space and the nightly self-check count every
+-- version as the same photo.
+CREATE TABLE edited_versions (
+  hash TEXT PRIMARY KEY,
+  original TEXT NOT NULL
+);
+CREATE INDEX edited_versions_original ON edited_versions(original);
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

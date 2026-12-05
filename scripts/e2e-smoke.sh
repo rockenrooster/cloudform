@@ -859,6 +859,27 @@ PHOTO privphone3 IMG_20261111_100000.jpg
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone3" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's phone should unlock the group by itself"
 P3=$(find "$WORK/inlaws" -name "IMG_20261111_100000.jpg" | head -1); [[ -n "$P3" ]] && SEALED "$P3" || fail "and its backup lands encrypted"
 GSTATE | J "assert d['unlocked'] and d['waiting']==[], d" || fail "a member's phone unlocks the group (and every member has a way in)"
+# A member allowed to edit turns an encrypted photo: opened, turned and sealed again whole; it stays
+# encrypted, keeps its date, opens turned, and counts as the photo the phone sent.
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d '{"can_edit_photos":true}' >/dev/null || fail "let kid edit photos"
+PHOTO privphone4 IMG_20261112_100000.jpg
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone4" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup of a photo to turn"
+P4=$(find "$WORK/inlaws" -name "IMG_20261112_100000.jpg" | head -1); [[ -n "$P4" ]] && SEALED "$P4" || fail "the photo to turn lands encrypted"
+P4REL=$(python -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep,'/'))" "$P4" "$WORK/inlaws" | tr -d '\r')
+P4UID=""
+for _ in $(seq 1 20); do
+  P4UID=$(curl -sf "${K[@]}" "$S/api/v1/folders?library_id=$ILIB&dir=${P4REL%/*}" | J "print(([i['uid'] for i in d['items'] if i['path']=='$P4REL']+[''])[0])" | tr -d '\r')
+  [[ -n "$P4UID" ]] && break; sleep 0.5
+done
+MT4=$(python -c "import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)" "$P4" | tr -d '\r')
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$P4UID/rotate" -d '{"degrees":90,"op":"e2e-turn-sealed"}' >/dev/null || fail "a member turns an encrypted photo"
+SEALED "$P4" || fail "a turned encrypted photo stays encrypted"
+curl -sf "${K[@]}" "$S/api/v1/media/$P4UID/original?v=2" -o "$WORK/turned-sealed.jpg" || fail "open the turned encrypted photo"
+[[ $(python -c "import sys; from PIL import Image; print(Image.open(sys.argv[1]).getexif().get(0x0112, 1))" "$WORK/turned-sealed.jpg" | tr -d '\r') == 6 ]] \
+  || fail "the encrypted photo opens turned"
+python -c "import os,sys; m=os.stat(sys.argv[1]).st_mtime_ns; t=int(sys.argv[2]); assert m//10**9==t//10**9 and m!=t, (m,t)" "$P4" "$MT4" || fail "a turned encrypted photo keeps its date"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" verify "$WORK/privphone4/DCIM/IMG_20261112_100000.jpg" | grep -q "safe to delete" \
+  || fail "Free up space counts the turned encrypted photo as the one the phone sent"
 # Turning it off decrypts every file back to exactly what the phone sent.
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/groups/$PGID/decrypt") == 202 ]] || fail "turn off encryption"
 for _ in $(seq 1 60); do ALL plain && break; sleep 0.5; done
@@ -1044,4 +1065,57 @@ for _ in $(seq 1 20); do [[ $(mt "$UNDATED") == $(mt "$WORK/undated/DCIM/holiday
 for _ in $(seq 1 20); do [[ $(in_june_2019) == 1 ]] && break; sleep 0.5; done
 [[ $(in_june_2019) == 1 ]] || fail "the timeline moves a repaired photo back to its own day"
 pass "photos backed up with their arrival time get the phone's date back when the server starts"
+# Turning photos the right way up: admins, and accounts an admin lets, on anything they see. Nothing
+# is re-encoded; the file keeps its id, its dates (to the second) and its place in backups, Free up
+# space and the self-check.
+item_of() { curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=$(dirname "$1")" | J "print(json.dumps([i for i in d['items'] if i['path']=='$1'][0]))"; }
+orientation() { python -c "import sys; from PIL import Image; print(Image.open(sys.argv[1]).getexif().get(0x0112, 1))" "$1" | tr -d '\r'; }
+ROT=2025/IMG_20251223_170700.jpg   # no EXIF at all: it gets some
+RPATH="$WORK/lib/Media/$ROT"
+read -r RUID W0 H0 TV0 < <(item_of "$ROT" | J "print(d['uid'], d['width'], d['height'], d['thumb_v'])" | tr -d '\r')
+MT0=$(python -c "import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)" "$RPATH" | tr -d '\r')
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d '{"can_edit_photos":false}' | J "assert not d['user']['can_edit_photos'], d" || fail "stop kid editing photos"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$RUID/rotate" -d '{"degrees":90}') == 403 ]] \
+  || fail "an account without Can edit photos turned a photo"
+R=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$RUID/rotate" -d '{"degrees":90,"op":"e2e-turn-1"}') || fail "turn a photo"
+echo "$R" | J "assert d['uid']=='$RUID' and (d['width'],d['height'])==($H0,$W0) and d['thumb_v']!=$TV0, d" || fail "a turned photo's shape and version: $R"
+R=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$RUID/rotate" -d '{"degrees":90,"op":"e2e-turn-1"}')
+echo "$R" | J "assert (d['width'],d['height'])==($H0,$W0), d" || fail "the same turn sent again turned it twice: $R"
+[[ $(orientation "$RPATH") == 6 ]] || fail "the turned file says it's turned right"
+python -c "import os,sys; m=os.stat(sys.argv[1]).st_mtime_ns; t=int(sys.argv[2]); assert m//10**9==t//10**9 and m!=t, (m,t)" "$RPATH" "$MT0" \
+  || fail "the turned file keeps its date to the second (its millisecond moves, for backup programs)"
+TV1=$(echo "$R" | J "print(d['thumb_v'])" | tr -d '\r')
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/media/$RUID/thumb?v=$TV1") == 200 ]] || fail "the turned photo's thumbnail"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/media/$RUID/preview?size=1080&v=$TV1") == 200 ]] || fail "the turned photo's preview"
+R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
+echo "$R" | J "assert not any('IMG_20251223_170700' in x for x in d['damaged']), d" || fail "the self-check calls a turned photo damaged: $R"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" verify "$WORK/phone/DCIM/Camera/IMG_20251223_170700.jpg" | grep -q "safe to delete" \
+  || fail "Free up space must count the turned photo as the one the phone sent"
+mkdir -p "$WORK/kidphone2/DCIM"; cp "$WORK/phone/DCIM/Camera/IMG_20251223_170700.jpg" "$WORK/kidphone2/DCIM/"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone2" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 0, already there 1," || fail "another phone's copy of a turned photo must match it, not land beside it: $OUT"
+pass "turning a photo: in place, its date kept, counted as the same photo by backups, Free up space and the self-check"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d '{"can_edit_photos":true}' | J "assert d['user']['can_edit_photos'], d" || fail "let kid edit photos"
+R=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$RUID/rotate" -d '{"degrees":-90,"op":"e2e-turn-2"}') || fail "kid turns the owner's photo back"
+echo "$R" | J "assert (d['width'],d['height'])==($W0,$H0), d" || fail "turned back: $R"
+[[ $(orientation "$RPATH") == 1 ]] || fail "turned back upright"
+ROT2=2024/IMG_20250902_140400.jpg   # EXIF with a date but no Orientation: it gets one, the date stays
+RUID2=$(item_of "$ROT2" | J "print(d['uid'])" | tr -d '\r')
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$RUID2/rotate" -d '{"degrees":180,"op":"e2e-turn-3"}' >/dev/null || fail "turn a photo upside down"
+python -c "import sys; from PIL import Image; e=Image.open(sys.argv[1]).getexif(); assert e.get(0x0112)==3 and e.get_ifd(0x8769).get(0x9003)=='2024:09:02 12:00:00', dict(e)" "$WORK/lib/Media/$ROT2" \
+  || fail "a photo's EXIF keeps its date when it's turned"
+VPATH=$(curl -sf "${C[@]}" "$S/api/v1/items/$V" | J "print(d['item']['path'])" | tr -d '\r')
+R=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$V/rotate" -d '{"degrees":90,"op":"e2e-turn-4"}') || fail "turn a video"
+echo "$R" | J "assert d['width'] < d['height'], d" || fail "a turned video's shape: $R"
+[[ $(ffprobe -v error -select_streams v:0 -show_entries stream_side_data=rotation -of csv=p=0 "$WORK/lib/Media/$VPATH" | tr -d '\r') == -90 ]] \
+  || fail "the video's track turned a quarter clockwise"
+python -c "from PIL import Image; import sys; Image.new('RGB',(40,30),'red').save(sys.argv[1])" "$WORK/lib/Media/2026/flag.png"
+PUID=""
+for _ in $(seq 1 20); do
+  PUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print(([i['uid'] for i in d['items'] if i['path']=='2026/flag.png']+[''])[0])" | tr -d '\r')
+  [[ -n "$PUID" ]] && break; sleep 0.5
+done
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/items/$PUID/rotate" -d '{"degrees":90}') == 422 ]] && grep -q unsupported "$WORK/out.json" \
+  || fail "a PNG can't be turned without re-encoding it, and says so: $(cat "$WORK/out.json")"
+pass "turning: accounts an admin lets, EXIF kept, videos' tracks, and kinds that would need re-encoding refused"
 echo "All e2e checks passed."

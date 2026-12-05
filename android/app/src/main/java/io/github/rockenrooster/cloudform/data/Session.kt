@@ -54,6 +54,8 @@ class Settings(context: Context) {
             Words.current = Words(v)
         }
     var deviceId by long("device_id", 0)
+    /** This phone's account may edit photos (turn them): an admin, or one an admin let. From each heartbeat. */
+    var canEditPhotos by bool("can_edit_photos", false)
     var onboarded by bool("onboarded", false)
     var signedOutReason by string("signed_out_reason", "")
 

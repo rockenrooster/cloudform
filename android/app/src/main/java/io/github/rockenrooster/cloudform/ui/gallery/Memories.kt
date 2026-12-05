@@ -82,7 +82,7 @@ private fun MemoryCard(m: Memory, server: String, modifier: Modifier, wide: Bool
     ) {
         // The wide card is a screen across: the viewer's preview size, not the grid's thumbnail.
         AsyncImage(
-            if (wide) previewUrl(server, cover.uid, "1080") else thumbRequest(ctx, server, cover, 384),
+            if (wide) previewUrl(server, cover.uid, "1080", cover.thumbV) else thumbRequest(ctx, server, cover, 384),
             null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
         )
         // Dark at the foot so the white title reads on any photo.

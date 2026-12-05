@@ -499,6 +499,24 @@ impl Client {
             .await
     }
 
+    /// Turns a photo or video on the PC `degrees` clockwise; the item as it is now. `op` is new for
+    /// each turn, so a copy of this request sent again (failing over) doesn't turn it twice. A big
+    /// video is read whole on the PC to check it, so this can take a while.
+    pub async fn rotate(&self, uid: &str, degrees: i32, op: &str) -> Result<ItemSummary> {
+        let path = format!("/api/v1/items/{}/rotate", url_escape(uid));
+        let body = RotateRequest {
+            degrees,
+            op: Some(op.to_string()),
+        };
+        self.call(
+            Method::POST,
+            &path,
+            Payload::Json(serde_json::to_value(body)?),
+            Duration::from_secs(600),
+        )
+        .await
+    }
+
     pub async fn set_favorite(&self, uid: &str, on: bool) -> Result<()> {
         let m = if on { Method::PUT } else { Method::DELETE };
         let path = format!("/api/v1/favorites/{}", url_escape(uid));

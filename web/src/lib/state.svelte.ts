@@ -2,6 +2,7 @@
 import { goto } from '$app/navigation';
 import { isRedirect } from '@sveltejs/kit';
 import { SvelteMap } from 'svelte/reactivity';
+import type { ItemSummary } from '#lib/types.ts';
 
 /** Fed by api.ts: `stale` flips when the server answers with a new X-Cloudform-Version. */
 export const net = $state({ offline: false, version: '', stale: false });
@@ -72,6 +73,26 @@ export function promptDialog(o: Omit<Ask, 'resolve'> & { input: NonNullable<Ask[
 
 export const favs = new SvelteMap<string, boolean>();
 export const isFav = (it: { uid: string; favorite: boolean }) => favs.get(it.uid) ?? it.favorite;
+
+// ---- Edited items: as the server gave them back (turned), until the pages load them again ----
+
+/** `now`: the item as the server gave it back; `was`: its version on the pages when that happened. */
+export const edited = new SvelteMap<string, { now: ItemSummary; was: number }>();
+/** The item edited here as it is now, while its page still has it as it was (a page loaded since
+ * has the server's word, which may be newer: turned again elsewhere). */
+export const editedNow = (uid: string, v: number | null | undefined) => {
+	const e = edited.get(uid);
+	return e && e.was === v ? e.now : undefined;
+};
+export const latest = (it: ItemSummary): ItemSummary => {
+	const now = editedNow(it.uid, it.thumb_v);
+	return now ? { ...it, ...now, favorite: it.favorite } : it;
+};
+/** Notes an item the server just changed (`before`: as it was shown). */
+export function noteEdited(before: ItemSummary, now: ItemSummary) {
+	const was = edited.get(before.uid)?.was ?? before.thumb_v;
+	edited.set(now.uid, { now, was });
+}
 
 // ---- Preferences ----------------------------------------------------------
 
