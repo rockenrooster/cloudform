@@ -49,6 +49,8 @@ data class BackupFacts(
     val everBackedUp: Boolean,
     /** "2 minutes ago": when the phone was last fully backed up. */
     val checked: String,
+    /** Android lets the app see only photos the user picked ("Select photos"): new ones never back up. */
+    val partial: Boolean = false,
 )
 
 /** The one ladder that says what the backup is doing (unit-tested branch by branch). */
@@ -76,6 +78,11 @@ fun headlineOf(f: BackupFacts, w: Words): BackupHeadline {
             },
         )
         f.running -> BackupHeadline(BackupHeadline.Icon.Syncing, "Checking for new photos", "Looking through your chosen folders.", BackupHeadline.Tone.Busy)
+        f.partial -> BackupHeadline(
+            BackupHeadline.Icon.NoAccess, "Only photos you picked back up",
+            "Android lets Cloudform see only the photos you chose, so new ones don't back up. Allow all photos and videos.",
+            BackupHeadline.Tone.Problem,
+        )
         f.pausedReason.isNotEmpty() -> BackupHeadline(BackupHeadline.Icon.Paused, "Paused by ${w.pc}", f.pausedReason, BackupHeadline.Tone.Problem)
         f.sinceRun > STALL_MS -> BackupHeadline(
             BackupHeadline.Icon.Battery, "Backups have stalled",

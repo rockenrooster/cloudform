@@ -66,6 +66,10 @@ class Settings(context: Context) {
     /** The safety-net check between the instant triggers (new photo, Wi-Fi back), in minutes (15 at least). */
     var backupEveryMinutes by int("backup_every", 120)
     var mediaGenerations by stringSet("media_gen", emptySet()) // "volume|version|generation"
+    /** The photo access the last scan had (MediaAccess's name): seeing all photos after less starts the scan over. */
+    var mediaAccess by string("media_access", "")
+    /** When the phone last said only picked photos back up. */
+    var partialWarnedAt by long("partial_warned", 0)
     var lastBackupAt by long("last_backup_at", 0)
     var lastRunAt by long("last_run_at", 0)
     var pausedReason by string("paused_reason", "")

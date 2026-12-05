@@ -435,6 +435,19 @@ fn check_libraries(
                 name(*l)
             )));
         }
+        // Its files would be left as they are while the group says "Encrypted".
+        let writable: bool = c
+            .query_row("SELECT writable FROM libraries WHERE id = ?1", [l], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(true);
+        if state != 0 && !writable {
+            return Err(AppError::bad(format!(
+                "\"{}\" is read-only, so its files can't be encrypted. Make it writable under Libraries first.",
+                name(*l)
+            )));
+        }
         let other: Option<(String, i64)> = c
             .query_row(
                 "SELECT g.name, g.private FROM user_groups g JOIN group_libraries gl ON gl.group_id = g.id

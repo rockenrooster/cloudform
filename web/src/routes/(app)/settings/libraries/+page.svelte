@@ -112,7 +112,11 @@
 							<a class="badge badge-primary" href="/settings/groups" title="Only this group's members see it">
 								<Icon name="shield" size={12} />{grp?.name ?? 'A group'} only
 							</a>
-							{#if grp?.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
+							{#if grp?.crypt && (!l.writable || !l.online)}
+								<span class="badge badge-warn" title={l.writable ? 'Its files are encrypted once it is connected again' : 'Make it writable so its files can be encrypted'}
+									><Icon name="lock" size={12} /> Not encrypted yet</span
+								>
+							{:else if grp?.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
 						{/each}
 					</p>
 					<p class="truncate font-code text-caption text-muted" title={l.path ?? ''}>{l.path}</p>

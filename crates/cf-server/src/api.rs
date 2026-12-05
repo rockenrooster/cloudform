@@ -373,18 +373,39 @@ async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std:
             )));
         }
     }
+    for (what, dir) in own_folders(app) {
+        let d = crate::fsutil::resolved(&dir);
+        if p.starts_with(&d) || d.starts_with(&p) {
+            return Err(AppError::bad(format!(
+                "That folder holds the folder Cloudform keeps its {what} in ({}), which everyone who sees the library could then download. Move them first (Settings → Backups, or Thumbnails for the cache), or pick another folder.",
+                d.display()
+            )));
+        }
+    }
     if std::fs::read_dir(&p).is_err() {
         return Err(AppError::bad(grant_fix(&p, nl.writable)));
     }
     Ok(p)
 }
 
-fn strip_verbatim(p: std::path::PathBuf) -> std::path::PathBuf {
-    let s = p.to_string_lossy();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => std::path::PathBuf::from(rest),
-        _ => p,
+use crate::fsutil::strip_verbatim;
+
+/// Folders Cloudform keeps its own copies in, when set outside its data folder: the nightly state
+/// snapshots (account secrets, link addresses) and the cache. Never inside a library, where Files
+/// would let anyone who sees it download them.
+fn own_folders(app: &App) -> Vec<(&'static str, std::path::PathBuf)> {
+    let s = app.settings();
+    let mut out = vec![("state snapshots", crate::tasks::snapshot_dir(app))];
+    if let Some(d) = s
+        .thumbs
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        out.push(("cache", std::path::PathBuf::from(d)));
     }
+    out
 }
 
 /// What to run (as administrator) so the service may use a folder. cloudform.exe isn't on PATH, so
@@ -1403,6 +1424,20 @@ async fn patch_library(
             lib.write_marker(&app.server_id)
                 .map_err(|_| AppError::bad(grant_fix(&lib.path, true)))?;
         }
+        // An encrypted group's folder stays writable: files copied in later are encrypted at the
+        // next rescan, which a read-only folder would never allow.
+        if !w
+            && lib.writable
+            && app
+                .state
+                .read(move |c| crate::private::group_of_library(c, id))
+                .await?
+                .is_some()
+        {
+            return Err(AppError::bad(
+                "This folder's group is encrypted, so it stays writable: new files in it are encrypted only while Cloudform can write there.",
+            ));
+        }
         lib.writable = w;
     }
     let l2 = lib.clone();
@@ -2011,6 +2046,38 @@ async fn put_settings(
             && std::fs::remove_file(&probe).is_ok();
         if !ok {
             return Err(AppError::bad(grant_fix(&p, true)));
+        }
+        let libs = app.state.read(library::all).await?;
+        if let Some(l) = crate::fsutil::overlapping(&libs, &p) {
+            return Err(AppError::bad(format!(
+                "The cache can't be in the library \"{}\" or hold it: everyone who sees that library could download its pictures. Pick a folder outside your libraries.",
+                l.name
+            )));
+        }
+    }
+    // The nightly snapshots are copies of the state database (account secrets, link addresses):
+    // never where Files would let a family member download them.
+    if let Some(dir) = s
+        .snapshots
+        .dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        && app.settings().snapshots.dir.as_deref().map(str::trim) != Some(dir)
+    {
+        let p = std::path::PathBuf::from(dir);
+        if !p.is_absolute() {
+            return Err(AppError::bad(
+                "Give the snapshot folder as a full path, like E:\\Backups\\Cloudform.",
+            ));
+        }
+        let _ = std::fs::create_dir_all(&p);
+        let libs = app.state.read(library::all).await?;
+        if let Some(l) = crate::fsutil::overlapping(&libs, &p) {
+            return Err(AppError::bad(format!(
+                "Snapshots can't go in the library \"{}\" or hold it: they're copies of Cloudform's accounts and link addresses, and everyone who sees that library could download them. Pick a folder outside your libraries that your own backups cover.",
+                l.name
+            )));
         }
     }
     let old = app.settings();

@@ -171,6 +171,34 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
     crate::crypto::hash_file(path)
 }
 
+/// Drops Windows' `\\?\` prefix from a resolved path (not from UNC ones), so it compares with
+/// paths as they're stored.
+pub fn strip_verbatim(p: std::path::PathBuf) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => std::path::PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// A folder as Windows names it for good (case, short names and junctions resolved), so two folders
+/// compare however they were typed. One that doesn't exist yet stays as given.
+pub fn resolved(p: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(p)
+        .map(strip_verbatim)
+        .unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The library `dir` is inside, or that is inside `dir`.
+pub fn overlapping<'a>(
+    libs: &'a [crate::library::Library],
+    dir: &Path,
+) -> Option<&'a crate::library::Library> {
+    let p = resolved(dir);
+    libs.iter()
+        .find(|l| p.starts_with(&l.path) || l.path.starts_with(&p))
+}
+
 /// Gives a file a modified time (ms since 1970), leaving its contents alone.
 pub fn set_mtime_ms(path: &Path, ms: i64) -> std::io::Result<()> {
     let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64);

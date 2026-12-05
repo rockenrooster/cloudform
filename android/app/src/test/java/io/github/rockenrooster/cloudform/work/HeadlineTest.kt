@@ -40,6 +40,11 @@ class HeadlineTest {
     }
 
     @Test fun checking() = assertEquals("Checking for new photos", title(ok.copy(running = true)))
+    @Test fun onlyPickedPhotos() {
+        val h = headlineOf(ok.copy(partial = true), member)
+        assertEquals("Only photos you picked back up", h.title)
+        assertEquals(BackupHeadline.Tone.Problem, h.tone)
+    }
     @Test fun paused() = assertEquals("Paused by your PC", title(ok.copy(pausedReason = "The drive is full.")))
     @Test fun stalled() = assertEquals("Backups have stalled", title(ok.copy(sinceRun = 4 * DAY)))
     @Test fun noFolders() = assertEquals("No phone folders chosen", title(ok.copy(noFolders = true)))

@@ -86,6 +86,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.core.BackupPhase
@@ -247,6 +248,17 @@ fun BackupStatusScreen() {
         mark?.let { m -> pace(p.bytesDone.toLong() - m.second, SystemClock.elapsedRealtime() - m.first, (p.bytesTotal.toLong() - p.bytesDone.toLong()).coerceAtLeast(0)) }
     }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
+    // Android shows Cloudform only the photos picked under "Select photos": the way to allow them all
+    // (it asks again, with "Allow all"). Checked again whenever the screen comes back.
+    var partial by remember { mutableStateOf(PhoneMedia.access(ctx) == MediaAccess.Partial) }
+    val allowAll = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        partial = PhoneMedia.access(ctx) == MediaAccess.Partial
+        if (!partial) Scheduler.backUpNow(ctx)
+    }
+    LifecycleResumeEffect(Unit) {
+        partial = PhoneMedia.access(ctx) == MediaAccess.Partial
+        onPauseOrDispose { }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
@@ -270,6 +282,9 @@ fun BackupStatusScreen() {
                         Text(headline.title, style = MaterialTheme.typography.titleLarge)
                     }
                     Text(headline.detail, style = MaterialTheme.typography.bodyMedium)
+                    if (partial) {
+                        Button(onClick = { allowAll.launch(PhoneMedia.mediaPermissions()) }) { Text("Allow all photos") }
+                    }
                     progress?.let { p ->
                         if (p.bytesTotal > 0uL) LinearProgressIndicator(progress = { (p.bytesDone.toDouble() / p.bytesTotal.toDouble()).toFloat() }, modifier = Modifier.fillMaxWidth())
                         else LinearProgressIndicator(Modifier.fillMaxWidth())

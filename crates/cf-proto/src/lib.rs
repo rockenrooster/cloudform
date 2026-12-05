@@ -562,6 +562,10 @@ pub struct GroupCrypt {
     /// is unlocked. After a restart, a group whose members all wait needs the recovery code.
     #[serde(default)]
     pub waiting: Vec<i64>,
+    /// What the last pass couldn't convert, in words (files it couldn't change, folders it couldn't
+    /// reach); None once everything is done. Until then the group isn't wholly encrypted.
+    #[serde(default)]
+    pub left: Option<String>,
 }
 
 /// `POST /api/v1/admin/groups/{id}/encrypt` and `.../recovery-code`: shown once, never stored.

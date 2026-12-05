@@ -135,8 +135,10 @@ class BackupRunner(private val g: Graph) {
                 hashing = it.phase == BackupPhase.HASHING, checking = it.phase == BackupPhase.CHECKING, current = it.current,
             )
         }
+        val access = PhoneMedia.access(g.app)
         val facts = BackupFacts(
-            seesPhotos = PhoneMedia.access(g.app) != MediaAccess.None,
+            seesPhotos = access != MediaAccess.None,
+            partial = access == MediaAccess.Partial,
             upload = upload,
             running = running.value,
             pausedReason = s.pausedReason,
@@ -181,7 +183,8 @@ class BackupRunner(private val g: Graph) {
         val previousRun = s.lastRunAt
         s.lastRunAt = started
         val status = heartbeat()
-        val canSee = PhoneMedia.access(g.app) != MediaAccess.None
+        val access = PhoneMedia.access(g.app)
+        val canSee = access != MediaAccess.None
         if (canSee) runCatching { enqueueDelta() }.onFailure { Log.w(TAG, "scan failed", it) }
         refreshQueue()
         val pending = queue.value?.pending ?: 0uL
@@ -192,8 +195,9 @@ class BackupRunner(private val g: Graph) {
             heartbeat() // the PC's view (backed-up count, last backup) after anything was sent
             if (result.uploaded > 0uL) runCatching { g.syncListing() } // new photos show in Photos without a pull
         }
-        // The PC answered and nothing is left to send or stuck: this phone is backed up as of now.
-        if (canSee && left == 0uL && (queue.value?.failed ?: 0uL) == 0uL && (status != null || result != null)) {
+        // The PC answered and nothing is left to send or stuck: this phone is backed up as of now
+        // (not while Android shows it only some photos: the rest never reach the queue).
+        if (access == MediaAccess.Full && left == 0uL && (queue.value?.failed ?: 0uL) == 0uL && (status != null || result != null)) {
             s.lastBackupAt = System.currentTimeMillis()
             s.lastRunError = ""
         }
@@ -207,6 +211,11 @@ class BackupRunner(private val g: Graph) {
         val (message, problem) = describe(status, result, pending, left)
         outcome.value = Outcome(started, message, problem)
         checkStall(previousRun)
+        // Backups run unseen: say it in a notification too (once a week) while only picked photos can.
+        if (access == MediaAccess.Partial && System.currentTimeMillis() - s.partialWarnedAt > 7 * DAY) {
+            s.partialWarnedAt = System.currentTimeMillis()
+            Notifications.partial(g.app)
+        }
         return !offline
     }
 
@@ -216,6 +225,8 @@ class BackupRunner(private val g: Graph) {
         val failed = queue.value?.failed ?: 0uL
         return when {
             PhoneMedia.access(g.app) == MediaAccess.None -> "Cloudform can't see your photos. Allow Photos and videos in Settings." to true
+            PhoneMedia.access(g.app) == MediaAccess.Partial ->
+                "Android lets Cloudform see only the photos you picked, so new ones don't back up. Allow all photos and videos on the Backup screen." to true
             s.buckets.isEmpty() && !s.autoFolders -> "No phone folders are chosen, so nothing backs up. Choose them under Phone folders." to true
             s.buckets.isEmpty() -> "There are no photos on this phone yet. New ones back up on their own." to false
             s.pausedReason.isNotEmpty() -> "${Words.current.pcStart} has paused backups. ${s.pausedReason}" to true
@@ -287,6 +298,12 @@ class BackupRunner(private val g: Graph) {
     }
 
     private suspend fun enqueueDelta() = withContext(Dispatchers.IO) {
+        val s = g.settings
+        // Photos it couldn't see before (only picked ones, or none) are all behind the scan's saved
+        // place: once it sees every photo, the scan starts over (backed-up ones are skipped).
+        val access = PhoneMedia.access(g.app)
+        if (access == MediaAccess.Full && s.mediaAccess != MediaAccess.Full.name) s.mediaGenerations = emptySet()
+        s.mediaAccess = access.name
         val (items, marks) = PhoneMedia.delta(g.app, g.settings)
         items.chunked(2000).forEach { g.core.enqueue(it) } // coarse FFI batches
         g.settings.mediaGenerations = marks
@@ -528,6 +545,7 @@ object Notifications {
     const val ID_BACKUP = 1
     private const val ID_STALL = 2
     const val ID_UPDATE = 3
+    private const val ID_PARTIAL = 4
     private const val CH_BACKUP = "backup"
     private const val CH_ALERTS = "alerts"
     const val CH_UPDATES = "updates"
@@ -590,6 +608,18 @@ object Notifications {
             .setContentText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background.")
             .setStyle(NotificationCompat.BigTextStyle().bigText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background. Tap to check the battery settings."))
             .setContentIntent(openApp(ctx, "battery"))
+            .setAutoCancel(true)
+            .build(),
+    )
+
+    fun partial(ctx: Context) = post(
+        ctx, ID_PARTIAL,
+        NotificationCompat.Builder(ctx, CH_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_photo)
+            .setContentTitle("New photos aren't backing up")
+            .setContentText("Android lets Cloudform see only the photos you picked.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Android lets Cloudform see only the photos you picked, so new photos don't back up. Tap to allow all photos and videos."))
+            .setContentIntent(openApp(ctx, "backup"))
             .setAutoCancel(true)
             .build(),
     )

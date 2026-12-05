@@ -269,6 +269,22 @@ mkdir -p "$WORK/away/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').wri
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
 pass "home address unreachable: backup fails over to the public address"
+# Cloudform's own copies never go where Files would show them: state snapshots (account secrets,
+# link addresses) and the cache are refused inside a library, and a library around them too.
+curl -sf "${C[@]}" "$S/api/v1/admin/settings" >"$WORK/settings-before.json"
+PUTSET() { curl -s -o "$WORK/set.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings2.json"; }
+MEDIA=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace(os.sep,'/'))" "$WORK/lib/Media" | tr -d '\r')
+J "d['snapshots']['dir']='$MEDIA/Backups'; print(json.dumps(d))" <"$WORK/settings-before.json" >"$WORK/settings2.json"
+[[ $(PUTSET) == 400 ]] && grep -q 'library' "$WORK/set.json" || fail "snapshots inside a library must be refused: $(cat "$WORK/set.json")"
+J "d['thumbs']['cache_dir']='$MEDIA/Cache'; print(json.dumps(d))" <"$WORK/settings-before.json" >"$WORK/settings2.json"
+[[ $(PUTSET) == 400 ]] || fail "a cache inside a library must be refused: $(cat "$WORK/set.json")"
+OUTER=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace(os.sep,'/'))" "$WORK/outer" | tr -d '\r'); mkdir -p "$WORK/outer"
+J "d['snapshots']['dir']='$OUTER/snaps'; print(json.dumps(d))" <"$WORK/settings-before.json" >"$WORK/settings2.json"
+[[ $(PUTSET) == 200 ]] || fail "snapshots outside every library are fine: $(cat "$WORK/set.json")"
+[[ $(curl -s -o "$WORK/lib.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/libraries" -d "{\"name\":\"Outer\",\"path\":\"$OUTER\",\"writable\":false}") == 400 ]] \
+  || fail "a library around the snapshots must be refused: $(cat "$WORK/lib.json")"
+cp "$WORK/settings-before.json" "$WORK/settings2.json"; [[ $(PUTSET) == 200 ]] || fail "put the settings back"
+pass "state snapshots and the cache stay out of libraries, and libraries out of them"
 
 # A phone deletes a mistaken picture: only one it backed up itself in the last 30 days, into the Trash.
 MIS=IMG_20240422_130300.jpg
@@ -767,6 +783,17 @@ CODE=$(J "print(d['recovery_code'])" <"$WORK/code.json" | tr -d '\r')
 for _ in $(seq 1 60); do ALL sealed && break; sleep 0.5; done
 ALL sealed || fail "every file in the group's folder should be encrypted"
 GSTATE | J "assert d and d['unlocked'] and not d['decrypting'], d" || fail "encrypted and unlocked: $(GSTATE)"
+# An encrypted group's folders stay writable, and a read-only folder can't join the group: either
+# would leave files as they are while the group says "Encrypted". Nothing is left over here.
+[[ $(curl -s -o "$WORK/lib.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/libraries/$ILIB" -d '{"writable":false}') == 400 ]] \
+  || fail "an encrypted group's folder must not be made read-only: $(cat "$WORK/lib.json")"
+mkdir -p "$WORK/scans"
+RO=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/libraries" -d "{\"name\":\"Scans\",\"path\":$(JPATH "$WORK/scans"),\"writable\":false}" | J "print(d['id'])" | tr -d '\r') \
+  || fail "add a read-only library"
+[[ $(GROUP PATCH "/$PGID" "{\"library_ids\":[$ILIB,$RO]}") == 400 ]] && grep -q 'read-only' "$WORK/group.json" \
+  || fail "a read-only folder must not join an encrypted group: $(cat "$WORK/group.json")"
+curl -sf "${C[@]}" -X DELETE "$S/api/v1/admin/libraries/$RO" >/dev/null || fail "remove the read-only library"
+GSTATE | J "assert d and not d.get('left'), d" || fail "nothing should be left unencrypted: $(GSTATE)"
 PREL=$(python -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep,'/'))" "$P1" "$WORK/inlaws")
 PUID=$(curl -sf "${K[@]}" "$S/api/v1/folders?library_id=$ILIB&dir=${PREL%/*}" | J "print([i['uid'] for i in d['items'] if i['path']=='$PREL'][0])" | tr -d '\r') || fail "a member lists the folder"
 curl -sf "${K[@]}" "$S/api/v1/media/$PUID/original" -o "$WORK/priv-orig.jpg" || fail "a member opens the original"

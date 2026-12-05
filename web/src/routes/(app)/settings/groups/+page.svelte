@@ -89,7 +89,8 @@
 		const p = c.progress && c.progress[1] ? ` (${c.progress[0]} of ${c.progress[1]} files checked)` : '';
 		if (c.decrypting) return `Turning encryption off: decrypting${p}`;
 		if (!c.unlocked) return 'Locked until one of its members signs in or opens the app';
-		return c.progress ? `Encrypting${p}` : 'Encrypted';
+		if (c.progress) return `Encrypting${p}`;
+		return c.left ? `Not all encrypted. ${c.left}` : 'Encrypted';
 	}
 
 	/** The code as a small text file (for a USB stick or a password manager). */
@@ -218,10 +219,11 @@
 						<span class="flex flex-wrap items-center gap-1.5 font-semibold">
 							{g.name}
 							{#if g.member_ids.includes(meId)}<span class="badge">You're in it</span>{/if}
-							{#if g.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
+							{#if g.crypt?.left}<span class="badge badge-warn"><Icon name="lock" size={12} /> Not all encrypted</span>
+							{:else if g.crypt}<span class="badge badge-ok"><Icon name="lock" size={12} /> Encrypted</span>{/if}
 						</span>
 						{#if g.crypt}
-							<span class="hint block truncate {g.crypt.unlocked ? '' : 'text-warning'}">{cryptLine(g)}</span>
+							<span class="hint block {g.crypt.left ? 'text-warning' : 'truncate'} {g.crypt.unlocked ? '' : 'text-warning'}">{cryptLine(g)}</span>
 						{/if}
 						<span class="hint block truncate">{g.member_ids.length ? g.member_ids.map(userName).join(', ') : 'No members'}</span>
 						<span class="hint block truncate">

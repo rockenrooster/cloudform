@@ -29,7 +29,8 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
   logs\                          rotating daily logs
   acme\                          Let's Encrypt account and certificate (when Cloudform handles HTTPS)
-  snapshots\                     nightly state snapshots (point this at a folder your backups cover)
+  snapshots\                     nightly state snapshots (point this at a folder your backups cover,
+                                 outside every library: refused there, as is a cache folder there)
 <install dir>                    default C:\Program Files\Cloudform (Cloudform-Setup.exe, Inno Setup)
   cloudform.exe                  supervisor (runs as the Windows service)
   cloudform-tray.exe             tray icon (a windowless program; starts at every sign-in)

@@ -345,6 +345,8 @@ export interface GroupCrypt {
 	progress: [number, number] | null;
 	/** Members with no way in yet (they get one when they sign in or open the app while it's unlocked). */
 	waiting?: number[];
+	/** What the last pass couldn't convert, in words; null once everything is done. */
+	left?: string | null;
 }
 
 /** Shown once, never stored. */

@@ -241,6 +241,58 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     if !app.supervised {
         checks.push(check("service", "Service", Level::Warn, "Running outside the Windows service, so updates can't install or roll back by themselves.", Some("Install it with: cloudform install (administrator terminal).")));
     }
+    // An encrypted group whose files aren't all encrypted yet (a folder it couldn't reach, files it
+    // couldn't change): its group page says so too.
+    let crypt: Vec<(i64, String)> = app
+        .state
+        .read(|c| {
+            let mut st = c.prepare("SELECT id, name FROM user_groups WHERE private != 0")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    for (g, name) in crypt {
+        if let Some(words) = crate::private::leftover(g) {
+            checks.push(check(
+                &format!("group-crypt:{g}"),
+                &format!("{name}: encryption"),
+                Level::Error,
+                words,
+                Some("Fix what's named here; the next rescan (Libraries → Rescan, or tonight's) finishes the rest."),
+            ));
+        }
+    }
+    // Cloudform's own copies where Files would show them (set before this was refused).
+    let snapshots = crate::tasks::snapshot_dir(app);
+    if let Some(l) = crate::fsutil::overlapping(&libs, &snapshots) {
+        checks.push(check(
+            "snapshots-place",
+            "State snapshots",
+            Level::Error,
+            format!(
+                "{} is inside the library \"{}\" (or holds it), so everyone who sees that library can download copies of Cloudform's accounts and link addresses.",
+                snapshots.display(),
+                l.name
+            ),
+            Some("Pick a folder outside your libraries under Settings → Backups, then delete the old snapshots there."),
+        ));
+    }
+    if let Some(cache) = s
+        .thumbs
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        && let Some(l) = crate::fsutil::overlapping(&libs, std::path::Path::new(cache))
+    {
+        checks.push(check(
+            "cache-place",
+            "Cache folder",
+            Level::Error,
+            format!("{cache} is inside the library \"{}\" (or holds it), so everyone who sees that library can download its pictures.", l.name),
+            Some("Pick a folder outside your libraries under Settings → Thumbnails."),
+        ));
+    }
     let last_snap: Option<i64> = app
         .state
         .read(|c| kv_get(c, "last_snapshot"))

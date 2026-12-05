@@ -641,7 +641,43 @@ pub fn status(c: &Connection, g: i64, state: i64) -> anyhow::Result<Option<cf_pr
         decrypting: state == 2,
         progress: lock(&SWEEPS).get(&g).map(|s| (s.done, s.total)),
         waiting,
+        left: leftover(g),
     }))
+}
+
+/// What the last finished pass couldn't convert, per group: shown on the Groups page and in Health
+/// until a pass converts everything (each night's rescan tries again).
+static LEFTOVER: LazyLock<Mutex<HashMap<i64, String>>> = LazyLock::new(Default::default);
+
+pub fn leftover(g: i64) -> Option<String> {
+    lock(&LEFTOVER).get(&g).cloned()
+}
+
+/// In words: the files a pass couldn't convert (the first one and why), and the folders it
+/// couldn't reach. None when there's nothing.
+fn left_words(
+    seal: bool,
+    failed: u64,
+    first: Option<String>,
+    skipped: &[String],
+) -> Option<String> {
+    let done = if seal { "encrypted" } else { "decrypted" };
+    let mut out = vec![];
+    if failed > 0 {
+        let what = if failed == 1 {
+            format!("1 file isn't {done} yet")
+        } else {
+            format!("{failed} files aren't {done} yet")
+        };
+        out.push(match first {
+            Some(f) => format!("{what} ({f}); they're tried again each night."),
+            None => format!("{what}; they're tried again each night."),
+        });
+    }
+    for s in skipped {
+        out.push(format!("{s}, so its files aren't {done}."));
+    }
+    (!out.is_empty()).then(|| out.join(" "))
 }
 
 // ---------------------------------------------------------------------------
@@ -735,9 +771,18 @@ async fn run_sweep(app: &Arc<App>, g: i64) -> anyhow::Result<()> {
         })
         .await?;
     let mut unfinished = 0u64;
+    let (mut failed, mut first, mut skipped) = (0u64, None::<String>, Vec::<String>::new());
     for lib in libs {
         if !lib.online() || !lib.writable {
             unfinished += 1;
+            skipped.push(if lib.online() {
+                format!(
+                    "\"{}\" is read-only (make it writable under Libraries)",
+                    lib.name
+                )
+            } else {
+                format!("\"{}\" isn't connected", lib.name)
+            });
             continue;
         }
         let l2 = lib.clone();
@@ -761,6 +806,11 @@ async fn run_sweep(app: &Arc<App>, g: i64) -> anyhow::Result<()> {
                 Ok(None) => {}
                 Err(e) => {
                     unfinished += 1;
+                    failed += 1;
+                    if first.is_none() {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                        first = Some(format!("{}: {e}", name.unwrap_or_default()));
+                    }
                     tracing::warn!(
                         "couldn't {} {}: {e}",
                         if seal { "encrypt" } else { "decrypt" },
@@ -773,6 +823,17 @@ async fn run_sweep(app: &Arc<App>, g: i64) -> anyhow::Result<()> {
             }
         }
         thumbnails(app, &lib, g, &gk, seal).await;
+    }
+    {
+        let mut m = lock(&LEFTOVER);
+        match left_words(seal, failed, first, &skipped) {
+            Some(words) => {
+                m.insert(g, words);
+            }
+            None => {
+                m.remove(&g);
+            }
+        }
     }
     if !seal && unfinished == 0 {
         // Everything is readable again: the group key goes.
@@ -890,13 +951,22 @@ fn convert(
         let _ = std::fs::remove_file(&part);
         return Err(std::io::Error::other("it changed while being converted"));
     }
+    // Opened for writing before anything is noted: a file that can't be (another program holds
+    // it) stays exactly as it is, with nothing left behind for every later pass to pile up.
+    let opened = match open_rewrite(path) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
     {
         // Flushing needs a handle opened for writing (Windows refuses on a read-only one).
         let mut nf = std::fs::File::create(&note)?;
         std::io::Write::write_all(&mut nf, format!("{ms}\n{}\n{rel}", md.len()).as_bytes())?;
         nf.sync_all()?;
     }
-    overwrite(path, &part, mtime)?;
+    rewrite(path, opened, &part, mtime)?;
     let _ = std::fs::remove_file(&note);
     let _ = std::fs::remove_file(&part);
     Ok(Some(Converted {
@@ -906,14 +976,60 @@ fn convert(
     }))
 }
 
+/// Opens a file to be rewritten in place. One marked read-only (cameras mark "protected" photos
+/// so, and copies keep it) has the mark lifted for the rewrite; [`rewrite`] puts it back.
+#[allow(clippy::permissions_set_readonly_false)] // on Windows this is only that attribute
+fn open_rewrite(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    let mut perms = std::fs::metadata(path)?.permissions();
+    let readonly = perms.readonly();
+    if readonly {
+        perms.set_readonly(false);
+        std::fs::set_permissions(path, perms)?;
+    }
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(f) => Ok((f, readonly)),
+        Err(e) => {
+            if readonly {
+                mark_readonly(path);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Copies `part` over the opened file (the same file, so the same file id), restores its time,
+/// and its read-only mark if it had one.
+fn rewrite(
+    path: &Path,
+    (mut f, readonly): (std::fs::File, bool),
+    part: &Path,
+    mtime: SystemTime,
+) -> std::io::Result<()> {
+    let r = (|| {
+        f.set_len(0)?;
+        std::io::copy(&mut std::fs::File::open(part)?, &mut f)?;
+        f.sync_all()?;
+        f.set_modified(mtime)
+    })();
+    drop(f);
+    if readonly {
+        mark_readonly(path);
+    }
+    r
+}
+
+fn mark_readonly(path: &Path) {
+    if let Ok(md) = std::fs::metadata(path) {
+        let mut p = md.permissions();
+        p.set_readonly(true);
+        let _ = std::fs::set_permissions(path, p);
+    }
+}
+
 /// Copies `part` over `path` in place (same file, so the same file id), then restores its time.
 fn overwrite(path: &Path, part: &Path, mtime: SystemTime) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
-    f.set_len(0)?;
-    std::io::copy(&mut std::fs::File::open(part)?, &mut f)?;
-    f.sync_all()?;
-    f.set_modified(mtime)?;
-    Ok(())
+    let opened = open_rewrite(path)?;
+    rewrite(path, opened, part, mtime)
 }
 
 fn first_bytes(p: &Path) -> Option<Vec<u8>> {
