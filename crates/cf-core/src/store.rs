@@ -676,6 +676,18 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Forgets which photos went to which PC: for a phone now paired with a different server,
+    /// which has none of them (so far as this phone knows). Content hashes stay: they say what
+    /// the files are, wherever they go.
+    pub fn reset_backups(&self) -> Result<()> {
+        let mut conn = self.c();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM done", [])?;
+        tx.execute("DELETE FROM uploads", [])?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 const COLS: &str = "uid, library_id, path, kind, taken_at, tz, width, height, size, duration_ms, thumbhash, thumb_v, mime, origin_device, favorite";

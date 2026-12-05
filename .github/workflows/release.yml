@@ -112,7 +112,10 @@ jobs:
           CLOUDFORM_KEY_PASSWORD: ${{ secrets.CLOUDFORM_KEY_PASSWORD }}
         run: |
           trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
-          ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${{ needs.version.outputs.version }}
+          # A plugin or library download that fails now and then gets one more try before the
+          # release does (without one, PCs miss the update until someone reruns it).
+          build() { ./gradlew assembleRelease --no-configuration-cache -PcfVersion=${{ needs.version.outputs.version }} "$@"; }
+          build || { echo "::warning::Gradle failed; trying once more"; sleep 20; build --refresh-dependencies; }
       - name: Signing certificate
         id: cert
         run: |

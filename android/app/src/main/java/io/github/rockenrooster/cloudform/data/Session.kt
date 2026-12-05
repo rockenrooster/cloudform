@@ -169,12 +169,17 @@ class Session(private val g: Graph) {
             return
         }
         runCatching { g.core.setSession(s.serverUrl, t, s.altUrls.toList()) }.onFailure { Log.w(TAG, "setSession failed", it); return }
+        // Notes which PC the record of what's backed up belongs to (phones paired before it kept one).
+        runCatching { g.core.pairedWith(s.serverId) }
         token = t
         _state.value = State.Paired(s.serverUrl, s.serverName, s.userName)
     }
 
     fun save(p: Pairing) {
         val s = g.settings
+        // Paired with a different PC than before: it's asked about every photo here (it gets what it
+        // lacks), instead of the phone counting them as backed up from the old one.
+        runCatching { g.core.pairedWith(p.serverId) }.onSuccess { if (it) Log.i(TAG, "a different server: backups start over") }
         g.core.setSession(p.serverUrl, p.token, p.altUrls)
         s.serverUrl = p.serverUrl
         s.serverId = p.serverId

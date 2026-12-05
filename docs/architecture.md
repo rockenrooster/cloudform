@@ -63,7 +63,9 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 
 ## Backup rules
 
-1. Phone hashes (BLAKE3), asks `/backup/check`, uploads only what is missing in ≤ 8 MiB chunks.
+1. Phone hashes (BLAKE3), asks `/backup/check`, uploads only what is missing in ≤ 8 MiB chunks. Its
+   record of what's backed up belongs to one server: paired with a different one (a new PC, a fresh
+   install), the phone asks it about every photo again, and it gets whatever it doesn't have.
 2. Server appends chunks to `<library>\.cloudform\tmp\<upload>.part`; the resume offset is the real
    file length.
 3. Commit re-hashes the temp file; mismatch → discard. Match → compute the destination from the folder
@@ -330,7 +332,11 @@ exit with code 42 → supervisor snapshots the state DB, starts the new version,
 healthy `/health` reporting the new version → keeps it (and copies its `cloudform.exe` and
 `cloudform-tray.exe` to the install folder: the supervisor's from its next start, while a running tray
 icon notices its program changed, waits until the copy has settled, and restarts into it), or kills it,
-restores the snapshot and restarts the previous version (and never retries that version).
+restores the snapshot and restarts the previous version (and never retries that version). A new version
+that can't even start (antivirus blocking it, a damaged file) goes the same way at once, and so does
+anything that fails before it runs (the snapshot, the version pointers): the old version is started
+again, never left stopped. Should the supervisor fail anyway, the service ends without reporting
+"stopped", which Windows treats as a failure and answers with its restart actions.
 
 Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
 `USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).

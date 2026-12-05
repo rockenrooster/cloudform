@@ -95,6 +95,25 @@ impl Core {
         self.store.reset_listing()
     }
 
+    /// The phone is paired with server `server_id` (said at pairing and at each start). When the
+    /// record of what was backed up belongs to a different server, it means nothing there: it's
+    /// cleared, so the new PC is asked about every photo (it matches what it already has, and gets
+    /// the rest). A phone with no record yet just notes this one. Returns whether it was cleared.
+    pub fn paired_with(&self, server_id: &str) -> Result<bool> {
+        if server_id.is_empty() {
+            return Ok(false);
+        }
+        let before = self.store.get("backup_server_id")?;
+        let other = before.as_deref().is_some_and(|b| b != server_id);
+        if other {
+            self.store.reset_backups()?;
+        }
+        if before.as_deref() != Some(server_id) {
+            self.store.set("backup_server_id", server_id)?;
+        }
+        Ok(other)
+    }
+
     pub fn client(&self) -> Result<Client> {
         self.client
             .read()
@@ -323,5 +342,51 @@ mod tests {
         .unwrap();
         assert_eq!(core.server_urls().len(), 2);
         assert_eq!(core.server_url().as_deref(), Some("http://127.0.0.1:1"));
+    }
+
+    #[test]
+    fn a_different_server_gets_asked_about_every_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path()).unwrap();
+        let photo = LocalItem {
+            local_id: "a".into(),
+            name: "a.jpg".into(),
+            size: 10,
+            modified_at: 1000,
+            taken_at: None,
+            mime: None,
+            source_dir: None,
+        };
+        let now = ItemVersion {
+            local_id: "a".into(),
+            size: 10,
+            modified_at: 1000,
+        };
+        core.store.enqueue(std::slice::from_ref(&photo)).unwrap();
+        core.store.put_hash("a", 10, 1000, "h1").unwrap();
+        core.store.mark_done("a", "h1", Some("2026/a.jpg")).unwrap();
+        // A phone that kept no record of its server yet (paired before this) just notes it.
+        assert!(!core.paired_with("pc-1").unwrap());
+        assert!(!core.paired_with("pc-1").unwrap());
+        assert_eq!(
+            core.store.backed_up(std::slice::from_ref(&now)).unwrap(),
+            vec![true]
+        );
+        assert_eq!(core.store.enqueue(std::slice::from_ref(&photo)).unwrap(), 0);
+        // Signed out, then paired with another PC: nothing counts as backed up there.
+        assert!(core.paired_with("pc-2").unwrap());
+        assert_eq!(
+            core.store.backed_up(std::slice::from_ref(&now)).unwrap(),
+            vec![false]
+        );
+        assert_eq!(
+            core.store.enqueue(std::slice::from_ref(&photo)).unwrap(),
+            1,
+            "asked about again"
+        );
+        assert!(
+            !core.paired_with("").unwrap(),
+            "an unknown id changes nothing"
+        );
     }
 }

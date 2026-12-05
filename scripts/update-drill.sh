@@ -99,4 +99,17 @@ grep -qx 0.1.3 "$WORK/data/bad-versions.txt" || fail "0.1.3 not marked bad"
 [[ ! -f "$WORK/install/update-trial.json" ]] || fail "the interrupted swap wasn't finished"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/me") == 200 ]] || fail "accounts and sessions must survive"
 echo "  ok  power cut mid-update: finished on the next start (rolled back, data intact)"
+# A new version that can't even start (antivirus blocking it, a damaged file): the supervisor goes
+# straight back to the old one, instead of leaving the PC without Cloudform until someone restarts it.
+mkdir -p "$WORK/build/0.1.4"; printf 'not a program' >"$WORK/build/0.1.4/cloudform.exe"
+target/debug/cf-cli release --version 0.1.4 --exe "$WORK/build/0.1.4/cloudform.exe" --key "$KEY" \
+  --out "$WORK/feed/0.1.4" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
+[[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.4 ]] || fail "0.1.4 not offered"
+curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
+for _ in $(seq 1 90); do grep -q '"to":"0.1.4","outcome":"rolled_back"' "$WORK/data/updates.jsonl" 2>/dev/null && break; sleep 1; done
+wait_version 0.1.1 || fail "a version that can't start must leave the old one running"
+grep -q "couldn't start" "$WORK/data/updates.jsonl" || fail "the history should say the new version couldn't start"
+grep -qx 0.1.4 "$WORK/data/bad-versions.txt" || fail "0.1.4 not marked bad"
+[[ "$(cat "$WORK/install/current")" == 0.1.1 ]] || fail "current must point back at 0.1.1, or the next boot tries 0.1.4 again"
+echo "  ok  a version that can't start: back on 0.1.1 at once, marked bad"
 echo "Update drill passed."

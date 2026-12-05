@@ -902,8 +902,25 @@ async fn s_folder_file(
     }
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
     Ok(private_headers(
-        media::serve_original(&p, &headers, false, &name).await,
+        serve_shared_file(&s, &p, &headers, false, &name).await,
     ))
+}
+
+/// A file a link hands out as it is, but a photo or video without its location unless the link
+/// shows locations: the switch says so for every kind of link, files and folders too. Anything
+/// else (a PDF, a text file) goes out untouched, with its own type and sandbox.
+async fn serve_shared_file(
+    s: &Share,
+    p: &std::path::Path,
+    headers: &HeaderMap,
+    download: bool,
+    name: &str,
+) -> Response {
+    if !s.show_location && cf_media::kind_for(p).is_some() {
+        media::serve_without_location(p, headers, download, name).await
+    } else {
+        media::serve_original(p, headers, download, name).await
+    }
 }
 
 /// A picture of a photo or video inside a shared Files folder.
@@ -1205,7 +1222,7 @@ async fn s_file(
             .await?;
     }
     Ok(private_headers(
-        media::serve_original(&p, &headers, true, &name).await,
+        serve_shared_file(&s, &p, &headers, true, &name).await,
     ))
 }
 
@@ -1244,7 +1261,12 @@ async fn s_zip(
                 )?)
             })
             .await?;
-        return Ok(private_headers(zip_response(files, false, &title)?));
+        // Photos and videos without their location unless the link shows it (others untouched).
+        return Ok(private_headers(zip_response(
+            files,
+            !s.show_location,
+            &title,
+        )?));
     }
     let items = share_items(&app, &s, &owner).await?;
     let libs: Vec<library::Library> = app.state.read(library::all).await?;

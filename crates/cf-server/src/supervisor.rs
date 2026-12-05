@@ -260,7 +260,7 @@ fn read_trial(cfg: &Config) -> Option<Trial> {
 fn verify_or_roll_back(
     cfg: &Config,
     paths: &Paths,
-    mut trial: Trial,
+    trial: Trial,
     mut child: Child,
     note: &str,
 ) -> Result<(Child, String)> {
@@ -271,13 +271,24 @@ fn verify_or_roll_back(
         return Ok((child, trial.to));
     }
     stop(child);
+    roll_back(
+        cfg,
+        paths,
+        trial,
+        &format!("the new version wasn't healthy within a minute{note}"),
+    )
+}
+
+/// Goes back to the version that was running before the update, with its data, and starts it.
+fn roll_back(cfg: &Config, paths: &Paths, mut trial: Trial, why: &str) -> Result<(Child, String)> {
     trial.phase = "rolling_back".into();
-    write_trial(cfg, &trial)?;
-    finish_rollback(cfg, paths, &trial, note)?;
+    // Even if this can't be written, the rollback goes on; only an interruption needs it.
+    let _ = write_trial(cfg, &trial);
+    finish_rollback(cfg, paths, &trial, why)?;
     Ok((spawn(cfg, &trial.from)?, trial.from))
 }
 
-fn finish_rollback(cfg: &Config, paths: &Paths, trial: &Trial, note: &str) -> Result<()> {
+fn finish_rollback(cfg: &Config, paths: &Paths, trial: &Trial, why: &str) -> Result<()> {
     restore_state(paths, &trial.snapshot)?;
     write_ptr(&cfg.install.join("current"), &trial.from)?;
     mark_bad(paths, &trial.to);
@@ -286,9 +297,7 @@ fn finish_rollback(cfg: &Config, paths: &Paths, trial: &Trial, note: &str) -> Re
         &trial.from,
         &trial.to,
         "rolled_back",
-        &format!(
-            "the new version wasn't healthy within a minute; the previous version and its data were restored{note}"
-        ),
+        &format!("{why}; the previous version and its data were restored"),
     );
     let _ = std::fs::remove_file(trial_path(cfg));
     Ok(())
@@ -306,7 +315,12 @@ fn resume_trial(cfg: &Config, paths: &Paths, version: &str) -> Result<Option<(Ch
         trial.to
     );
     if trial.phase == "rolling_back" {
-        finish_rollback(cfg, paths, &trial, note)?;
+        finish_rollback(
+            cfg,
+            paths,
+            &trial,
+            &format!("the new version wasn't healthy within a minute{note}"),
+        )?;
         return Ok(Some((spawn(cfg, &trial.from)?, trial.from.clone())));
     }
     if version != trial.to {
@@ -314,8 +328,18 @@ fn resume_trial(cfg: &Config, paths: &Paths, version: &str) -> Result<Option<(Ch
         let _ = std::fs::remove_file(trial_path(cfg));
         return Ok(None);
     }
-    let child = spawn(cfg, &trial.to)?;
-    verify_or_roll_back(cfg, paths, trial, child, note).map(Some)
+    match spawn(cfg, &trial.to) {
+        Ok(child) => verify_or_roll_back(cfg, paths, trial, child, note).map(Some),
+        // It can't even start (antivirus, a damaged file): back to the old one, or every boot
+        // would try it again and stop.
+        Err(e) => roll_back(
+            cfg,
+            paths,
+            trial,
+            &format!("the new version couldn't start ({e:#}){note}"),
+        )
+        .map(Some),
+    }
 }
 
 /// Swaps to `target`: snapshot state, start it, wait for health; otherwise roll back to `from`.
@@ -337,18 +361,51 @@ fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(C
         );
         return Ok((spawn(cfg, from)?, from.to_string()));
     }
-    let snap = snapshot_state(paths, target)?;
+    // Until the new version runs, any failure leaves the old one running: the server has already
+    // stopped for the update, and nothing else would start it again.
+    let snap = match snapshot_state(paths, target) {
+        Ok(s) => s,
+        Err(e) => {
+            log(
+                paths,
+                from,
+                target,
+                "failed",
+                &format!("couldn't save the state first ({e:#}); staying on this version"),
+            );
+            return Ok((spawn(cfg, from)?, from.to_string()));
+        }
+    };
     let trial = Trial {
         from: from.into(),
         to: target.into(),
         snapshot: snap,
         phase: "trying".into(),
     };
-    write_trial(cfg, &trial)?;
-    write_ptr(&cfg.install.join("previous"), from)?;
-    write_ptr(&cfg.install.join("current"), target)?;
-    let child = spawn(cfg, target)?;
-    verify_or_roll_back(cfg, paths, trial, child, "")
+    let switched = write_trial(cfg, &trial)
+        .and_then(|()| write_ptr(&cfg.install.join("previous"), from))
+        .and_then(|()| write_ptr(&cfg.install.join("current"), target));
+    if let Err(e) = switched {
+        let _ = write_ptr(&cfg.install.join("current"), from);
+        let _ = std::fs::remove_file(trial_path(cfg));
+        log(
+            paths,
+            from,
+            target,
+            "failed",
+            &format!("couldn't switch versions ({e:#}); staying on this version"),
+        );
+        return Ok((spawn(cfg, from)?, from.to_string()));
+    }
+    match spawn(cfg, target) {
+        Ok(child) => verify_or_roll_back(cfg, paths, trial, child, ""),
+        Err(e) => roll_back(
+            cfg,
+            paths,
+            trial,
+            &format!("the new version couldn't start ({e:#})"),
+        ),
+    }
 }
 
 /// The tray icon program; it runs from the install folder, next to the supervisor.

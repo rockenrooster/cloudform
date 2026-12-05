@@ -521,6 +521,33 @@ curl -sf "$S/s/$FTOK" | grep -q '>escape<' && fail "a junction must not be liste
 curl -sf -o "$WORK/escape.zip" "$S/s/$FTOK/zip" || fail "zip the shared folder"
 python -c "import sys,zipfile; n=zipfile.ZipFile(sys.argv[1]).namelist(); assert not any(x.startswith('escape') for x in n), n" "$WORK/escape.zip" \
   || fail "a zip must not take what a junction points at"
+# Location hidden (the default) means hidden for every kind of link: a photo from a Files folder
+# link, a file link or "Download all" comes without where it was taken; shown, it comes as it is.
+mkdir -p "$FL/Located"
+python - "$WORK/phone/DCIM/Camera/IMG_20240422_130300.jpg" "$FL/Located/home.jpg" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+# Little-endian TIFF: IFD0 holds only the GPS IFD's offset; the GPS IFD says 51°30' N.
+ifd0 = struct.pack('<H', 1) + struct.pack('<HHII', 0x8825, 4, 1, 26) + struct.pack('<I', 0)
+gps = struct.pack('<H', 2) + struct.pack('<HHI4s', 1, 2, 2, b'N\0\0\0') + struct.pack('<HHII', 2, 5, 3, 56) + struct.pack('<I', 0)
+tiff = b'II*\0' + struct.pack('<I', 8) + ifd0 + gps + struct.pack('<6I', 51, 1, 30, 1, 0, 1)
+app1 = b'Exif\0\0' + tiff
+open(sys.argv[2], 'wb').write(b[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + b[2:])
+PY
+LOC() { curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "$1" | J "print(d['token'])" | tr -d '\r'; }
+LTOK=$(LOC "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Located\"}}")
+curl -sf "$S/s/$LTOK/f?p=home.jpg" -o "$WORK/home-folder.jpg" || fail "a Files folder link gives its photo"
+cmp -s "$WORK/home-folder.jpg" "$FL/Located/home.jpg" && fail "a Files folder link must not give a photo's location"
+curl -sf "$S/s/$LTOK/zip" -o "$WORK/home.zip" || fail "a Files folder link's Download all"
+python -c "import zipfile,sys; assert zipfile.ZipFile(sys.argv[1]).read('home.jpg') != open(sys.argv[2],'rb').read()" "$WORK/home.zip" "$FL/Located/home.jpg" \
+  || fail "Download all must not give a photo's location"
+HTOK=$(LOC "{\"target\":{\"type\":\"file\",\"library_id\":$FLIB,\"path\":\"Located/home.jpg\"}}")
+curl -sf "$S/s/$HTOK/file" -o "$WORK/home-file.jpg" || fail "a file link gives its photo"
+cmp -s "$WORK/home-file.jpg" "$FL/Located/home.jpg" && fail "a file link must not give a photo's location"
+STOK=$(LOC "{\"target\":{\"type\":\"file\",\"library_id\":$FLIB,\"path\":\"Located/home.jpg\"},\"show_location\":true}")
+curl -sf "$S/s/$STOK/file" -o "$WORK/home-shown.jpg" && cmp -s "$WORK/home-shown.jpg" "$FL/Located/home.jpg" \
+  || fail "a link that shows locations gives the photo as it is"
+pass "links give photos without their location unless told to: file links, Files folders and their zips too"
 cmd //c rmdir "$(cygpath -w "$FL/Docs/escape")" || fail "remove the junction"
 # A link never shows more than its owner can see: in a group the owner isn't in, the folder link stops.
 KG=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups" -d "{\"name\":\"Kid only\",\"member_ids\":[$KID],\"library_ids\":[$FLIB]}" | J "print(d['id'])" | tr -d '\r') \

@@ -85,6 +85,7 @@ mod imp {
             ServiceState::Running,
             ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
         ))?;
+        let asked = stop.clone();
         let r = supervisor::run(
             supervisor::Config {
                 install: args.install.clone(),
@@ -94,6 +95,16 @@ mod imp {
             },
             stop,
         );
+        if let Err(e) = &r
+            && !asked.load(Ordering::SeqCst)
+        {
+            // Nobody asked it to stop: end without saying "stopped", which Windows takes as a
+            // failure and answers with the service's restart actions (a clean stop gets none,
+            // and the PC would be without Cloudform until someone restarted it).
+            tracing::error!("supervisor failed: {e:#}; ending so Windows restarts the service");
+            std::thread::sleep(Duration::from_millis(500));
+            std::process::exit(1);
+        }
         handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
         r
     }

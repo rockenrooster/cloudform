@@ -731,6 +731,13 @@ impl CloudformCore {
         Ok(self.core.set_session(&server_url, &token, &alt_urls)?)
     }
 
+    /// The phone is paired with this server: say so at pairing and at each start. When it backed up
+    /// to a different server before, that record is cleared, so the new PC is asked about every
+    /// photo and gets what it lacks. Returns whether that happened.
+    pub fn paired_with(&self, server_id: String) -> R<bool> {
+        Ok(self.core.paired_with(&server_id)?)
+    }
+
     /// The phone moved to another network: plain-HTTP addresses are checked again before use.
     pub fn network_changed(&self) {
         self.core.network_changed()
