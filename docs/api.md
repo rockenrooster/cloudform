@@ -152,7 +152,7 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 
 | Method | Path | Response |
 | --- | --- | --- |
-| GET | `/api/v1/library/changes?cache_id=&since=&limit=` | `ChangesResponse` (phone listing sync; limit ≤ 5000) |
+| GET | `/api/v1/library/changes?cache_id=&since=&limit=` | `ChangesResponse` (phone listing sync; limit ≤ 5000). `cache_id` names the cache and the photo libraries the account sees: when either changes (a library given or taken away, a group joined or left) the answer is `reset` and the phone starts over from 0 |
 | GET | `/api/v1/timeline/buckets?device=&kind=` | `Buckets` (newest first) |
 | GET | `/api/v1/timeline/bucket/{YYYY-MM}?device=&kind=` | `ItemList` (newest first) |
 | GET | `/api/v1/folders?library_id=&dir=` | `FolderListing` |

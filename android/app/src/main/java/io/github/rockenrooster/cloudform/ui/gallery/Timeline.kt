@@ -195,7 +195,8 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, fi
     val totalItems: Int get() = monthLayout.totalItems
     var loaded by mutableStateOf(false)
         private set
-    private var generation = 0
+    // Read where tiles ask for their items, so a reload makes the tiles on screen ask again.
+    private var generation by mutableIntStateOf(0)
 
     private class Page(val items: MutableState<List<MediaItem>?>) {
         var gen = -1
@@ -234,6 +235,10 @@ class TimelineSource(private val g: Graph, private val scope: CoroutineScope, fi
             if (items != null && gen == generation) {
                 page.gen = gen
                 page.items.value = items
+            } else if (items != null && pages[p] === page) {
+                // A reload came while this was on its way (a sync landed): read the page again, or
+                // it would stay empty until something else asked for it.
+                load(p, page)
             }
         }
     }

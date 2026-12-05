@@ -577,6 +577,18 @@ curl -sf -H "Authorization: Bearer $KTOKEN" "${JSON[@]}" -X PATCH "$S/api/v1/alb
 curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/account" -d '{"share_albums":false,"share_albums_edit":false}' >/dev/null || fail "stop sharing"
 [[ $(KSEES) == 0 ]] || fail "an album stops showing once its maker stops sharing"
 pass "albums are their maker's until shared: then seen, and changed if allowed, by whoever sees their photos, never deleted by them"
+# A phone's copy follows what its account sees: a library taken away leaves it, one given comes in
+# whole (the phone starts over instead of waiting for changes that never come).
+KSYNC() { "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" sync 2>/dev/null | python -c "import sys,re; print(re.search(r'listing has (\d+) items', sys.stdin.read()).group(1))" | tr -d '\r'; }
+N1=$(KSYNC)
+[[ ${N1:-0} -gt 0 ]] || fail "kid's phone lists kid's photos (${N1:-none})"
+KLIBS=$(curl -sf "${C[@]}" "$S/api/v1/admin/users" | J "print(json.dumps([u['library_ids'] for u in d if u['user']['id']==$KID][0]))" | tr -d '\r')
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d '{"library_ids":[]}' >/dev/null || fail "take kid's libraries away"
+N2=$(KSYNC)
+[[ ${N2:-0} -lt $N1 ]] || fail "a phone drops a library its account no longer sees ($N1 then ${N2:-none})"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d "{\"library_ids\":$KLIBS}" >/dev/null || fail "give them back"
+[[ $(KSYNC) == "$N1" ]] || fail "a phone gets a library its account is given, whole"
+pass "a phone's copy follows what its account sees: libraries taken away and given back"
 curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$OA" >/dev/null
 curl -sf "${K[@]}" -X DELETE "$S/api/v1/albums/$KA" >/dev/null
 pass "albums from a phone: its own renamed, given a cover and deleted, photos untouched; others' and folder albums wait for a browser"

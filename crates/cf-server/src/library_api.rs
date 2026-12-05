@@ -64,10 +64,32 @@ async fn changes(
     Query(q): Query<ChangesQ>,
 ) -> ApiResult<Json<ChangesResponse>> {
     let limit = q.limit.unwrap_or(2000).clamp(1, 5000) as i64;
-    let reset = q.cache_id != app.cache_id;
+    // A phone's copy holds what its account sees. When that changes (a library given or taken
+    // away, a group joined or left, someone made an admin) the id changes with it, and the phone
+    // starts over with what it sees now: nothing older than its cursor would reach it otherwise,
+    // and nothing it may no longer see would leave it.
+    let mut seen: Vec<i64> = app
+        .state
+        .read(library::photos)
+        .await?
+        .into_iter()
+        .map(|l| l.id)
+        .filter(|id| caller.can_see(*id))
+        .collect();
+    seen.sort_unstable();
+    let seen = seen
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let cache_id = format!(
+        "{}.{}",
+        app.cache_id,
+        &blake3::hash(seen.as_bytes()).to_hex()[..12]
+    );
+    let reset = q.cache_id != cache_id;
     let since = if reset { 0 } else { q.since };
     let (uid, libs) = (caller.user.id, caller.lib_sql());
-    let cache_id = app.cache_id.clone();
     let current = app.seq.load(std::sync::atomic::Ordering::SeqCst);
     let resp = app
         .cache
