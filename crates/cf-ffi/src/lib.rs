@@ -320,6 +320,18 @@ pub struct LocalMedia {
     pub source_dir: Option<String>,
 }
 
+/// Which version of each phone file a question is about: its size and modified time now.
+fn versions(items: Vec<LocalMedia>) -> Vec<cf_core::ItemVersion> {
+    items
+        .into_iter()
+        .map(|m| cf_core::ItemVersion {
+            local_id: m.local_id,
+            size: m.size,
+            modified_at: m.modified_at,
+        })
+        .collect()
+}
+
 #[derive(uniffi::Record)]
 pub struct QueueState {
     pub pending: u64,
@@ -710,12 +722,6 @@ impl CloudformCore {
         Ok(self.core.set_session(&server_url, &token, &alt_urls)?)
     }
 
-    /// The paired server's id (from pairing): plain-HTTP addresses must answer with it before the
-    /// token goes to them. Set it right after `set_session` on app start.
-    pub fn set_server_id(&self, server_id: Option<String>) {
-        self.core.set_server_id(server_id)
-    }
-
     /// The phone moved to another network: plain-HTTP addresses are checked again before use.
     pub fn network_changed(&self) {
         self.core.network_changed()
@@ -878,14 +884,16 @@ impl CloudformCore {
         self.core.is_running()
     }
 
-    /// Backed-up badges for the phone's own items.
-    pub fn backed_up(&self, local_ids: Vec<String>) -> R<Vec<bool>> {
-        Ok(self.core.store.backed_up(&local_ids)?)
+    /// Backed-up badges for the phone's own items: true when the item as it is now (its size and
+    /// modified time) is on the PC.
+    pub fn backed_up(&self, items: Vec<LocalMedia>) -> R<Vec<bool>> {
+        Ok(self.core.store.backed_up(&versions(items))?)
     }
 
-    /// The PC re-hashes each file; only the returned ids may be deleted from the phone.
-    pub async fn verify_for_free_up(&self, local_ids: Vec<String>) -> R<Vec<String>> {
-        Ok(self.core.verify_for_free_up(&local_ids).await?)
+    /// The PC re-hashes each file; only the returned ids may be deleted from the phone (never one
+    /// edited since it was backed up).
+    pub async fn verify_for_free_up(&self, items: Vec<LocalMedia>) -> R<Vec<String>> {
+        Ok(self.core.verify_for_free_up(&versions(items)).await?)
     }
 
     // --- listing (local copy) ----------------------------------------------

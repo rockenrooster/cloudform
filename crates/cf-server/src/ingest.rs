@@ -689,6 +689,9 @@ pub async fn commit_drop(
                 "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = 'committed', updated_at = ?2 WHERE id = ?1",
                 params![id2, now, rel2],
             )?;
+            // A new file at this path: records still kept there were another file's.
+            crate::scanner::forget_owners(c, lib_id, &rel2)?;
+            crate::shares::revoke_at(c, lib_id, &rel2)?;
             c.execute(
                 "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
                 params![lib_id, rel2, user],
@@ -920,6 +923,11 @@ pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResu
         .write(move |c| {
             let tx = c.transaction()?;
             let now = now_ms();
+            // A new file at this path: records still kept there were another file's.
+            if st == "committed" {
+                crate::scanner::forget_owners(&tx, lib_id, &rel2)?;
+                crate::shares::revoke_at(&tx, lib_id, &rel2)?;
+            }
             tx.execute(
                 "INSERT INTO ledger(device_id, hash, size, library_id, rel_path, local_id, received_at, added)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -994,6 +1002,9 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
             // Whoever uploaded a file may delete it again (admins can delete anything). One that
             // was already here stays whoever's it was.
             if fresh {
+                // A new file at this path: records still kept there were another file's.
+                crate::scanner::forget_owners(c, lib_id, &rel2)?;
+                crate::shares::revoke_at(c, lib_id, &rel2)?;
                 c.execute(
                     "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
                     params![lib_id, rel2, owner],

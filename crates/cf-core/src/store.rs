@@ -30,6 +30,15 @@ CREATE INDEX IF NOT EXISTS items_taken ON items(taken_at DESC, uid);
 CREATE INDEX IF NOT EXISTS items_path ON items(library_id, path);
 "#;
 
+/// A phone file as it is now: which version of it a question is about.
+#[derive(Debug, Clone)]
+pub struct ItemVersion {
+    pub local_id: String,
+    pub size: u64,
+    /// Modified time, ms (as in [`LocalItem`]).
+    pub modified_at: i64,
+}
+
 /// A phone file waiting for backup, as Kotlin (or the CLI) describes it.
 #[derive(Debug, Clone)]
 pub struct LocalItem {
@@ -363,27 +372,35 @@ impl Store {
         Ok(())
     }
 
-    /// For each id: is its current version backed up? (badges on the phone's own photos)
-    pub fn backed_up(&self, local_ids: &[String]) -> Result<Vec<bool>> {
+    /// For each item: is it backed up as it is now (this size and modified time)? Badges on the
+    /// phone's own photos, and what "Free up space" offers: one edited since isn't on the PC.
+    pub fn backed_up(&self, items: &[ItemVersion]) -> Result<Vec<bool>> {
         let conn = self.c();
         let mut st = conn.prepare(
             "SELECT EXISTS(SELECT 1 FROM done d JOIN hash_cache h ON h.local_id = d.local_id AND h.hash = d.hash
-                           WHERE d.local_id = ?1)",
+                           WHERE d.local_id = ?1 AND h.size = ?2 AND h.modified_at = ?3)",
         )?;
-        local_ids
+        items
             .iter()
-            .map(|id| Ok(st.query_row([id], |r| r.get::<_, bool>(0))?))
+            .map(|it| {
+                Ok(
+                    st.query_row(params![it.local_id, it.size as i64, it.modified_at], |r| {
+                        r.get::<_, bool>(0)
+                    })?,
+                )
+            })
             .collect()
     }
 
-    /// Hash of the backed-up version of an item, for "Free up space".
-    pub fn done_hash(&self, local_id: &str) -> Result<Option<String>> {
+    /// Hash of an item's backed-up version, for "Free up space": only when that's the item as it
+    /// is now. An edit saved over a photo since it was sent isn't on the PC, so it isn't freed.
+    pub fn done_hash(&self, it: &ItemVersion) -> Result<Option<String>> {
         Ok(self
             .c()
             .query_row(
                 "SELECT d.hash FROM done d JOIN hash_cache h ON h.local_id = d.local_id AND h.hash = d.hash
-                 WHERE d.local_id = ?1",
-                [local_id],
+                 WHERE d.local_id = ?1 AND h.size = ?2 AND h.modified_at = ?3",
+                params![it.local_id, it.size as i64, it.modified_at],
                 |r| r.get(0),
             )
             .optional()?)
@@ -707,12 +724,26 @@ mod tests {
         s.mark_done("a", "h1", Some("2026/a.jpg")).unwrap();
         // Same version again: skipped.
         assert_eq!(s.enqueue(&[item("a", 10)]).unwrap(), 0);
-        // Edited (new size): queued again.
-        assert_eq!(s.enqueue(&[item("a", 11)]).unwrap(), 1);
+        let v = |id: &str, size: u64| ItemVersion {
+            local_id: id.into(),
+            size,
+            modified_at: 1000,
+        };
         assert_eq!(
-            s.backed_up(&["a".into(), "b".into()]).unwrap(),
+            s.backed_up(&[v("a", 10), v("b", 20)]).unwrap(),
             vec![true, false]
         );
+        assert_eq!(s.done_hash(&v("a", 10)).unwrap().as_deref(), Some("h1"));
+        // Edited (new size): queued again, and no longer counted as backed up, so "Free up
+        // space" can't delete the edit while only the old version is on the PC.
+        assert_eq!(s.enqueue(&[item("a", 11)]).unwrap(), 1);
+        assert_eq!(s.backed_up(&[v("a", 11)]).unwrap(), vec![false]);
+        assert_eq!(s.done_hash(&v("a", 11)).unwrap(), None);
+        let touched = ItemVersion {
+            modified_at: 2000,
+            ..v("a", 10)
+        };
+        assert_eq!(s.backed_up(&[touched]).unwrap(), vec![false]);
         let st = s.queue_stats().unwrap();
         assert_eq!((st.pending, st.done), (2, 1));
     }

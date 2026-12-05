@@ -583,14 +583,20 @@ async fn move_item(
     Ok(new_rel)
 }
 
-/// Keeps the ledger and hash cache pointing at files after Cloudform moves them.
+/// Keeps the ledger and hash cache pointing at files after Cloudform moves them. Every move calls
+/// this first. Nothing was at `to` before (moves never replace), so records still kept there
+/// belong to a file that's gone: they go, so whoever added that file can't delete this one.
 pub async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> anyhow::Result<()> {
+    if from == to {
+        return Ok(());
+    }
     let (f, t) = (from.to_string(), to.to_string());
     let sql = "UPDATE {T} SET {C} = ?3 || substr({C}, length(?2) + 1)
                WHERE library_id = ?1 AND ({C} = ?2 OR substr({C}, 1, length(?2) + 1) = ?2 || '/')";
     let (f2, t2) = (f.clone(), t.clone());
     app.state
         .write(move |c| {
+            crate::scanner::forget_owners(c, lib_id, &t2)?;
             c.execute(
                 &sql.replace("{T}", "ledger").replace("{C}", "rel_path"),
                 params![lib_id, f2, t2],
@@ -600,6 +606,12 @@ pub async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> any
         .await?;
     app.cache
         .write(move |c| {
+            // A hash kept for a file deleted from `to` would clash with the one moving there.
+            c.execute(
+                "DELETE FROM hashes
+                 WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')",
+                params![lib_id, t],
+            )?;
             c.execute(
                 &sql.replace("{T}", "hashes").replace("{C}", "path"),
                 params![lib_id, f, t],

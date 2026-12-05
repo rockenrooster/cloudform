@@ -64,6 +64,48 @@ pub mod codes {
 // Server info and health
 // ---------------------------------------------------------------------------
 
+/// `POST /api/v1/device/home-proof` (no token): a phone asks a plain-HTTP address to prove it's
+/// its server before sending the token there. The server answers only requests that come straight
+/// from the home network, so nobody can fetch an answer through the public address.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeProofRequest {
+    /// [`home_proof::handle`] of the phone's token: names the phone, tells nothing about the token.
+    pub handle: String,
+    /// 32 random bytes, hex: a new question each time.
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeProof {
+    /// [`home_proof::answer`], hex.
+    pub proof: String,
+}
+
+/// What a phone and its server both work out from the token's BLAKE3 hash (the server keeps only
+/// that hash): a public handle for the phone, and the answer to a question only they can give.
+pub mod home_proof {
+    const HANDLE: &str = "cloudform 2026-12-05 home proof: phone handle";
+    const KEY: &str = "cloudform 2026-12-05 home proof: answer key";
+
+    /// The token's BLAKE3 hash (what the server stores, as hex).
+    pub fn token_hash(token: &str) -> [u8; 32] {
+        *blake3::hash(token.as_bytes()).as_bytes()
+    }
+
+    /// Names the phone; reveals nothing that helps answer.
+    pub fn handle(token_hash: &[u8; 32]) -> String {
+        blake3::Hash::from(blake3::derive_key(HANDLE, token_hash))
+            .to_hex()
+            .to_string()
+    }
+
+    /// The answer to `nonce`. Compare with `==` on [`blake3::Hash`], which takes the same time
+    /// whatever the bytes.
+    pub fn answer(token_hash: &[u8; 32], nonce: &[u8]) -> blake3::Hash {
+        blake3::keyed_hash(&blake3::derive_key(KEY, token_hash), nonce)
+    }
+}
+
 /// `GET /api/v1/info` (public).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {

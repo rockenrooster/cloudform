@@ -35,6 +35,7 @@ A = admin + home.
 | --- | --- | --- | --- |
 | GET | `/health` | P | → `HealthPing` (`{"status":"ok","version":"0.1.0"}`) |
 | GET | `/api/v1/info` | P | → `ServerInfo` |
+| POST | `/api/v1/device/home-proof` | P | `HomeProofRequest` → `HomeProof`: the answer to a phone's random question, which only a server keeping its token's hash can give (`cf_proto::home_proof`). Answered only to requests straight from the home network (403 through any proxy), so it can't be fetched through the public address; 404 for a phone it doesn't know. A phone sends its token to a plain-HTTP address only after this checks out on the network it's on |
 | GET | `/api/v1/me` | S | → `Me` (`home_urls` for admins: the direct home-network and `localhost` addresses) |
 | GET | `/api/v1/alerts` | S | → `Alert[]` (admins see server alerts, users see their own) |
 | POST | `/api/v1/alerts/{id}/dismiss` | S | → 204 |
@@ -229,9 +230,9 @@ folder. Who added a file follows it through renames and moves.
 | --- | --- | --- | --- |
 | GET | `/api/v1/shares` | S | → `ShareInfo[]` |
 | POST | `/api/v1/shares` | S | `ShareCreate` → `ShareInfo` |
-| PATCH | `/api/v1/shares/{id}` | S | `SharePatch` → `ShareInfo` |
-| DELETE | `/api/v1/shares/{id}` | S | → 204 (revoke) |
-| GET | `/api/v1/shares/{id}/uploads` | S | → `ShareUpload[]` (an upload link's log: who sent what, newest first) |
+| PATCH | `/api/v1/shares/{id}` | S | `SharePatch` → `ShareInfo`. The link's owner only (its answer holds the link's address) |
+| DELETE | `/api/v1/shares/{id}` | S | → 204 (revoke; its owner or an admin) |
+| GET | `/api/v1/shares/{id}/uploads` | S | → `ShareUpload[]` (an upload link's log: who sent what, newest first; its owner only) |
 
 An upload link is a share whose target is `{"type":"drop","library_id","dir"}` (a writable folder),
 with `note`, `max_bytes` and `per_person` (a folder per sender). `ShareInfo` counts what came in

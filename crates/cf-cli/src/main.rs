@@ -309,16 +309,28 @@ async fn main() -> Result<()> {
         }
         Cmd::Verify { files } => {
             let core = open(&dir)?;
-            let ids: Vec<String> = files
+            // Each file as it is now, the way `backup` described it (an edited one doesn't count).
+            let items: Vec<cf_core::ItemVersion> = files
                 .iter()
-                .map(|p| {
-                    std::fs::canonicalize(p)
-                        .unwrap_or_else(|_| p.clone())
-                        .display()
-                        .to_string()
+                .filter_map(|p| {
+                    let md = std::fs::metadata(p).ok()?;
+                    let modified_at = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    Some(cf_core::ItemVersion {
+                        local_id: std::fs::canonicalize(p)
+                            .unwrap_or_else(|_| p.clone())
+                            .display()
+                            .to_string(),
+                        size: md.len(),
+                        modified_at,
+                    })
                 })
                 .collect();
-            for v in core.verify_for_free_up(&ids).await? {
+            for v in core.verify_for_free_up(&items).await? {
                 println!("safe to delete: {v}");
             }
         }

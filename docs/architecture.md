@@ -361,7 +361,13 @@ itself, and a failure raises an alert and shows on the health page. `cloudform i
 listen port and 443 in Windows Firewall.
 
 Phones learn every address of the server (`alt_urls`: the public address and the home-network
-address) and fail over between them, so backup keeps working away from home.
+address) and fail over between them, so backup keeps working away from home. A phone sends its
+token to a plain-HTTP address only after that address proved, on the network the phone is on now,
+that it's the paired server (`POST /api/v1/device/home-proof`): it answers a random question with a
+key derived from the token's hash, which only the server keeps, and the server answers only
+requests straight from the home network, never through a proxy. Away from home, a stranger
+answering at the home address can't fetch the answer through the public address, so the phone
+uses HTTPS there.
 
 The phone's Rust core checks certificates with Android's own verifier (rustls-platform-verifier,
 set up by `TlsInit` at app start), so the phone's certificate store applies, including user-installed

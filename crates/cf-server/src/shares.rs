@@ -488,9 +488,20 @@ async fn load_share(app: &Arc<App>, id: i64) -> ApiResult<Share> {
         .ok_or_else(|| AppError::not_found("No such share."))
 }
 
+/// A link the caller may revoke: their own, or anyone's for an admin.
 async fn own_share(app: &Arc<App>, caller: &Caller, id: i64) -> ApiResult<Share> {
     let s = load_share(app, id).await?;
     if s.owner_id != caller.user.id && !caller.user.is_admin {
+        return Err(AppError::not_found("No such share."));
+    }
+    Ok(s)
+}
+
+/// A link only its owner may change or read back: the answer carries its address, which opens
+/// whatever it shares (an encrypted group's photos too), so not even an admin gets someone else's.
+async fn my_share(app: &Arc<App>, caller: &Caller, id: i64) -> ApiResult<Share> {
+    let s = load_share(app, id).await?;
+    if s.owner_id != caller.user.id {
         return Err(AppError::not_found("No such share."));
     }
     Ok(s)
@@ -503,7 +514,7 @@ async fn update(
     Path(id): Path<i64>,
     Json(p): Json<SharePatch>,
 ) -> ApiResult<Json<ShareInfo>> {
-    own_share(&app, &caller, id).await?;
+    my_share(&app, &caller, id).await?;
     let pw = match p.password.as_deref() {
         Some("") => Some(None),
         Some(x) => Some(Some(hash_password(x)?)),
@@ -1299,11 +1310,14 @@ fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
 /// Links to a folder or file follow it when it's renamed or moved in Cloudform.
 pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> ApiResult<()> {
     let (from, to) = (from.to_string(), to.to_string());
-    if from.is_empty() {
+    if from.is_empty() || from == to {
         return Ok(());
     }
     app.state
         .write(move |c| {
+            // Nothing was at `to` before (moves never replace): links still aimed there were for
+            // something deleted, and mustn't open what moves in.
+            revoke_at(c, lib_id, &to)?;
             let rows: Vec<(i64, String)> = {
                 let mut st = c.prepare("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
                 let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1335,6 +1349,39 @@ pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str)
             Ok(())
         })
         .await?;
+    Ok(())
+}
+
+/// Stops the links aimed at `rel` or below it (a folder, a file, an upload folder): what was
+/// shared there is gone, so a new file or folder at that path isn't what the link's owner shared.
+/// In the caller's transaction.
+pub(crate) fn revoke_at(c: &rusqlite::Connection, lib_id: i64, rel: &str) -> anyhow::Result<()> {
+    let rows: Vec<(i64, String)> = {
+        let mut st = c.prepare("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let under = format!("{rel}/");
+    for (id, t) in rows {
+        let Ok(target) = serde_json::from_str::<ShareTarget>(&t) else {
+            continue;
+        };
+        let at = match &target {
+            ShareTarget::Folder { library_id, dir } | ShareTarget::Drop { library_id, dir }
+                if *library_id == lib_id =>
+            {
+                Some(dir.as_str())
+            }
+            ShareTarget::File { library_id, path } if *library_id == lib_id => Some(path.as_str()),
+            _ => None,
+        };
+        if at.is_some_and(|p| p == rel || p.starts_with(&under)) {
+            c.execute(
+                "UPDATE shares SET revoked_at = ?2 WHERE id = ?1",
+                params![id, now_ms()],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1736,7 +1783,7 @@ async fn uploads_log(
     caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<ShareUpload>>> {
-    own_share(&app, &caller, id).await?;
+    my_share(&app, &caller, id).await?;
     Ok(Json(
         app.state
             .read(move |c| {

@@ -614,9 +614,24 @@ async fn move_rows(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<
     remap(app, lib_id, moved).await
 }
 
+/// Forgets who added what at or below `rel` (backups in the ledger, browser uploads' owners): no
+/// file there is theirs any more. In the caller's transaction.
+pub(crate) fn forget_owners(c: &rusqlite::Connection, lib_id: i64, rel: &str) -> Result<()> {
+    for table in ["ledger", "file_owners"] {
+        c.execute(
+            &format!(
+                "DELETE FROM {table}
+                 WHERE library_id = ?1 AND (rel_path = ?2 OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')"
+            ),
+            params![lib_id, rel],
+        )?;
+    }
+    Ok(())
+}
+
 /// Keeps the records kept by path (backups in the ledger, browser uploads' owners) on files that
 /// moved, so the phone that sent one, or whoever uploaded it, can still verify or delete it.
-async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()> {
+pub(crate) async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> Result<()> {
     let (from, to) = (from.to_string(), to.to_string());
     app.state
         .write(move |c| {

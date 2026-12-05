@@ -543,7 +543,7 @@ fun PhoneScreen() {
 internal suspend fun loadPhoneItems(ctx: Context, buckets: Set<String>): Pair<List<PhoneItem>, Set<String>> = withContext(Dispatchers.IO) {
     val g = ctx.graph
     val list = runCatching { PhoneMedia.phoneItems(ctx, buckets) }.getOrDefault(emptyList())
-    val flags = runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.localId }) } }.getOrDefault(emptyList())
+    val flags = runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.toLocal() }) } }.getOrDefault(emptyList())
     list to list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
 }
 
@@ -641,7 +641,7 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
                 f.message = null
                 scope.launch {
                     try {
-                        val verified = g.core.verifyForFreeUp(chosen.map { it.localId }).toSet()
+                        val verified = g.core.verifyForFreeUp(chosen.map { it.toLocal() }).toSet()
                         val ok = chosen.filter { it.localId in verified }
                         val kept = chosen.size - ok.size
                         if (ok.isEmpty()) {

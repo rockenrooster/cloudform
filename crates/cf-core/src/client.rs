@@ -25,9 +25,10 @@ enum Payload {
 /// API client. A server can have several addresses (home network, public HTTPS); when the current
 /// one can't be reached, requests fail over to the next and stay there while it works.
 ///
-/// The token goes to a plain-HTTP address only once that address has answered with the paired
-/// server's id on the network the phone is on now: away from home, the same home address can be
-/// someone else's machine. HTTPS addresses are vouched for by their certificate.
+/// The token goes to a plain-HTTP address only once that address has proved it's the paired
+/// server on the network the phone is on now (`/api/v1/device/home-proof`): away from home, the
+/// same home address can be someone else's machine. HTTPS addresses are vouched for by their
+/// certificate.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -36,11 +37,9 @@ pub struct Client {
     token: Option<String>,
     /// App version name and code, reported on every request (heartbeat shows it in the web app).
     app: Option<(String, i64)>,
-    /// The paired server's id (None: not known yet, so nothing is checked).
-    server_id: Option<String>,
     /// Bumped when the phone changes network: plain-HTTP addresses are checked again after it.
     epoch: Arc<AtomicU64>,
-    /// Address index → the network epoch it last answered with the paired server's id in.
+    /// Address index → the network epoch it last proved it's the paired server in.
     checked: Arc<Mutex<HashMap<usize, u64>>>,
     /// One check at a time (a screenful of thumbnails asks at once). Holds each address's last
     /// failed check (when, and whether anything answered) for the callers that waited on it.
@@ -81,17 +80,10 @@ impl Client {
             active: Arc::new(AtomicUsize::new(0)),
             token,
             app: None,
-            server_id: None,
             epoch: Arc::new(AtomicU64::new(0)),
             checked: Arc::new(Mutex::new(HashMap::new())),
             tries: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
-    }
-
-    /// The paired server's id: plain-HTTP addresses must answer with it before the token goes there.
-    pub fn with_server_id(mut self, id: Option<String>) -> Self {
-        self.server_id = id.filter(|s| !s.is_empty());
-        self
     }
 
     /// The phone is on another network now: plain-HTTP addresses are checked again before use.
@@ -99,10 +91,10 @@ impl Client {
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Whether address `i` must answer with the server's id before the token goes to it.
+    /// Whether address `i` must prove it's the paired server before the token goes to it: a
+    /// plain-HTTP address not yet checked on this network.
     fn needs_check(&self, i: usize) -> bool {
-        self.server_id.is_some()
-            && self.token.is_some()
+        self.token.is_some()
             && self.bases[i].scheme() == "http"
             && self
                 .checked
@@ -112,8 +104,11 @@ impl Client {
                 != Some(&self.epoch.load(Ordering::Relaxed))
     }
 
-    /// Asks address `i` who it is, without the token. Ok(false): something answered, but not this
-    /// server; Err: nothing answered (unreachable).
+    /// Asks address `i` to prove it's the paired server, without the token: a new random question
+    /// that only a server keeping the token's hash can answer, and that the real server answers
+    /// only on its home network (so a stranger answering at the home address elsewhere can't
+    /// fetch the answer from it). Ok(false): something answered, but not this server; Err:
+    /// nothing answered (unreachable).
     async fn confirm(&self, i: usize) -> Result<bool> {
         let asked = Instant::now();
         let mut tries = self.tries.lock().await;
@@ -134,12 +129,22 @@ impl Client {
             };
         }
         let epoch = self.epoch.load(Ordering::Relaxed);
+        let Some(token) = self.token.as_deref() else {
+            return Ok(true); // nothing to protect
+        };
+        let key = home_proof::token_hash(token);
+        let nonce: [u8; 32] = rand::random();
+        let ask = HomeProofRequest {
+            handle: home_proof::handle(&key),
+            nonce: nonce.iter().map(|b| format!("{b:02x}")).collect(),
+        };
         let url = self.bases[i]
-            .join("api/v1/info")
+            .join("api/v1/device/home-proof")
             .map_err(|e| CoreError::Other(e.to_string()))?;
         let resp = match self
             .http
-            .get(url)
+            .post(url)
+            .json(&ask)
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -154,9 +159,10 @@ impl Client {
                 return Ok(false);
             }
         };
-        let ours = match resp.json::<ServerInfo>().await {
-            Ok(info) => Some(&info.server_id) == self.server_id.as_ref(),
-            Err(_) => false, // not Cloudform at all
+        let ours = match resp.json::<HomeProof>().await {
+            Ok(p) => blake3::Hash::from_hex(p.proof.as_bytes())
+                .is_ok_and(|h| h == home_proof::answer(&key, &nonce)),
+            Err(_) => false, // refused, or not Cloudform at all
         };
         if ours {
             self.checked
@@ -908,9 +914,10 @@ mod tests {
         assert_eq!(c.base_urls().len(), 2);
     }
 
-    /// A fake server answering every request with `/api/v1/info` as server `id`; counts requests
-    /// that carried a token.
-    /// A server answering every request with its info: counts requests with a token, and all.
+    /// A fake server for a phone whose token is "t": `/api/v1/device/home-proof` answers as the
+    /// paired server would when `id` is "s" (it knows the token's hash), and as a stranger would
+    /// otherwise (it says the server's id, but can't know the hash); every other request gets
+    /// the server's info. Counts requests with a token, and all connections.
     async fn fake(id: &'static str) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -921,17 +928,51 @@ mod tests {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             while let Ok((mut s, _)) = listener.accept().await {
                 all.fetch_add(1, Ordering::Relaxed);
+                // The head, then as much body as it says.
+                let mut req = Vec::new();
                 let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                if String::from_utf8_lossy(&buf[..n])
-                    .to_lowercase()
-                    .contains("authorization:")
-                {
+                let body_at = loop {
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                    if n == 0 {
+                        break req.len();
+                    }
+                };
+                let head = String::from_utf8_lossy(&req[..body_at]).to_lowercase();
+                let len = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while req.len() < body_at + len {
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                if head.contains("authorization:") {
                     seen.fetch_add(1, Ordering::Relaxed);
                 }
-                let body = format!(
-                    r#"{{"server_id":"{id}","name":"n","version":"0","api":1,"needs_setup":false,"home":true,"min_app_version_code":0}}"#
-                );
+                let body = if head.starts_with("post /api/v1/device/home-proof") {
+                    let ask: HomeProofRequest = serde_json::from_slice(&req[body_at..]).unwrap();
+                    let nonce: Vec<u8> = (0..ask.nonce.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&ask.nonce[i..i + 2], 16).unwrap())
+                        .collect();
+                    let known = home_proof::token_hash(if id == "s" { "t" } else { "guess" });
+                    format!(
+                        r#"{{"proof":"{}"}}"#,
+                        home_proof::answer(&known, &nonce).to_hex()
+                    )
+                } else {
+                    format!(
+                        r#"{{"server_id":"{id}","name":"n","version":"0","api":1,"needs_setup":false,"home":true,"min_app_version_code":0}}"#
+                    )
+                };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -948,8 +989,7 @@ mod tests {
         let (ours, our_tokens, _) = fake("s").await;
         let c = Client::new(&format!("http://127.0.0.1:{stranger}"), Some("t".into()))
             .unwrap()
-            .with_alternates(&[format!("http://127.0.0.1:{ours}")])
-            .with_server_id(Some("s".into()));
+            .with_alternates(&[format!("http://127.0.0.1:{ours}")]);
         assert_eq!(c.info().await.unwrap().server_id, "s");
         assert_eq!(
             stranger_tokens.load(Ordering::Relaxed),
@@ -971,9 +1011,7 @@ mod tests {
     #[tokio::test]
     async fn callers_waiting_on_a_check_share_its_answer() {
         let (stranger, _, asked) = fake("someone-else").await;
-        let c = Client::new(&format!("http://127.0.0.1:{stranger}"), Some("t".into()))
-            .unwrap()
-            .with_server_id(Some("s".into()));
+        let c = Client::new(&format!("http://127.0.0.1:{stranger}"), Some("t".into())).unwrap();
         let (a, b, d) = tokio::join!(
             c.ensure_verified_base_url(),
             c.ensure_verified_base_url(),
@@ -984,7 +1022,9 @@ mod tests {
     }
 
     /// A server that answers each request with `reply(request)`: a status and a body. Keeps
-    /// every request it was sent (head and body).
+    /// every request it was sent (head and body). It proves it's the server of a phone whose
+    /// token is "t" (plain-HTTP addresses must, before the token goes there) without bothering
+    /// `reply` or the log with it.
     async fn scripted(reply: fn(&str) -> (u16, Vec<u8>)) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -1015,8 +1055,19 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&req).to_string();
-                log.lock().unwrap().push(text.clone());
-                let (status, body) = reply(&text);
+                let (status, body) = if text.starts_with("POST /api/v1/device/home-proof ") {
+                    let at = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+                    let ask: HomeProofRequest = serde_json::from_str(&text[at..]).unwrap();
+                    let nonce: Vec<u8> = (0..ask.nonce.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&ask.nonce[i..i + 2], 16).unwrap())
+                        .collect();
+                    let proof = home_proof::answer(&home_proof::token_hash("t"), &nonce);
+                    json(200, &format!(r#"{{"proof":"{}"}}"#, proof.to_hex()))
+                } else {
+                    log.lock().unwrap().push(text.clone());
+                    reply(&text)
+                };
                 let head = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()

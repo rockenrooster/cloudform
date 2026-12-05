@@ -138,6 +138,37 @@ TID=$(curl -sf "${C[@]}" "$S/api/v1/trash" | J "print(d[0]['id'])")
 curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$TID/restore" >/dev/null
 [[ -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "restore"
 pass "delete to trash and restore"
+# A link follows what it shares into the Trash and back out: a new folder at the old path isn't
+# what was shared.
+UPLOAD() { # folder, name, local file: into library 1 from the browser
+  local up
+  up=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d "{\"library_id\":1,\"dir\":\"$1\",\"name\":\"$2\",\"size\":$(stat -c %s "$3")}" | J "print(d['upload_id'])" | tr -d '\r')
+  curl -sf "${C[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @"$3" "$S/api/v1/files/uploads/$up?offset=0" >/dev/null
+  curl -sf "${C[@]}" -X POST "$S/api/v1/files/uploads/$up/commit" >/dev/null
+}
+ZIPPED() { # what a link's "Download all" holds
+  if [[ $(curl -s -o "$WORK/z.zip" -w "%{http_code}" "$S/s/$1/zip") == 200 ]]; then
+    python -c "import zipfile,sys; print(' '.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))" "$WORK/z.zip" | tr -d '\r'
+  fi
+}
+for n in 1 2; do
+  python -c "import sys; open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read()+sys.argv[3].encode())" \
+    "$WORK/phone/DCIM/Camera/IMG_20240422_130300.jpg" "$WORK/gone$n.jpg" "gone$n"
+done
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/mkdir" -d '{"library_id":1,"path":"","name":"Gone"}' >/dev/null || fail "mkdir Gone"
+UPLOAD Gone shared.jpg "$WORK/gone1.jpg"
+GTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d '{"target":{"type":"folder","library_id":1,"dir":"Gone"},"allow_download":true}' | J "print(d['token'])" | tr -d '\r')
+for _ in $(seq 1 20); do [[ $(ZIPPED "$GTOK") == *shared.jpg* ]] && break; sleep 0.5; done
+[[ $(ZIPPED "$GTOK") == *shared.jpg* ]] || fail "a folder's link holds its photo: $(ZIPPED "$GTOK")"
+GID=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["Gone"]}' | J "print(d['trash_ids'][0])" | tr -d '\r')
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/mkdir" -d '{"library_id":1,"path":"","name":"Gone"}' >/dev/null || fail "a new folder with the old name"
+UPLOAD Gone private.jpg "$WORK/gone2.jpg"
+sleep 2
+[[ $(ZIPPED "$GTOK") != *private.jpg* ]] || fail "a deleted folder's link must not show a new folder at its path"
+curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$GID/restore" >/dev/null || fail "restore the shared folder"
+for _ in $(seq 1 20); do [[ $(ZIPPED "$GTOK") == shared.jpg ]] && break; sleep 0.5; done
+[[ $(ZIPPED "$GTOK") == shared.jpg ]] || fail "the link holds its own folder again once it's back: $(ZIPPED "$GTOK")"
+pass "a link follows what it shares into the Trash and back, never onto something new at that path"
 R=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["2025/IMG_20250608_110100.jpg","2025/not-there.jpg"]}')
 UNDO=$(echo "$R" | J "assert len(d['trash_ids'])==1, d; print(d['trash_ids'][0])" | tr -d '\r') || fail "delete should answer with its Trash entries: $R"
 curl -sf "${C[@]}" -X POST "$S/api/v1/trash/$UNDO/restore" >/dev/null
@@ -193,6 +224,15 @@ curl -sf -c "$WORK/outside.txt" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/outside.txt" "${OUTSIDE[@]}" "$S/api/v1/libraries") == 200 ]] || fail "outside session"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/outside.txt" "${OUTSIDE[@]}" "$S/api/v1/admin/settings") == 403 ]] || fail "admin page reachable from outside"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -b "$WORK/cookies.txt" "${HOME_IP[@]}" "$S/api/v1/admin/settings") == 200 ]] || fail "admin page blocked at home"
+# A phone's server proves itself (before the phone sends its token over plain HTTP) only to
+# requests straight from home: never through a proxy, even one that says the caller is at home.
+PROOF='{"handle":"00","nonce":"0000000000000000000000000000000000000000000000000000000000000000"}'
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/device/home-proof" -d "$PROOF") == 403 ]] \
+  || fail "no home proof for a request from outside"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${HOME_IP[@]}" "${JSON[@]}" -X POST "$S/api/v1/device/home-proof" -d "$PROOF") == 403 ]] \
+  || fail "no home proof through a proxy, whatever it says"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${JSON[@]}" -H "x-cloudform: 1" -X POST "$S/api/v1/device/home-proof" -d "$PROOF") == 404 ]] \
+  || fail "no home proof for a phone this server doesn't know"
 # A family account without its authenticator app yet: not from outside, and at home only to set it up.
 KID=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/users" -d '{"username":"kid","display_name":"Kid","password":"kid password 1","is_admin":false,"library_ids":[1]}' | J "print(d['user']['id'])" | tr -d '\r')
 [[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${OUTSIDE[@]}" "${JSON[@]}" -X POST "$S/api/v1/auth/login" -d '{"username":"kid","password":"kid password 1"}') == 403 ]] \
@@ -316,9 +356,34 @@ printf hello | curl -sf "${K[@]}" -H "content-type: application/octet-stream" -X
 KNOTE=$(curl -sf "${K[@]}" -X POST "$S/api/v1/files/uploads/$UP/commit" | J "print(d['path'])" | tr -d '\r')
 [[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==[], d" <"$WORK/kdel.json" \
   || fail "kid's browser upload should be kid's to delete: $(cat "$WORK/kdel.json")"
+# Who added a file goes into the Trash with it and comes back with it: a photo put at a deleted
+# upload's old path isn't the uploader's to delete.
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"]}") == 200 ]] || fail "kid deletes kid's upload: $(cat "$WORK/kdel.json")"
+KNTID=$(J "print(d['trash_ids'][0])" <"$WORK/kdel.json" | tr -d '\r')
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"$OREL\"],\"dest\":\"2026\"}" >/dev/null || fail "kid moves the owner's photo"
+curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":1,\"path\":\"2026/${OREL##*/}\",\"new_name\":\"${KNOTE##*/}\"}" >/dev/null \
+  || fail "kid renames it to the deleted upload's name"
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==['$KNOTE'], d" <"$WORK/kdel.json" \
+  || fail "a file put at a deleted upload's path isn't the uploader's: $(cat "$WORK/kdel.json")"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/rename" -d "{\"library_id\":1,\"path\":\"$KNOTE\",\"new_name\":\"${OREL##*/}\"}" >/dev/null || fail "rename it back"
+curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"2026/${OREL##*/}\"],\"dest\":\"2023\"}" >/dev/null || fail "move it back"
+[[ -f "$WORK/lib/Media/$OREL" ]] || fail "the owner's photo should be back in 2023"
+curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KNTID/restore" >/dev/null || fail "kid puts the upload back"
+[[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==[], d" <"$WORK/kdel.json" \
+  || fail "a restored upload is its uploader's again: $(cat "$WORK/kdel.json")"
+# Cloudform's own folder can't be reached by another name for it (Windows drops a trailing dot).
+for q in ".cloudform." ".cloudform./trash" ".CLOUDFORM ./tmp"; do
+  [[ $(curl -s -o /dev/null -w "%{http_code}" -G "${K[@]}" "$S/api/v1/files" --data-urlencode "library_id=1" --data-urlencode "path=$q") == 400 ]] \
+    || fail "listing \"$q\" must be refused"
+done
+[[ $(curl -s -o /dev/null -w "%{http_code}" -G "${K[@]}" "$S/api/v1/files/download" --data-urlencode "library_id=1" --data-urlencode "path=.cloudform./library.json") == 400 ]] \
+  || fail "Cloudform's marker file must not download under another name"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dest\":\".cloudform./trash\"}") == 400 ]] \
+  || fail "nothing moves into Cloudform's own folder under another name"
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":1,\"paths\":[\"$KREL\",\"$KNOTE\",\"$OREL\",\"2026\"],\"dry_run\":true}" \
   | J "assert d['refused']==[], d" || fail "an admin may delete anything"
 pass "each account deletes only what it added, admins anything; family Trash shows only their own"
+pass "who added a file follows it into the Trash and back; Cloudform's own folder has no other name"
 
 # An admin points an account's phones (already paired ones too) at any folder: outside every library
 # it becomes a library of its own that the account is given; inside one it's a folder in it.
@@ -658,6 +723,16 @@ TH=$(find "$WORK/data/cache/thumbs" -name "$PUID.*" | head -1); [[ -n "$TH" ]] &
 SHARE() { curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"items\",\"uids\":[\"$PUID\"]},\"show_location\":$1}" | J "print(d['token'])" | tr -d '\r'; }
 SHT=$(SHARE true) && [[ -n "$SHT" ]] || fail "share an encrypted photo by link"
 SHT2=$(SHARE false) && [[ -n "$SHT2" ]] || fail "share it without its location"
+# Only a link's owner changes it or reads it back: an admin outside the group can't get a member's
+# link by editing it, nor its uploads log, but may still revoke it.
+SID3=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"items\",\"uids\":[\"$PUID\"]},\"password\":\"kid secret\"}" | J "print(d['id'])" | tr -d '\r')
+[[ -n "$SID3" ]] || fail "a member's password-protected link"
+[[ $(curl -s -o "$WORK/patch.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/shares/$SID3" -d '{"password":""}') == 404 ]] \
+  && ! grep -q '"token"' "$WORK/patch.json" || fail "an admin edited or read back a member's link: $(cat "$WORK/patch.json")"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/shares/$SID3/uploads") == 404 ]] || fail "an admin read a member's link log"
+curl -sf "${K[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/shares/$SID3" -d '{"title":"Mine"}' | J "assert d['title']=='Mine' and d['token'], d" \
+  || fail "a link's owner edits it"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X DELETE "$S/api/v1/shares/$SID3") == 204 ]] || fail "an admin may still revoke any link"
 for t in "$SHT" "$SHT2"; do
   curl -sf "$S/s/$t/o/$PUID?download=1" -o "$WORK/shared.jpg" || fail "open the shared original"
   cmp -s "$WORK/shared.jpg" "$WORK/privphone/DCIM/IMG_20261109_100000.jpg" || fail "a link serves the decrypted original"
@@ -853,9 +928,9 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/undated" 2>/dev/null
 echo "$OUT" | grep -q "Uploaded 1," || fail "undated photo backup: $OUT"
 UNDATED="$WORK/lib/Media/2019/holiday.jpg"
 [[ -f "$UNDATED" ]] || fail "a photo with no date of its own goes to its file's year"
-mt() { python -c "import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))" "$1" | tr -d ''; }
+mt() { python -c "import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))" "$1" | tr -d '\r'; }
 [[ $(mt "$UNDATED") == $(mt "$WORK/undated/DCIM/holiday.jpg") ]] || fail "the copy on the PC keeps the file's own date"
-in_june_2019() { curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets'] if b['key']=='2019-06'))" | tr -d ''; }
+in_june_2019() { curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets'] if b['key']=='2019-06'))" | tr -d '\r'; }
 for _ in $(seq 1 20); do [[ $(in_june_2019) == 1 ]] && break; sleep 0.5; done
 [[ $(in_june_2019) == 1 ]] || fail "the timeline shows a photo with no date of its own on its file's day"
 pass "a photo with no date of its own keeps its file's date: its year's folder, that day on the timeline"

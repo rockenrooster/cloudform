@@ -17,7 +17,7 @@ use cf_proto::*;
 pub use backup::{BackupListener, BackupSummary, FileOpener, Phase, Progress};
 pub use client::{Client, parse_pair_url};
 pub use error::{CoreError, Result};
-pub use store::{FolderView, ListFilter, LocalItem, MonthCount, QueueStats, Store};
+pub use store::{FolderView, ItemVersion, ListFilter, LocalItem, MonthCount, QueueStats, Store};
 
 /// Outcome of a password sign-in from a device.
 pub enum DeviceLogin {
@@ -32,8 +32,6 @@ pub struct Core {
     pub store: Store,
     client: RwLock<Option<Client>>,
     app: RwLock<Option<(String, i64)>>,
-    /// The paired server's id: plain-HTTP addresses must answer with it before the token goes there.
-    server_id: RwLock<Option<String>>,
     cancel: AtomicBool,
     running: AtomicBool,
 }
@@ -45,7 +43,6 @@ impl Core {
             store: Store::open(&data_dir.join("cloudform-core.db"))?,
             client: RwLock::new(None),
             app: RwLock::new(None),
-            server_id: RwLock::new(None),
             cancel: AtomicBool::new(false),
             running: AtomicBool::new(false),
         })
@@ -63,28 +60,12 @@ impl Core {
 
     /// `alternates` are the server's other addresses (from pairing and heartbeats).
     pub fn set_session(&self, server_url: &str, token: &str, alternates: &[String]) -> Result<()> {
-        let id = self
-            .server_id
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let mut c = Client::new(server_url, Some(token.to_string()))?
-            .with_alternates(alternates)
-            .with_server_id(id);
+        let mut c = Client::new(server_url, Some(token.to_string()))?.with_alternates(alternates);
         if let Some((v, code)) = self.app.read().unwrap_or_else(|p| p.into_inner()).clone() {
             c = c.with_app(&v, code);
         }
         *self.client.write().unwrap_or_else(|p| p.into_inner()) = Some(c);
         Ok(())
-    }
-
-    /// The paired server's id (from pairing): the session checks plain-HTTP addresses against it.
-    pub fn set_server_id(&self, id: Option<String>) {
-        *self.server_id.write().unwrap_or_else(|p| p.into_inner()) = id.clone();
-        let mut c = self.client.write().unwrap_or_else(|p| p.into_inner());
-        if let Some(cl) = c.take() {
-            *c = Some(cl.with_server_id(id));
-        }
     }
 
     /// The phone moved to another network: plain-HTTP addresses are checked again before use.
@@ -111,7 +92,6 @@ impl Core {
 
     pub fn clear_session(&self) -> Result<()> {
         *self.client.write().unwrap_or_else(|p| p.into_inner()) = None;
-        *self.server_id.write().unwrap_or_else(|p| p.into_inner()) = None;
         self.store.reset_listing()
     }
 
@@ -244,13 +224,14 @@ impl Core {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Asks the server to re-hash backed-up files on disk; returns the ids safe to delete on the phone.
-    pub async fn verify_for_free_up(&self, local_ids: &[String]) -> Result<Vec<String>> {
+    /// Asks the server to re-hash backed-up files on disk; returns the ids safe to delete on the
+    /// phone. Only files backed up as they are now count: one edited since stays.
+    pub async fn verify_for_free_up(&self, local: &[ItemVersion]) -> Result<Vec<String>> {
         let mut items = vec![];
-        for id in local_ids {
-            if let Some(h) = self.store.done_hash(id)? {
+        for it in local {
+            if let Some(h) = self.store.done_hash(it)? {
                 items.push(VerifyItem {
-                    local_id: id.clone(),
+                    local_id: it.local_id.clone(),
                     hash: h,
                 });
             }

@@ -31,6 +31,7 @@ type S = State<Arc<App>>;
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/info", get(info))
+        .route("/device/home-proof", post(home_proof_answer))
         .route("/me", get(me))
         .route("/alerts", get(alerts))
         .route("/alerts/{id}/dismiss", post(dismiss_alert))
@@ -146,6 +147,48 @@ async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<S
         home: client.home,
         min_app_version_code: MIN_APP_VERSION_CODE,
         music_sync: app.settings().music_sync,
+    }))
+}
+
+/// Proves to a phone that this is its server before it sends its token over plain HTTP: the answer
+/// needs the token's hash, which only this server keeps. Only requests straight from the home
+/// network get one (none through a proxy), so a stranger who answers at the home address on some
+/// other network can't fetch it through the public address.
+async fn home_proof_answer(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    headers: HeaderMap,
+    Json(r): Json<HomeProofRequest>,
+) -> ApiResult<Json<HomeProof>> {
+    let forwarded = ["x-forwarded-for", "forwarded", "x-real-ip"]
+        .iter()
+        .any(|h| headers.contains_key(*h));
+    if !client.home || forwarded {
+        return Err(AppError::home_only());
+    }
+    let nonce = hex::decode(&r.nonce)
+        .ok()
+        .filter(|n| n.len() == 32)
+        .ok_or_else(|| AppError::bad("The question must be 32 bytes."))?;
+    let handle = r.handle.to_ascii_lowercase();
+    let hashes: Vec<String> = app
+        .state
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT d.token_hash FROM devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.revoked_at IS NULL AND u.disabled = 0",
+            )?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<Result<Vec<String>, _>>()?)
+        })
+        .await?;
+    let key = hashes
+        .iter()
+        .filter_map(|h| <[u8; 32]>::try_from(hex::decode(h).ok()?).ok())
+        .find(|k| home_proof::handle(k) == handle)
+        .ok_or_else(|| AppError::not_found("No such phone."))?;
+    Ok(Json(HomeProof {
+        proof: home_proof::answer(&key, &nonce).to_hex().to_string(),
     }))
 }
 

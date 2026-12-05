@@ -168,7 +168,6 @@ class Session(private val g: Graph) {
             s.clearSession()
             return
         }
-        g.core.setServerId(s.serverId.ifEmpty { null })
         runCatching { g.core.setSession(s.serverUrl, t, s.altUrls.toList()) }.onFailure { Log.w(TAG, "setSession failed", it); return }
         token = t
         _state.value = State.Paired(s.serverUrl, s.serverName, s.userName)
@@ -176,7 +175,6 @@ class Session(private val g: Graph) {
 
     fun save(p: Pairing) {
         val s = g.settings
-        g.core.setServerId(p.serverId.ifEmpty { null })
         g.core.setSession(p.serverUrl, p.token, p.altUrls)
         s.serverUrl = p.serverUrl
         s.serverId = p.serverId
@@ -210,18 +208,6 @@ class Session(private val g: Graph) {
         if (urls.toSet() == s.altUrls) return
         s.altUrls = urls.toSet()
         runCatching { g.core.setSession(s.serverUrl, t, urls) }
-    }
-
-    /**
-     * Paired before the app kept the server's id: learn it from the address that just took this
-     * phone's token (trust on first use, once).
-     */
-    suspend fun learnServerId() {
-        if (g.settings.serverId.isNotEmpty()) return
-        val url = serverUrl ?: return
-        val id = runCatching { g.core.serverInfo(url).serverId }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
-        g.settings.serverId = id
-        g.core.setServerId(id)
     }
 
     private val confirming = AtomicBoolean(false)

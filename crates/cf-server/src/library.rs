@@ -187,19 +187,30 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
 }
 
 /// Validates a client-supplied relative path and joins it to `root`. Rejects `..`, absolute paths,
-/// drive letters, alternate data streams and Cloudform's internal folder.
+/// drive letters, alternate data streams and Cloudform's internal folder, by any name Windows
+/// opens it under: one ending in dots or spaces (`.cloudform.` is `.cloudform`) or a short name.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
     let mut out = root.to_path_buf();
     for (i, seg) in rel.split(['/', '\\']).filter(|s| !s.is_empty()).enumerate() {
-        if seg == "." || seg == ".." || seg.contains(':') || seg.contains('\0') {
+        // Windows drops trailing dots and spaces (`x.` opens `x`), and can't make such names.
+        if seg == "." || seg == ".." || seg.contains([':', '\0']) || seg.ends_with(['.', ' ']) {
             return Err(AppError::bad("That path isn't allowed."));
         }
-        if i == 0 && seg.eq_ignore_ascii_case(INTERNAL) {
+        if i == 0 && (seg.eq_ignore_ascii_case(INTERNAL) || short_name_of_internal(root, seg)) {
             return Err(AppError::bad("That folder is Cloudform's own."));
         }
         out.push(seg);
     }
     Ok(out)
+}
+
+/// A short (8.3) name a drive gave the internal folder, like `CLOUDF~1`: it opens the same folder.
+fn short_name_of_internal(root: &Path, seg: &str) -> bool {
+    seg.contains('~')
+        && std::fs::canonicalize(root.join(seg))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.eq_ignore_ascii_case(INTERNAL)))
+            .unwrap_or(false)
 }
 
 /// Normalizes a relative path to `/`-separated without leading/trailing slashes.
@@ -462,6 +473,59 @@ mod tests {
         assert!(safe_join(root, "a.jpg:stream").is_err());
         assert!(safe_join(root, ".cloudform/tmp").is_err());
         assert!(safe_join(root, "x/.cloudform").is_ok());
+    }
+
+    #[test]
+    fn safe_join_refuses_names_windows_shortens() {
+        let root = Path::new("D:/Media");
+        for rel in [
+            ".cloudform.",
+            ".cloudform./trash/0e2e",
+            ".CLOUDFORM ./tmp",
+            ".cloudform../library.json",
+            "2025./a.jpg",
+            "2025 /a.jpg",
+            "2025/a.jpg.",
+            "2025/a.jpg ",
+        ] {
+            assert!(safe_join(root, rel).is_err(), "{rel}");
+        }
+        assert!(safe_join(root, "a.b/c.d.jpg").is_ok());
+        assert!(safe_join(root, " lead/~$notes.docx").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn safe_join_refuses_the_internal_folders_short_name() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let d = tempfile::tempdir().unwrap();
+        let internal = d.path().join(INTERNAL);
+        std::fs::create_dir_all(internal.join("trash")).unwrap();
+        let wide: Vec<u16> = internal.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` u16s.
+        let n = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        } as usize;
+        assert!(n > 0 && n < buf.len());
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+        let name = short.file_name().unwrap().to_string_lossy().into_owned();
+        if name.eq_ignore_ascii_case(INTERNAL) {
+            eprintln!("this drive makes no short names; nothing to check");
+            return;
+        }
+        assert!(
+            safe_join(d.path(), &format!("{name}/trash")).is_err(),
+            "{name}"
+        );
+        assert!(
+            safe_join(d.path(), "OTHER~1/x").is_ok(),
+            "a short-looking name of nothing"
+        );
     }
 
     #[test]

@@ -123,7 +123,7 @@ class Graph(val app: Application) {
 
     /**
      * Adds the device token to requests for the paired server only, sent to an address known to be
-     * it (HTTPS, or a plain-HTTP one that answered with the server's id on this network).
+     * it (HTTPS, or a plain-HTTP one that proved it's the paired server on this network).
      */
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)

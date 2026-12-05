@@ -497,6 +497,17 @@ pub(crate) async fn trash_one(
             .await;
         return Err(AppError::internal(format!("{e:#}")));
     }
+    // Who added it goes into the Trash with it (and back out on restore): a file put at its old
+    // path later isn't theirs.
+    // Its links go too, where they open nothing (back out on restore): a new file or folder at the
+    // old path isn't what was shared.
+    let trash_rel = format!("{INTERNAL}/trash/{slot}/{name}");
+    if let Err(e) = scanner::repath(app, lib.id, rel, &trash_rel).await {
+        tracing::warn!("trash: who added {rel} stays at its old path: {e:#}");
+    }
+    if let Err(e) = crate::shares::fix_paths(app, lib.id, rel, &trash_rel).await {
+        tracing::warn!("trash: links to {rel} stay at its old path: {e:#}");
+    }
     scanner::remove_prefix(app, lib.id, rel).await?;
     Ok(Some(id))
 }
@@ -946,6 +957,10 @@ async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResul
         .await?;
     forget_previews(&app, id);
     let rel = library::rel_of(&lib.path, &target).unwrap_or(original);
+    // Whoever added it gets it back, and so do its links, wherever it was put back to.
+    albums::fix_paths(&app, lib.id, &trash_path, &rel).await?;
+    scanner::repath(&app, lib.id, &trash_path, &rel).await?;
+    crate::shares::fix_paths(&app, lib.id, &trash_path, &rel).await?;
     scanner::refresh(&app, &lib, &rel).await?;
     crate::music::restored(&app, &lib, &rel).await;
     app.audit(
@@ -968,10 +983,29 @@ async fn purge_one(State(app): S, Web(caller): Web, Path(id): Path<i64>) -> ApiR
     let lib = writable(&app, &caller, lib_id).await?;
     purge_path(&lib, &trash_path)?;
     app.state
-        .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
+        .write(move |c| {
+            c.execute("DELETE FROM trash WHERE id = ?1", [id])?;
+            forget_trashed_owners(c, lib_id, &trash_path)
+        })
         .await?;
     forget_previews(&app, id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// After a Trash entry is gone for good: browser uploads' owners there go too. Backups keep their
+/// ledger rows (in the Trash folder, where no client can reach), so phones don't send the
+/// deleted photos again.
+fn forget_trashed_owners(
+    c: &rusqlite::Connection,
+    lib_id: i64,
+    trash_path: &str,
+) -> anyhow::Result<()> {
+    c.execute(
+        "DELETE FROM file_owners
+         WHERE library_id = ?1 AND (rel_path = ?2 OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')",
+        params![lib_id, trash_path],
+    )?;
+    Ok(())
 }
 
 /// Deletes a trash slot for good. Only ever touches paths under `.cloudform/trash`.
@@ -1170,7 +1204,10 @@ pub async fn purge_expired(app: &Arc<App>) -> anyhow::Result<u64> {
         }
         if purge_path(lib, &path).is_ok() {
             app.state
-                .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
+                .write(move |c| {
+                    c.execute("DELETE FROM trash WHERE id = ?1", [id])?;
+                    forget_trashed_owners(c, lib_id, &path)
+                })
                 .await?;
             forget_previews(app, id);
             n += 1;
