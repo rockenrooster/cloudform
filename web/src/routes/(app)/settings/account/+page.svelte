@@ -199,17 +199,17 @@
 			</label>
 			<label class="block">
 				<span class="label">New password</span>
-				<input class="input" type="password" bind:value={next} autocomplete="new-password" minlength="8" required />
+				<input class="input" type="password" bind:value={next} autocomplete="new-password" minlength="10" required />
 			</label>
 			<label class="block">
 				<span class="label">New password again</span>
 				<input class="input" type="password" bind:value={again} autocomplete="new-password" required aria-invalid={!!again && again !== next} />
 			</label>
 			<div class="flex flex-wrap items-center gap-3 sm:col-span-3">
-				<button class="btn btn-primary" disabled={pwBusy || next.length < 8 || next !== again || !current}>Change password</button>
+				<button class="btn btn-primary" disabled={pwBusy || next.length < 10 || next !== again || !current}>Change password</button>
 				{#if pwErr}<p class="field-error" role="alert">{pwErr}</p>
 				{:else if again && again !== next}<p class="field-error">The new passwords don't match yet.</p>
-				{:else}<p class="hint">At least 8 characters.</p>{/if}
+				{:else}<p class="hint">At least 10 characters.</p>{/if}
 			</div>
 		</form>
 	</section>

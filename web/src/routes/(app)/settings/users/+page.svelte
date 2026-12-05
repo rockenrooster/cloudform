@@ -221,8 +221,8 @@
 		</label>
 		<label class="block">
 			<span class="label">{editing ? 'New password' : 'Password'}</span>
-			<input class="input" type="password" bind:value={form.password} autocomplete="new-password" minlength="8" required={!editing} placeholder={editing ? 'Leave empty to keep it' : ''} />
-			<span class="hint mt-1 block">At least 8 characters.</span>
+			<input class="input" type="password" bind:value={form.password} autocomplete="new-password" minlength="10" required={!editing} placeholder={editing ? 'Leave empty to keep it' : ''} />
+			<span class="hint mt-1 block">At least 10 characters.</span>
 		</label>
 		<fieldset>
 			<legend class="label">Folders they can see</legend>

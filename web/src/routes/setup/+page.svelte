@@ -24,9 +24,9 @@
 	let err = $state('');
 	let secure = $state(false);
 
-	const pwShort = $derived(password.length > 0 && password.length < 8);
+	const pwShort = $derived(password.length > 0 && password.length < 10);
 	const pwMismatch = $derived(confirm.length > 0 && confirm !== password);
-	const accountOk = $derived(!!username.trim() && password.length >= 8 && confirm === password);
+	const accountOk = $derived(!!username.trim() && password.length >= 10 && confirm === password);
 	const anyWritable = $derived(libraries.some((l) => l.writable));
 
 	function addFolder(path: string) {
@@ -153,8 +153,8 @@
 				</label>
 				<label class="block">
 					<span class="label">Password</span>
-					<input class="input" type="password" bind:value={password} autocomplete="new-password" required minlength="8" aria-invalid={pwShort} />
-					<span class="hint mt-1 block {pwShort ? 'text-danger' : ''}">At least 8 characters. A short sentence is easy to remember and hard to guess.</span>
+					<input class="input" type="password" bind:value={password} autocomplete="new-password" required minlength="10" aria-invalid={pwShort} />
+					<span class="hint mt-1 block {pwShort ? 'text-danger' : ''}">At least 10 characters. A short sentence is easy to remember and hard to guess.</span>
 				</label>
 				<label class="block">
 					<span class="label">Password again</span>
