@@ -41,7 +41,9 @@
 		is_admin: false,
 		disabled: false,
 		library_ids: [] as number[],
-		backup_dir: null as string | null
+		backup_dir: null as string | null,
+		share_albums: false,
+		share_albums_edit: false
 	});
 	let picking = $state(false);
 	let busy = $state(false);
@@ -101,9 +103,21 @@
 					is_admin: u.user.is_admin,
 					disabled: u.disabled,
 					library_ids: [...u.library_ids],
-					backup_dir: u.backup_dir
+					backup_dir: u.backup_dir,
+					share_albums: u.user.share_albums,
+					share_albums_edit: u.user.share_albums_edit
 				}
-			: { username: '', display_name: '', password: '', is_admin: false, disabled: false, library_ids: [], backup_dir: null };
+			: {
+					username: '',
+					display_name: '',
+					password: '',
+					is_admin: false,
+					disabled: false,
+					library_ids: [],
+					backup_dir: null,
+					share_albums: false,
+					share_albums_edit: false
+				};
 		open = true;
 	}
 
@@ -120,11 +134,20 @@
 					disabled: form.disabled,
 					library_ids: form.library_ids,
 					// Only when it changed: '' sends their phones back to the default.
-					backup_dir: form.backup_dir === editing.backup_dir ? null : (form.backup_dir ?? '')
+					backup_dir: form.backup_dir === editing.backup_dir ? null : (form.backup_dir ?? ''),
+					share_albums: form.share_albums,
+					share_albums_edit: form.share_albums && form.share_albums_edit
 				});
 				toast('Saved');
 			} else {
-				const added = await api.addUser({ ...form, username: form.username.trim(), display_name: form.display_name.trim() || form.username.trim() });
+				const added = await api.addUser({
+					username: form.username.trim(),
+					display_name: form.display_name.trim() || form.username.trim(),
+					password: form.password,
+					is_admin: form.is_admin,
+					library_ids: form.library_ids,
+					backup_dir: form.backup_dir
+				});
 				toast(`Added ${added.user.display_name}. Give them their password in person.`);
 				// Their phone next: the code pairs it as them.
 				pairPhone(added.user.id, added.user.display_name);
@@ -288,6 +311,22 @@
 				</span>
 				<input type="checkbox" role="switch" class="switch" bind:checked={form.disabled} disabled={self} />
 			</label>
+			<label class="flex items-start gap-3">
+				<span class="min-w-0 flex-1">
+					<span class="block font-semibold">Share their albums</span>
+					<span class="hint">Everyone who sees the photos in an album they made sees the album too.</span>
+				</span>
+				<input type="checkbox" role="switch" class="switch" bind:checked={form.share_albums} />
+			</label>
+			{#if form.share_albums}
+				<label class="flex items-start gap-3">
+					<span class="min-w-0 flex-1">
+						<span class="block font-semibold">Let others change their albums</span>
+						<span class="hint">Rename them, pick covers, and add or take out photos, but not delete them.</span>
+					</span>
+					<input type="checkbox" role="switch" class="switch" bind:checked={form.share_albums_edit} />
+				</label>
+			{/if}
 			<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
 				{#if !editing.disabled}
 					<button type="button" class="btn btn-sm" onclick={() => pairPhone(editing!.user.id, editing!.user.display_name)}>

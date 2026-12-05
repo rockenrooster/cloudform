@@ -366,9 +366,11 @@ fun AlbumScreen(id: String) {
     val album = page?.album
     // Photos can go in unless it's a folder shown as it is (the PC refuses those) or not this account's.
     val canAdd = album != null && album.editable && !album.linked
-    // A phone renames, re-covers and deletes only curated albums this account made (the PC checks too);
-    // folder albums are folders on disk, so those wait for a browser.
+    // A phone renames and re-covers curated albums this account made, or ones whose owner lets others
+    // change their albums; it deletes only its own (the PC checks too). Folder albums are folders on
+    // disk, so those wait for a browser.
     val mine = album != null && album.kind == "curated" && album.owner == g.settings.userName
+    val canChange = mine || (album != null && album.kind == "curated" && album.editable && !album.removable)
     fun changed(text: String) {
         g.albumsChanged.value++
         reload++
@@ -419,7 +421,7 @@ fun AlbumScreen(id: String) {
                                 onClick = { over = null; oldestFirst = oldest },
                             )
                         }
-                        if (mine) {
+                        if (canChange) {
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Rename") },
@@ -433,6 +435,8 @@ fun AlbumScreen(id: String) {
                                     onClick = { selection.clear(); over = AlbumOver.PickCover },
                                 )
                             }
+                        }
+                        if (mine) {
                             // Set apart, and red: it's the one that ends something.
                             HorizontalDivider()
                             DropdownMenuItem(

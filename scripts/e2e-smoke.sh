@@ -557,6 +557,26 @@ curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$FBE" >/dev/null || fail "a brows
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" -X DELETE "$S/api/v1/albums/$PA") == 204 ]] || fail "a phone deletes its own album"
 curl -sf "${C[@]}" -o /dev/null "$S/api/v1/media/$COV/original" || fail "deleting an album must leave its photos"
 curl -sf "${C[@]}" "$S/api/v1/albums/$OA" | J "assert d['album']['count']==2, d['album']" || fail "the owner's browser album must be untouched"
+# Albums are their maker's until they share them: then everyone who sees their photos sees them,
+# and with the second switch may change them (from a phone too), never delete them.
+KSEES() { curl -sf "${K[@]}" "$S/api/v1/albums" | J "print(len([a for a in d if a['id']=='$OA']))" | tr -d '\r'; }
+[[ $(KSEES) == 0 ]] || fail "an album isn't shared until its maker says so"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/account" -d '{"share_albums":true}' | J "assert d['share_albums'] and not d['share_albums_edit'], d" \
+  || fail "share my albums"
+curl -sf "${K[@]}" "$S/api/v1/albums" | J "a=[a for a in d if a['id']=='$OA'][0]; assert a['count']==2 and not a['editable'] and not a['removable'], a" \
+  || fail "a shared album shows to someone who sees its photos, to look at"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$OA" -d '{"name":"Mine now"}') == 403 ]] \
+  || fail "a shared album isn't theirs to rename"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/account" -d '{"share_albums_edit":true}' >/dev/null || fail "let them change my albums"
+curl -sf "${K[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$OA" -d '{"name":"Our picks"}' | J "assert d['name']=='Our picks' and d['editable'] and not d['removable'], d" \
+  || fail "now they may rename it"
+curl -sf -H "Authorization: Bearer $KTOKEN" "${JSON[@]}" -X PATCH "$S/api/v1/albums/$OA" -d '{"name":"Our best"}' | J "assert d['name']=='Our best', d" \
+  || fail "from their phone too"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X DELETE "$S/api/v1/albums/$OA") == 403 ]] || fail "but never delete it"
+[[ $(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $KTOKEN" -X DELETE "$S/api/v1/albums/$OA") == 403 ]] || fail "not from their phone either"
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/account" -d '{"share_albums":false,"share_albums_edit":false}' >/dev/null || fail "stop sharing"
+[[ $(KSEES) == 0 ]] || fail "an album stops showing once its maker stops sharing"
+pass "albums are their maker's until shared: then seen, and changed if allowed, by whoever sees their photos, never deleted by them"
 curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$OA" >/dev/null
 curl -sf "${K[@]}" -X DELETE "$S/api/v1/albums/$KA" >/dev/null
 pass "albums from a phone: its own renamed, given a cover and deleted, photos untouched; others' and folder albums wait for a browser"

@@ -55,6 +55,7 @@ A = admin + home.
 | POST | `/api/v1/auth/mfa` | P (rate-limited) | `MfaRequest` → `LoginResponse` |
 | POST | `/api/v1/auth/passkey/options` | P | `PasskeyOptionsRequest` → WebAuthn `PublicKeyCredentialRequestOptions` JSON (`{publicKey:{...}}`, binary fields base64url) |
 | POST | `/api/v1/auth/logout` | W | → 204 |
+| PATCH | `/api/v1/account` | S | `AccountPatch` → `UserInfo`: your own settings (`share_albums`: your albums show to everyone who sees photos in them; `share_albums_edit`: they may change them too, not delete them) |
 | POST | `/api/v1/account/password` | W | `PasswordChange` → 204 |
 | POST | `/api/v1/account/totp/begin` | W | `{"password"?}` → `TotpBegin` (password only to move to a new app) |
 | POST | `/api/v1/account/totp/confirm` | W | `CodeRequest` → `RecoveryCodes` (the new app replaces the old one here) |
@@ -189,11 +190,11 @@ nothing (401). Only the key's hash is stored; a revoked phone's keys stop with i
 
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
-| GET | `/api/v1/albums` | S | → `AlbumSummary[]` (curated + folder albums, including folders shown as they are: `linked`) |
+| GET | `/api/v1/albums` | S | → `AlbumSummary[]` (curated + folder albums, including folders shown as they are: `linked`). Curated ones: your own, others' whose maker shares their albums (with only the photos you see), and for admins every one with photos they see. `editable`: you may rename it, set its cover, add and take out photos; `removable`: you may delete or convert it |
 | POST | `/api/v1/albums` | S | `AlbumCreate` → `AlbumSummary` |
 | GET | `/api/v1/albums/{id}` | S | → `AlbumDetail` (folder albums: `subalbums` are its subfolders; with any, `items` are only the folder's own) |
 | POST | `/api/v1/albums/folders` | S | `FolderLink` → `AlbumSummary` (show a folder in Albums as it is; nothing on disk changes) |
-| PATCH | `/api/v1/albums/{id}` | S (devices: curated albums their own account made) | `AlbumPatch` → `AlbumSummary` |
+| PATCH | `/api/v1/albums/{id}` | S (devices: curated albums their own account made, or whose maker lets others change theirs) | `AlbumPatch` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/items` | S (devices: add only) | `AlbumItemsChange` → `AlbumSummary` |
 | POST | `/api/v1/albums/{id}/convert` | W | `AlbumConvert` → `AlbumSummary` |
 | DELETE | `/api/v1/albums/{id}` | S (devices: curated albums their own account made, and linked folders) | → 204 (a curated album: only the list goes, its photos stay; folder albums: photos move back to the year folder, from a browser only; a linked folder only leaves Albums, by whoever added it or an admin). Linked folders and sub-albums can't be renamed, filled, converted or dissolved (400) |

@@ -153,6 +153,8 @@
 	<button type="button" class="icon-btn" aria-label="Share album" title="Share album" onclick={() => (shareOpen = true)}><Icon name="share" /></button>
 	{#if album.editable}
 		<button type="button" class="icon-btn" aria-label="Rename" title="Rename" onclick={rename}><Icon name="pencil" /></button>
+	{/if}
+	{#if album.editable && album.removable}
 		<button
 			type="button"
 			class="icon-btn"

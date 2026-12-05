@@ -127,6 +127,7 @@ export const api = {
 	setupLinkInfo: (token: string) => get<T.SetupLinkInfo>(`/auth/setup-link/${encodeURIComponent(token)}`, undefined, { noRedirect: true }),
 	setupLinkSignIn: (token: string, password: string) => post<T.LoginResponse>('/auth/setup-link', { token, password }),
 	changePassword: (b: T.PasswordChange) => post('/account/password', b),
+	patchAccount: (b: T.AccountPatch) => patch<T.UserInfo>('/account', b),
 	/** `password` is needed only to move an account that already has one to a new app. */
 	totpBegin: (b: { password?: string } = {}) => post<T.TotpBegin>('/account/totp/begin', b),
 	totpConfirm: (b: T.CodeRequest) => post<T.RecoveryCodes>('/account/totp/confirm', b),

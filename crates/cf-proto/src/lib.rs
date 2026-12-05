@@ -327,6 +327,23 @@ pub struct UserInfo {
     pub has_totp: bool,
     pub passkeys: u32,
     pub recovery_codes_left: u32,
+    /// Their albums show to everyone who sees photos in them (off unless turned on).
+    #[serde(default)]
+    pub share_albums: bool,
+    /// ...and those people may change them too (name, cover, photos; not delete them).
+    #[serde(default)]
+    pub share_albums_edit: bool,
+}
+
+/// `PATCH /api/v1/account` (a browser or a phone): the caller's own settings → `UserInfo`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AccountPatch {
+    /// Show my albums to everyone who sees photos in them.
+    #[serde(default)]
+    pub share_albums: Option<bool>,
+    /// Let them change my albums too (name, cover, photos; not delete them).
+    #[serde(default)]
+    pub share_albums_edit: Option<bool>,
 }
 
 /// `GET /api/v1/me`.
@@ -507,6 +524,12 @@ pub struct UserPatch {
     /// given). `""`: back to the server's default.
     #[serde(default)]
     pub backup_dir: Option<String>,
+    /// Their albums show to everyone who sees photos in them.
+    #[serde(default)]
+    pub share_albums: Option<bool>,
+    /// ...and those people may change them too.
+    #[serde(default)]
+    pub share_albums_edit: Option<bool>,
 }
 
 /// A group, like "Us" or "In-laws": only its members see its folders, admins included.
@@ -659,6 +682,12 @@ pub struct DeviceStatus {
     /// The server's other addresses, so phones learn a public address set after pairing.
     #[serde(default)]
     pub alt_urls: Vec<String>,
+    /// This phone's account shares its albums, and lets others change them
+    /// (`PATCH /api/v1/account` changes both).
+    #[serde(default)]
+    pub share_albums: bool,
+    #[serde(default)]
+    pub share_albums_edit: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -925,7 +954,12 @@ pub struct AlbumSummary {
     pub library_id: Option<i64>,
     pub dir: Option<String>,
     pub owner: Option<String>,
+    /// The caller may rename it, pick its cover and add or take out photos.
     pub editable: bool,
+    /// The caller may delete it or turn it into the other kind: its owner or an admin (someone
+    /// else's album they may only edit isn't).
+    #[serde(default)]
+    pub removable: bool,
     /// A folder shown in Albums as it is ("Show in Albums"): files never move, and removing it
     /// only takes it out of Albums.
     #[serde(default)]

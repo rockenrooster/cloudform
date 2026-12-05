@@ -234,6 +234,10 @@ pub struct DeviceState {
     /// Where this phone's backups go on the PC, under its backup folder: a template like
     /// `{year}` or `{year}/{source}` (source: the phone folder's name).
     pub backup_template: String,
+    /// This account's albums show to everyone who sees photos in them...
+    pub share_albums: bool,
+    /// ...and those people may change them (name, cover, photos; never delete them).
+    pub share_albums_edit: bool,
 }
 
 /// The PC's cache folder, as an admin's phone sees it.
@@ -522,7 +526,11 @@ pub struct Album {
     pub cover_thumb_v: Option<u32>,
     pub start: Option<i64>,
     pub end: Option<i64>,
+    /// This account may rename it, pick its cover and add photos.
     pub editable: bool,
+    /// This account may delete it: its own (or an admin's to manage). Someone else's album that
+    /// they let others change is editable but not removable.
+    pub removable: bool,
     /// A folder shown in Albums as it is: removing it only takes it out of Albums.
     pub linked: bool,
     /// Who made a curated album (their display name); None for folder albums.
@@ -553,6 +561,7 @@ impl From<p::AlbumSummary> for Album {
             start: a.start,
             end: a.end,
             editable: a.editable,
+            removable: a.removable,
             linked: a.linked,
             owner: a.owner,
         }
@@ -816,7 +825,22 @@ impl CloudformCore {
             admin: s.admin,
             alt_urls: s.alt_urls,
             backup_template: s.device.dest_template,
+            share_albums: s.share_albums,
+            share_albums_edit: s.share_albums_edit,
         })
+    }
+
+    /// Whether this phone's account shows its albums to everyone who sees photos in them, and
+    /// whether those people may change them too.
+    pub async fn set_album_sharing(&self, share: bool, edit: bool) -> R<()> {
+        self.core
+            .client()?
+            .patch_account(&p::AccountPatch {
+                share_albums: Some(share),
+                share_albums_edit: Some(edit),
+            })
+            .await?;
+        Ok(())
     }
 
     // --- backup -------------------------------------------------------------

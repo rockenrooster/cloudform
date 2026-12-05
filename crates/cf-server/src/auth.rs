@@ -186,6 +186,16 @@ fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
     })
 }
 
+/// Whether an account shares its albums with everyone who sees photos in them, and whether those
+/// people may change them too.
+pub fn album_sharing(c: &Connection, user_id: i64) -> Result<(bool, bool)> {
+    Ok(c.query_row(
+        "SELECT share_albums, share_albums_edit FROM users WHERE id = ?1",
+        [user_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
 pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
     let passkeys: i64 = c.query_row(
         "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
@@ -197,6 +207,7 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
         [u.id],
         |r| r.get(0),
     )?;
+    let sharing = album_sharing(c, u.id)?;
     Ok(UserInfo {
         id: u.id,
         username: u.username.clone(),
@@ -205,6 +216,8 @@ pub fn user_info(c: &Connection, u: &UserRow) -> Result<UserInfo> {
         has_totp: u.has_totp,
         passkeys: passkeys as u32,
         recovery_codes_left: codes as u32,
+        share_albums: sharing.0,
+        share_albums_edit: sharing.1,
     })
 }
 

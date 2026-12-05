@@ -562,6 +562,18 @@ impl Client {
         self.post("/api/v1/albums", req).await
     }
 
+    /// The account's own settings: whether its albums show to everyone who sees photos in them,
+    /// and whether those people may change them too.
+    pub async fn patch_account(&self, patch: &AccountPatch) -> Result<UserInfo> {
+        self.call(
+            Method::PATCH,
+            "/api/v1/account",
+            Payload::Json(serde_json::to_value(patch)?),
+            Duration::from_secs(30),
+        )
+        .await
+    }
+
     /// Renames an album or sets its cover (phones: curated albums their own account made).
     pub async fn patch_album(&self, id: &str, patch: &AlbumPatch) -> Result<AlbumSummary> {
         self.call(

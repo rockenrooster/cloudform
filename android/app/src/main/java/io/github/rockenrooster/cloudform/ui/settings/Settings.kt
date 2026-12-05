@@ -1,5 +1,6 @@
 package io.github.rockenrooster.cloudform.ui.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -202,6 +203,40 @@ fun AccountScreen() {
         CardGroup(Modifier.padding(top = Tokens.Space.sm)) {
             NavRow(Icons.Outlined.PhoneAndroid, "On this phone", "Free up space") { nav.navigate(Routes.PHONE) }
             NavRow(Icons.Outlined.Delete, "Trash", "Put back photos and files you deleted") { nav.navigate(Routes.TRASH) }
+        }
+        // Albums this account made: shown to everyone who sees their photos, and changeable by them,
+        // only when turned on here (or by an admin in the web app).
+        device?.let { d ->
+            var share by remember(d.shareAlbums) { mutableStateOf(d.shareAlbums) }
+            var edit by remember(d.shareAlbumsEdit) { mutableStateOf(d.shareAlbumsEdit) }
+            fun save(sh: Boolean, ed: Boolean) {
+                val before = share to edit
+                share = sh
+                edit = ed
+                scope.launch {
+                    try {
+                        g.core.setAlbumSharing(sh, ed)
+                        g.albumsChanged.value++
+                        runCatching { g.backup.refreshDevice() }
+                    } catch (e: FfiException) {
+                        share = before.first
+                        edit = before.second
+                        g.session.check(e)
+                        Toast.makeText(ctx, e.plain(), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            GroupHeader("Albums")
+            CardGroup {
+                Toggle("Share my albums", "Everyone who sees the photos in an album you made sees the album too.", share) { save(it, edit && it) }
+                if (share) {
+                    Toggle(
+                        "Let them change my albums",
+                        "They can rename them, pick covers, and add or take out photos, but not delete them.",
+                        edit,
+                    ) { save(true, it) }
+                }
+            }
         }
         GroupHeader("Settings")
         CardGroup {

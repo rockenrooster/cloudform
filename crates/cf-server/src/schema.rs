@@ -366,6 +366,14 @@ CREATE TABLE cast_keys (
 );
 CREATE INDEX cast_keys_device ON cast_keys(device_id);
 "#,
+    r#"
+-- An account that shares its albums: everyone who sees photos in one of them sees the album too
+-- (only those photos). With share_albums_edit they may also rename it, pick its cover and add or
+-- take out photos; deleting it stays its owner's (or an admin's). Both off until the account or
+-- an admin turns them on.
+ALTER TABLE users ADD COLUMN share_albums INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN share_albums_edit INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

@@ -5,7 +5,7 @@
 	import { createPasskey, passkeyError, passkeysSupported } from '#lib/passkey.ts';
 	import { ago, fmtDay } from '#lib/format.ts';
 	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
-	import type { PasskeyInfo, SessionInfo } from '#lib/types.ts';
+	import type { AccountPatch, PasskeyInfo, SessionInfo } from '#lib/types.ts';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import TotpSetup from '#lib/components/TotpSetup.svelte';
@@ -113,6 +113,21 @@
 		return os ? `${browser} on ${os}` : browser;
 	}
 
+	// Albums you make: shown to everyone who sees their photos, and changeable by them, when you say so.
+	let sharing = $state(false);
+	async function setSharing(b: AccountPatch) {
+		sharing = true;
+		try {
+			await api.patchAccount(b);
+			await invalidateAll();
+			toast(b.share_albums === false ? 'Your albums are only yours again' : 'Album sharing changed');
+		} catch (err) {
+			report(err);
+		} finally {
+			sharing = false;
+		}
+	}
+
 	async function signOut() {
 		try {
 			await api.logout();
@@ -133,6 +148,41 @@
 			<p class="hint">{user.username} · {user.is_admin ? 'Admin' : 'Family member'}</p>
 		</div>
 		<button type="button" class="btn" onclick={signOut}><Icon name="log-out" size={16} /> Sign out</button>
+	</section>
+
+	<section class="card p-5">
+		<h2 class="text-title">Albums</h2>
+		<p class="hint mt-1">Albums you make are only yours until you share them.</p>
+		<label class="mt-4 flex items-start gap-3">
+			<span class="min-w-0 flex-1">
+				<span class="block font-semibold">Share my albums</span>
+				<span class="hint">Everyone who sees the photos in an album you made sees the album too.</span>
+			</span>
+			<input
+				type="checkbox"
+				role="switch"
+				class="switch"
+				checked={user.share_albums}
+				disabled={sharing}
+				onchange={(e) => setSharing(e.currentTarget.checked ? { share_albums: true } : { share_albums: false, share_albums_edit: false })}
+			/>
+		</label>
+		{#if user.share_albums}
+			<label class="mt-3 flex items-start gap-3 border-t border-outline pt-3">
+				<span class="min-w-0 flex-1">
+					<span class="block font-semibold">Let them change my albums</span>
+					<span class="hint">They can rename them, pick covers, and add or take out photos, but not delete them.</span>
+				</span>
+				<input
+					type="checkbox"
+					role="switch"
+					class="switch"
+					checked={user.share_albums_edit}
+					disabled={sharing}
+					onchange={(e) => setSharing({ share_albums_edit: e.currentTarget.checked })}
+				/>
+			</label>
+		{/if}
 	</section>
 
 	<section class="card p-5">

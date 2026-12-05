@@ -191,6 +191,16 @@ export interface UserInfo {
 	has_totp: boolean;
 	passkeys: number;
 	recovery_codes_left: number;
+	/** Their albums show to everyone who sees photos in them. */
+	share_albums: boolean;
+	/** ...and those people may change them (name, cover, photos; never delete them). */
+	share_albums_edit: boolean;
+}
+
+/** `PATCH /api/v1/account`: your own settings. */
+export interface AccountPatch {
+	share_albums?: boolean;
+	share_albums_edit?: boolean;
 }
 
 export interface Me {
@@ -308,6 +318,8 @@ export interface UserPatch {
 	reset_mfa?: boolean;
 	/** Any folder on the PC for their phones (paired ones too); '' = the server's default. */
 	backup_dir?: string | null;
+	share_albums?: boolean | null;
+	share_albums_edit?: boolean | null;
 }
 
 /** A group, like "Us" or "In-laws": only its members see its folders, admins included. */
@@ -594,7 +606,10 @@ export interface AlbumSummary {
 	library_id: number | null;
 	dir: string | null;
 	owner: string | null;
+	/** You may rename it, pick its cover and add or take out photos. */
 	editable: boolean;
+	/** You may delete it or change its kind: yours, or as an admin. */
+	removable: boolean;
 	/** A folder shown in Albums as it is: removing it only takes it out of Albums. */
 	linked: boolean;
 }

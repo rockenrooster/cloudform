@@ -102,6 +102,14 @@ press in the phone's Folders; `linked_folders`): its subfolders open as sub-albu
 renamed, filled, converted or dissolved from there (the same holds for every sub-album), so
 removing it only takes it out of Albums. Album ids are `c<id>` and `f<library>:<dir>`.
 
+A curated album is its maker's. Each account chooses (Account in the web app or on the phone; an
+admin can set it in Settings → Users) whether to share theirs: off by default; when on, everyone
+who sees photos in one of their albums sees the album too, with only the photos they can see. A
+second switch lets those people change them as well (rename, cover, add and take out photos), never
+delete them or change their kind. Admins see every album holding photos they can see, and manage
+them from a browser. Albums say what the caller may do: `editable` (name, cover, photos) and
+`removable` (delete, convert).
+
 ## Library kinds
 
 A library is one of three kinds (`libraries.kind`). **Photos** libraries are scanned into the
@@ -164,8 +172,9 @@ library in a group (Settings → Groups, like "Us" or "In-laws") is seen only by
 admins included, and an old tick for anyone else no longer counts. Admins still manage every library,
 account and group in Settings (`GET /admin/libraries` lists them all), but browse only what they see,
 so another family's photos never show in their timeline, folders, albums, search or Trash. Others'
-albums show to admins only when they hold photos the admin can see. Files stay ordinary files on the
-PC; groups keep Cloudform's views apart, they don't encrypt anything.
+albums show to admins only when they hold photos the admin can see, and to everyone else only when
+their maker shares their albums (see Albums). Files stay ordinary files on the PC; groups keep
+Cloudform's views apart, they don't encrypt anything.
 
 ## Encrypted groups
 

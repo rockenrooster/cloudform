@@ -41,6 +41,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/auth/mfa", post(mfa_step))
         .route("/auth/passkey/options", post(passkey_login_options))
         .route("/auth/logout", post(logout))
+        .route("/account", patch(patch_account))
         .route("/account/password", post(change_password))
         .route("/account/totp/begin", post(totp_begin))
         .route("/account/totp/confirm", post(totp_confirm))
@@ -1015,6 +1016,53 @@ async fn logout(State(app): S, Web(caller): Web) -> ApiResult<Response> {
 // Account
 // ---------------------------------------------------------------------------
 
+/// The caller's own settings, from a browser or a phone: for now whether their albums show to
+/// everyone who sees photos in them.
+async fn patch_account(
+    State(app): S,
+    caller: Caller,
+    Json(p): Json<AccountPatch>,
+) -> ApiResult<Json<UserInfo>> {
+    let id = caller.user.id;
+    if p.share_albums.is_some() || p.share_albums_edit.is_some() {
+        let (share, edit) = (p.share_albums, p.share_albums_edit);
+        let now = app
+            .state
+            .write(move |c| {
+                if let Some(on) = share {
+                    c.execute(
+                        "UPDATE users SET share_albums = ?2 WHERE id = ?1",
+                        params![id, on],
+                    )?;
+                }
+                if let Some(on) = edit {
+                    c.execute(
+                        "UPDATE users SET share_albums_edit = ?2 WHERE id = ?1",
+                        params![id, on],
+                    )?;
+                }
+                auth::album_sharing(c, id)
+            })
+            .await?;
+        app.audit(
+            Some(id),
+            caller.client.ip,
+            "share_albums",
+            match now {
+                (false, _) => "off",
+                (true, false) => "on, to see",
+                (true, true) => "on, to see and change",
+            }
+            .to_string(),
+        )
+        .await;
+    }
+    let user = caller.user.clone();
+    Ok(Json(
+        app.state.read(move |c| auth::user_info(c, &user)).await?,
+    ))
+}
+
 async fn change_password(
     State(app): S,
     Web(caller): Web,
@@ -1799,6 +1847,18 @@ async fn patch_user(
                     tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
                 }
             }
+            if let Some(on) = p.share_albums {
+                tx.execute(
+                    "UPDATE users SET share_albums = ?2 WHERE id = ?1",
+                    params![id, on],
+                )?;
+            }
+            if let Some(on) = p.share_albums_edit {
+                tx.execute(
+                    "UPDATE users SET share_albums_edit = ?2 WHERE id = ?1",
+                    params![id, on],
+                )?;
+            }
             if let Some(libs) = p.library_ids {
                 // Music grants are kept: they're set under Settings → Music sync.
                 tx.execute(
@@ -2467,6 +2527,8 @@ async fn device_me(
         },
         Err(e) => (false, Some(e.message)),
     };
+    let uid = caller.user.id;
+    let sharing = app.state.read(move |c| auth::album_sharing(c, uid)).await?;
     Ok(Json(DeviceStatus {
         device,
         server_version: VERSION.into(),
@@ -2476,6 +2538,8 @@ async fn device_me(
         backup_blocked_reason,
         admin: caller.user.is_admin,
         alt_urls: net::alt_urls(&app),
+        share_albums: sharing.0,
+        share_albums_edit: sharing.1,
     }))
 }
 

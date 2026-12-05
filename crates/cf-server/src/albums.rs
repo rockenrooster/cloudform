@@ -129,6 +129,7 @@ async fn folder_albums(app: &Arc<App>, caller: &Caller) -> ApiResult<Vec<AlbumSu
                 dir: Some(root.clone()),
                 owner: None,
                 editable: writable.contains(&lib),
+                removable: writable.contains(&lib),
                 linked: false,
             });
         e.count += n;
@@ -216,6 +217,7 @@ fn as_is(lib: i64, dir: &str, (count, start, end, cover, v): Stats, linked: bool
         dir: Some(dir.to_string()),
         owner: None,
         editable: false,
+        removable: false,
         linked,
     }
 }
@@ -299,6 +301,11 @@ async fn link_folder(
 /// Folders shown as they are (linked ones and sub-albums) never move: no rename, no adding or
 /// taking out, no turning into another kind, no dissolving.
 fn changeable(a: &AlbumSummary) -> ApiResult<()> {
+    if a.kind == AlbumKind::Curated && !a.editable {
+        return Err(AppError::forbidden(
+            "This album is someone else's: only they (or an admin) can change it.",
+        ));
+    }
     if a.kind == AlbumKind::Folder && (a.linked || !a.editable) {
         return Err(AppError::bad(
             "This album shows a folder as it is, so it can't be changed here. Change the folder itself in Files.",
@@ -314,19 +321,25 @@ async fn curated(
 ) -> ApiResult<Vec<AlbumSummary>> {
     let (uid, admin) = (caller.user.id, caller.user.is_admin);
     let libs = caller.lib_sql();
-    let rows: Vec<(i64, String, Option<String>, String, i64)> = app
+    type Row = (i64, String, Option<String>, String, i64, bool);
+    let rows: Vec<Row> = app
         .state
         .read(move |c| {
+            // Others' albums: an admin's to manage, or shared by their owner.
             let mut st = c.prepare(
-                "SELECT a.id, a.name, a.cover_uid, u.display_name, a.owner_id FROM albums a JOIN users u ON u.id = a.owner_id
-                 WHERE (a.owner_id = ?1 OR ?2) AND (?3 IS NULL OR a.id = ?3) ORDER BY a.updated_at DESC",
+                "SELECT a.id, a.name, a.cover_uid, u.display_name, a.owner_id, u.share_albums = 1 AND u.share_albums_edit = 1
+                 FROM albums a JOIN users u ON u.id = a.owner_id
+                 WHERE (a.owner_id = ?1 OR ?2 OR u.share_albums = 1) AND (?3 IS NULL OR a.id = ?3)
+                 ORDER BY a.updated_at DESC",
             )?;
-            let rows = st.query_map(params![uid, admin, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            let rows = st.query_map(params![uid, admin, only], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
     let mut out = vec![];
-    for (id, name, cover_uid, owner, owner_id) in rows {
+    for (id, name, cover_uid, owner, owner_id, others_edit) in rows {
         let libs = libs.clone();
         let stats: (u64, Option<i64>, Option<i64>, Option<String>, Option<u32>) = app
             .cache
@@ -366,7 +379,8 @@ async fn curated(
                 Ok((n as u64, s, e, cover.as_ref().map(|c| c.0.clone()), cover.map(|c| c.1 as u32)))
             })
             .await?;
-        // Admins see others' albums, but not ones made of photos they can't see (another group's).
+        // Admins see others' albums, and everyone sees the albums of accounts that share theirs,
+        // but not ones made only of photos they can't see (another group's): only what they see.
         if owner_id != uid && stats.0 == 0 {
             continue;
         }
@@ -382,7 +396,10 @@ async fn curated(
             library_id: None,
             dir: None,
             owner: Some(owner),
-            editable: true,
+            // Someone else's shared album: changed only if its owner lets others change theirs,
+            // and never deleted by them.
+            editable: owner_id == uid || admin || others_edit,
+            removable: owner_id == uid || admin,
             linked: false,
         });
     }
@@ -717,22 +734,36 @@ async fn create(
 }
 
 /// A phone changes only curated albums its own account made (an admin's phone too), so a lost phone
-/// can't rearrange anyone else's. A curated album is only a list: its photos never move.
-async fn own_curated(app: &Arc<App>, caller: &Caller, n: i64) -> ApiResult<()> {
-    let owner: Option<i64> = app
+/// can't rearrange anyone else's, and, with `shared`, ones whose owner lets others change their
+/// albums. Deleting stays the owner's. A curated album is only a list: its photos never move.
+async fn own_curated(app: &Arc<App>, caller: &Caller, n: i64, shared: bool) -> ApiResult<()> {
+    let row: Option<(i64, bool)> = app
         .state
         .read(move |c| {
-            Ok(
-                c.query_row("SELECT owner_id FROM albums WHERE id = ?1", [n], |r| {
-                    r.get(0)
-                })
-                .optional()?,
+            Ok(c.query_row(
+                "SELECT a.owner_id, u.share_albums = 1 AND u.share_albums_edit = 1
+                 FROM albums a JOIN users u ON u.id = a.owner_id WHERE a.id = ?1",
+                [n],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()?)
         })
         .await?;
-    if owner != Some(caller.user.id) {
+    match row {
+        Some((owner, _)) if owner == caller.user.id => Ok(()),
+        Some((_, true)) if shared => Ok(()),
+        _ => Err(AppError::forbidden(
+            "From a phone you can change only albums you made, or ones their owner lets you change. Change this one in Cloudform in a browser.",
+        )),
+    }
+}
+
+/// Deleting an album, or turning it into the other kind: its owner's or an admin's, never someone
+/// who may only edit it.
+fn removable(a: &AlbumSummary) -> ApiResult<()> {
+    if !a.removable {
         return Err(AppError::forbidden(
-            "From a phone you can change only albums you made. Change this one in Cloudform in a browser.",
+            "Only whoever made this album, or an admin, can delete it or change its kind.",
         ));
     }
     Ok(())
@@ -749,7 +780,7 @@ async fn patch(
     match parse_id(&id)? {
         Id::Curated(n) => {
             if caller.is_device() {
-                own_curated(&app, &caller, n).await?;
+                own_curated(&app, &caller, n, true).await?;
             }
             let (name, cover) = (p.name.filter(|s| !s.trim().is_empty()), p.cover);
             app.state
@@ -878,6 +909,7 @@ fn empty_folder_album(lib_id: i64, dir: &str) -> AlbumSummary {
         dir: Some(dir.to_string()),
         owner: None,
         editable: true,
+        removable: true,
         linked: false,
     }
 }
@@ -943,11 +975,12 @@ async fn remove(State(app): S, caller: Caller, Path(id): Path<String>) -> ApiRes
         return Ok(StatusCode::NO_CONTENT);
     }
     changeable(&current)?;
+    removable(&current)?;
     match parse_id(&id)? {
         Id::Curated(n) => {
             // Only the list goes; its photos stay where they are. Phones: their own account's albums.
             if caller.is_device() {
-                own_curated(&app, &caller, n).await?;
+                own_curated(&app, &caller, n, false).await?;
             }
             app.state
                 .write(move |c| Ok(c.execute("DELETE FROM albums WHERE id = ?1", [n])?))
@@ -976,6 +1009,7 @@ async fn convert(
 ) -> ApiResult<Json<AlbumSummary>> {
     let current = summary(&app, &caller, &id).await?;
     changeable(&current)?;
+    removable(&current)?;
     match (parse_id(&id)?, req.to) {
         (Id::Curated(n), AlbumKind::Folder) => {
             let items = album_items(&app, &caller, &id).await?;

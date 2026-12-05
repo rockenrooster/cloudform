@@ -223,7 +223,8 @@ function albumSummary(a, u) {
 		library_id: null,
 		dir: null,
 		owner: a.owner,
-		editable: u.is_admin || a.owner === u.username
+		editable: u.is_admin || a.owner === u.username || !!users.find((x) => x.username === a.owner)?.share_albums_edit,
+		removable: u.is_admin || a.owner === u.username
 	};
 }
 
@@ -253,6 +254,7 @@ function folderAlbums(u) {
 			dir: `${g.year}/${g.name}`,
 			owner: null,
 			editable: !!libraries.find((l) => l.id === g.lib)?.writable,
+			removable: !!libraries.find((l) => l.id === g.lib)?.writable,
 			_items: g.items
 		};
 	});
@@ -317,7 +319,17 @@ const audit = Array.from({ length: 300 }, (_, i) => {
 	return { id: 300 - i, at: now - i * 37 * 60e3, user: action === 'auth.login_failed' ? null : i % 3 ? 'admin' : 'family', ip: `192.168.1.${10 + (i % 40)}`, action, detail: action === 'auth.login_failed' ? 'Wrong password for "admin"' : action === 'files.delete' ? 'Moved 3 files to the trash' : '' };
 });
 
-const userInfo = (u) => ({ id: u.id, username: u.username, display_name: u.display_name, is_admin: u.is_admin, has_totp: u.has_totp, passkeys: passkeys.filter((p) => p.user === u.id).length, recovery_codes_left: u.recovery_codes_left });
+const userInfo = (u) => ({
+	id: u.id,
+	username: u.username,
+	display_name: u.display_name,
+	is_admin: u.is_admin,
+	has_totp: u.has_totp,
+	passkeys: passkeys.filter((p) => p.user === u.id).length,
+	recovery_codes_left: u.recovery_codes_left,
+	share_albums: !!u.share_albums,
+	share_albums_edit: !!u.share_albums_edit
+});
 const libsFor = (u) => libraries.filter((l) => u.library_ids.includes(l.id)).map((l) => ({ ...l, path: u.is_admin ? l.path : null, item_count: [...items.values()].filter((it) => it.library_id === l.id).length }));
 const meFor = (u) => ({ user: userInfo(u), home: !AWAY, libraries: libsFor(u), server_name: settings.server_name, version: VERSION });
 const adminUser = (u) => ({ user: userInfo(u), library_ids: u.library_ids, disabled: u.disabled, created_at: u.created_at });
@@ -527,6 +539,11 @@ on('POST', `${A}/auth/logout`, ({ req, res }) => {
 });
 
 // Account
+on('PATCH', `${A}/account`, ({ u, body }) => {
+	need(u);
+	for (const k of ['share_albums', 'share_albums_edit']) if (body[k] != null) u[k] = body[k];
+	return userInfo(u);
+});
 on('POST', `${A}/account/password`, ({ u, body }) => {
 	need(u);
 	if (body.current !== u.password) fail(400, 'bad_request', "Your current password isn't right.");
@@ -623,7 +640,7 @@ on('POST', `${A}/admin/users`, ({ u, body }) => {
 on('PATCH', `${A}/admin/users/(\\d+)`, ({ u, m, body }) => {
 	need(u, true);
 	const x = users.find((y) => y.id === Number(m[1])) ?? fail(404, 'not_found', 'No such user.');
-	for (const k of ['display_name', 'password', 'is_admin', 'disabled', 'library_ids']) if (body[k] != null) x[k] = body[k];
+	for (const k of ['display_name', 'password', 'is_admin', 'disabled', 'library_ids', 'share_albums', 'share_albums_edit']) if (body[k] != null) x[k] = body[k];
 	if (body.reset_mfa) Object.assign(x, { has_totp: false, recovery_codes_left: 0 });
 	return adminUser(x);
 });
