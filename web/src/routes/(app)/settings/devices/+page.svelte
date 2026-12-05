@@ -85,7 +85,7 @@
 					<div class="min-w-0 flex-1">
 						<p class="flex flex-wrap items-center gap-1.5 font-semibold">
 							{d.name}
-							{#if me.user.is_admin && d.owner !== me.user.username}<span class="badge">{d.owner}</span>{/if}
+							{#if me.user.is_admin && d.owner_id !== me.user.id}<span class="badge">{d.owner}</span>{/if}
 							{#if d.revoked}<span class="badge badge-error">Revoked</span>{/if}
 							{#if quiet(d)}<span class="badge badge-warn">Quiet for {Math.floor((Date.now() - d.last_seen_at!) / 86_400_000)} days</span>{/if}
 							{#if !d.revoked && d.app !== 'trueform' && d.app_version_code < minCode}<span class="badge badge-warn">Update the app</span>{/if}

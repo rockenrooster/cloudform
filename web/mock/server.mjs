@@ -93,9 +93,9 @@ const users = [
 ];
 if (process.env.MOCK_SETUP === '1') users.length = 0;
 const devices = [
-	{ id: 1, name: 'Phone A', platform: 'android', owner: 'admin', app_version: '0.1.0', app_version_code: 10, created_at: now - 380 * DAY, last_seen_at: now - 4 * 60e3, last_backup_at: now - 25 * 60e3, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}' },
-	{ id: 2, name: 'Phone B', platform: 'android', owner: 'family', app_version: '0.1.0', app_version_code: 10, created_at: now - 290 * DAY, last_seen_at: now - 2 * 3600e3, last_backup_at: now - 3 * 3600e3, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}' },
-	{ id: 3, name: 'Old tablet', platform: 'android', owner: 'family', app_version: '0.0.9', app_version_code: 9, created_at: now - 700 * DAY, last_seen_at: now - 5 * DAY, last_backup_at: now - 6 * DAY, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}/{device}' }
+	{ id: 1, name: 'Phone A', platform: 'android', owner: 'admin', owner_id: 1, app_version: '0.1.0', app_version_code: 10, created_at: now - 380 * DAY, last_seen_at: now - 4 * 60e3, last_backup_at: now - 25 * 60e3, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}' },
+	{ id: 2, name: 'Phone B', platform: 'android', owner: 'family', owner_id: 2, app_version: '0.1.0', app_version_code: 10, created_at: now - 290 * DAY, last_seen_at: now - 2 * 3600e3, last_backup_at: now - 3 * 3600e3, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}' },
+	{ id: 3, name: 'Old tablet', platform: 'android', owner: 'family', owner_id: 2, app_version: '0.0.9', app_version_code: 9, created_at: now - 700 * DAY, last_seen_at: now - 5 * DAY, last_backup_at: now - 6 * DAY, backed_up_count: 0, revoked: false, dest_library_id: 1, dest_template: '{year}/{device}' }
 ];
 
 const items = new Map(); // uid -> item (+ private _p palette index)

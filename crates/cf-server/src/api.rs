@@ -2270,11 +2270,12 @@ fn device_info(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceInfo> {
         dest_library_id: r.get(11)?,
         dest_template: r.get(12)?,
         app: r.get(13)?,
+        owner_id: r.get(14)?,
     })
 }
 
 const DEVICE_COLS: &str = "d.id, d.name, d.platform, u.display_name, d.app_version, d.app_version_code, d.created_at, d.last_seen_at,
-  d.last_backup_at, (SELECT COUNT(*) FROM ledger l WHERE l.device_id = d.id), d.revoked_at, d.dest_library_id, d.dest_template, d.app";
+  d.last_backup_at, (SELECT COUNT(*) FROM ledger l WHERE l.device_id = d.id), d.revoked_at, d.dest_library_id, d.dest_template, d.app, d.user_id";
 
 async fn devices(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<DeviceInfo>>> {
     let (uid, admin) = (caller.user.id, caller.user.is_admin);
@@ -2292,13 +2293,13 @@ async fn devices(State(app): S, Web(caller): Web) -> ApiResult<Json<Vec<DeviceIn
     ))
 }
 
-async fn load_device(app: &Arc<App>, id: i64) -> ApiResult<(DeviceInfo, i64)> {
+async fn load_device(app: &Arc<App>, id: i64) -> ApiResult<DeviceInfo> {
     app.state
         .read(move |c| {
             Ok(c.query_row(
-                &format!("SELECT {DEVICE_COLS}, d.user_id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1"),
+                &format!("SELECT {DEVICE_COLS} FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1"),
                 [id],
-                |r| Ok((device_info(r)?, r.get::<_, i64>(14)?)),
+                device_info,
             )
             .optional()?)
         })
@@ -2312,7 +2313,7 @@ async fn patch_device(
     Path(id): Path<i64>,
     Json(p): Json<DevicePatch>,
 ) -> ApiResult<Json<DeviceInfo>> {
-    let (_, owner) = load_device(&app, id).await?;
+    let owner = load_device(&app, id).await?.owner_id;
     if owner != caller.user.id && !caller.user.is_admin {
         return Err(AppError::not_found("No such device."));
     }
@@ -2353,7 +2354,7 @@ async fn patch_device(
             Ok(())
         })
         .await?;
-    Ok(Json(load_device(&app, id).await?.0))
+    Ok(Json(load_device(&app, id).await?))
 }
 
 async fn revoke_device(
@@ -2361,8 +2362,8 @@ async fn revoke_device(
     Web(caller): Web,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let (d, owner) = load_device(&app, id).await?;
-    if owner != caller.user.id && !caller.user.is_admin {
+    let d = load_device(&app, id).await?;
+    if d.owner_id != caller.user.id && !caller.user.is_admin {
         return Err(AppError::not_found("No such device."));
     }
     app.state
@@ -2409,7 +2410,7 @@ async fn device_me(
             })
             .await?;
     }
-    let (device, _) = load_device(&app, id).await?;
+    let device = load_device(&app, id).await?;
     let alerts = user_alerts(&app, caller.user.id, caller.user.is_admin).await?;
     let app_update = crate::updates::app_release(&app)
         .map(|(_, r)| r)

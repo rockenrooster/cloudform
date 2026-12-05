@@ -385,7 +385,10 @@ export interface DeviceInfo {
 	id: number;
 	name: string;
 	platform: string;
+	/** The owner's display name, for showing; `owner_id` says whose it is. */
 	owner: string;
+	/** The account the device belongs to (display names can repeat). */
+	owner_id: number;
 	app_version: string;
 	app_version_code: number;
 	created_at: number;

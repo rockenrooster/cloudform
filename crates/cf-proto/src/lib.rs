@@ -572,7 +572,11 @@ pub struct DeviceInfo {
     pub id: i64,
     pub name: String,
     pub platform: String,
+    /// The owner's display name, for showing; [`owner_id`](Self::owner_id) says whose it is.
     pub owner: String,
+    /// The account the device belongs to (display names can repeat).
+    #[serde(default)]
+    pub owner_id: i64,
     pub app_version: String,
     pub app_version_code: i64,
     pub created_at: i64,
