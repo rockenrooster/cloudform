@@ -527,13 +527,19 @@ pub struct GroupPatch {
 // Devices and pairing
 // ---------------------------------------------------------------------------
 
-/// `POST /api/v1/devices/pair-code` (signed-in user).
+/// `POST /api/v1/devices/pair-code` (signed-in user, for their own phone) or
+/// `POST /api/v1/admin/users/{id}/pair-code` (admin, for that account's phone).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairCode {
     pub code: String,
     pub expires_at: i64,
-    /// `cloudform://pair?server=<url>&code=<code>`; the QR code encodes this.
+    /// The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for Trueform).
     pub pair_url: String,
+    /// The link to send to a phone, `<server_url>/pair/<code>`: a page that opens the app, or
+    /// offers it when it isn't installed yet. The QR code holds this one, so a phone's own camera
+    /// app can open it too. Trueform codes have none (their QR code holds `pair_url`).
+    #[serde(default)]
+    pub web_url: String,
     pub server_url: String,
     pub qr_svg: String,
     /// Where phones download the app for a first install.

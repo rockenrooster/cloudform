@@ -39,7 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.LoginResult
+import io.github.rockenrooster.cloudform.core.pairLink
 import io.github.rockenrooster.cloudform.data.Bucket
 import io.github.rockenrooster.cloudform.data.LocalThumb
 import io.github.rockenrooster.cloudform.data.MediaAccess
@@ -143,9 +145,9 @@ import kotlinx.coroutines.delay
 import io.github.rockenrooster.cloudform.ui.backup.BatteryChecklist
 import io.github.rockenrooster.cloudform.ui.backup.PhoneFolderPicker
 
-private enum class Step { Welcome, Scan, Paste, SignIn, Permissions, Battery, Folders, Done }
+private enum class Step { Welcome, Scan, Enter, SignIn, Permissions, Battery, Folders, Done }
 
-/** First run: welcome → pair (QR / link / password) → permissions → battery → phone folders → done. */
+/** First run: welcome → pair (QR / code or link / password) → permissions → battery → phone folders → done. */
 @Composable
 fun Onboarding(pendingLink: MutableState<String?>) {
     val ctx = LocalContext.current
@@ -158,13 +160,13 @@ fun Onboarding(pendingLink: MutableState<String?>) {
     var scanned by rememberSaveable { mutableStateOf(false) }
     var folders by rememberSaveable { mutableStateOf<Set<String>?>(null) } // kept when you step back and come again
 
-    // A cloudform://pair link (QR scanned by the camera app, or tapped) lands here.
+    // A cloudform://pair link (from the web app's pairing page, or tapped elsewhere) lands here.
     val link = pendingLink.value
     LaunchedEffect(link) {
         if (link != null && link.startsWith("cloudform://pair") && !paired) {
             pasted = link
             scanned = false
-            step = Step.Paste
+            step = Step.Enter
         }
         pendingLink.value = null
     }
@@ -173,7 +175,7 @@ fun Onboarding(pendingLink: MutableState<String?>) {
     }
 
     val back: Step? = when (step) {
-        Step.Scan, Step.Paste, Step.SignIn -> Step.Welcome
+        Step.Scan, Step.Enter, Step.SignIn -> Step.Welcome
         Step.Battery -> Step.Permissions
         Step.Folders -> Step.Battery
         else -> null
@@ -185,11 +187,11 @@ fun Onboarding(pendingLink: MutableState<String?>) {
             Step.Welcome -> Welcome(
                 reason = g.settings.signedOutReason,
                 onScan = { step = Step.Scan },
-                onPaste = { step = Step.Paste },
+                onEnter = { pasted = ""; scanned = false; step = Step.Enter },
                 onSignIn = { step = Step.SignIn },
             )
-            Step.Scan -> ScanStep(onBack = { step = Step.Welcome }, onPaste = { scanned = false; step = Step.Paste }) { pasted = it; scanned = true; step = Step.Paste }
-            Step.Paste -> PasteStep(initial = pasted, auto = scanned, onBack = { step = Step.Welcome })
+            Step.Scan -> ScanStep(onBack = { step = Step.Welcome }, onEnter = { pasted = ""; scanned = false; step = Step.Enter }) { pasted = it; scanned = true; step = Step.Enter }
+            Step.Enter -> EnterStep(initial = pasted, auto = scanned, onBack = { step = Step.Welcome })
             Step.SignIn -> SignInStep(onBack = { step = Step.Welcome })
             Step.Permissions -> PermissionsStep { step = Step.Battery }
             Step.Battery -> Page(title = "Keep backups running", onBack = { step = Step.Permissions }, step = 3) {
@@ -247,7 +249,7 @@ private fun Page(title: String, onBack: (() -> Unit)? = null, step: Int? = null,
 }
 
 @Composable
-private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onSignIn: () -> Unit) {
+private fun Welcome(reason: String, onScan: () -> Unit, onEnter: () -> Unit, onSignIn: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Tokens.Space.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -268,24 +270,26 @@ private fun Welcome(reason: String, onScan: () -> Unit, onPaste: () -> Unit, onS
             OutlinedButton(onClick = onSignIn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 IconLabel(Icons.Outlined.Password, "Sign in with password")
             }
-            TextButton(onClick = onPaste, modifier = Modifier.fillMaxWidth()) {
-                IconLabel(Icons.Outlined.Link, "Paste a pairing link")
+            TextButton(onClick = onEnter, modifier = Modifier.fillMaxWidth()) {
+                IconLabel(Icons.Outlined.Keyboard, "Enter a pairing code")
             }
         }
         Text(
-            "Open Cloudform in a web browser and choose Devices → Pair a phone.",
+            "The code is in Cloudform's web app: Settings → Devices → Pair a phone.",
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
-private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -> Unit) {
+private fun ScanStep(onBack: () -> Unit, onEnter: () -> Unit, onCode: (String) -> Unit) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
     var code by remember { mutableStateOf<String?>(null) } // read: a tick shows, then pairing starts
+    var other by remember { mutableStateOf<String?>(null) } // a code read that doesn't pair: what it is
+    var slow by remember { mutableStateOf(false) } // nothing read for a while: how to help it along
     var torch by remember { mutableStateOf(false) }
     var hasTorch by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
@@ -295,23 +299,44 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
         delay(700)
         onCode(c)
     }
+    LaunchedEffect(granted) {
+        if (granted) {
+            delay(8_000)
+            slow = true
+        }
+    }
     Page("Scan the pairing code", onBack, step = 1) {
         Text(
-            "Open Cloudform in a web browser, choose Devices → Pair a phone, then point the camera at the code.",
+            "In Cloudform's web app, open Settings → Devices → Pair a phone, then point the camera at the code.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
             if (granted) {
                 QrScanner(
-                    onCode = { text -> if (code == null && text.startsWith("cloudform://pair")) code = text },
+                    onCode = { text ->
+                        if (code == null) {
+                            // Only a pairing link pairs; any other code (a sign-in code, a website) says what it is.
+                            try {
+                                pairLink(text)
+                                code = text
+                            } catch (e: FfiException) {
+                                other = e.plain()
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                     torch = torch && code == null,
                     onTorchAvailable = { hasTorch = it },
                 )
                 ScanFrame(Modifier.fillMaxSize())
                 Text(
-                    if (code == null) "Fit the code inside the frame" else "Got it",
-                    color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    when {
+                        code != null -> "Got it"
+                        other != null -> "That isn't a pairing code"
+                        slow -> "Move until the code looks sharp, or tap it to focus"
+                        else -> "Point the camera at the code"
+                    },
+                    color = Color.White, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(Tokens.Space.md),
                 )
                 if (hasTorch && code == null) {
@@ -339,15 +364,19 @@ private fun ScanStep(onBack: () -> Unit, onPaste: () -> Unit, onCode: (String) -
                 }
             }
         }
-        TextButton(onClick = onPaste) { Text("Paste a pairing link instead") }
+        if (code == null) other?.let { Callout(it, Tone.Warning) }
+        TextButton(onClick = onEnter) { Text("Enter the code instead") }
     }
 }
 
-/** The scanner's frame: the code goes in the clear square, the rest is dimmed. */
+/**
+ * The scanner's frame: aim the code into the clear square, the rest is dimmed. It needn't fill it
+ * (the whole picture is read), and a smaller square keeps the phone back where it can focus.
+ */
 @Composable
 private fun ScanFrame(modifier: Modifier) {
     Canvas(modifier) {
-        val side = size.minDimension * 0.7f
+        val side = size.minDimension * 0.6f
         val corner = Offset((size.width - side) / 2, (size.height - side) / 2)
         val radius = CornerRadius(24.dp.toPx())
         val hole = RoundRect(Rect(corner, Size(side, side)), radius)
@@ -363,44 +392,93 @@ private fun ScanFrame(modifier: Modifier) {
     }
 }
 
+/**
+ * Pairing without the camera: the address and code the web app shows under its QR code, or a whole
+ * pairing link (pasted, or opened from the web app's pairing page). A code scanned on the last
+ * step comes here too, and pairs at once.
+ */
 @Composable
-private fun PasteStep(initial: String, auto: Boolean, onBack: () -> Unit) {
+private fun EnterStep(initial: String, auto: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val scope = rememberCoroutineScope()
-    var text by rememberSaveable { mutableStateOf(initial) }
+    var address by rememberSaveable(initial) { mutableStateOf(initial) }
+    var code by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // A whole link carries its code; a bare address needs the code typed.
+    val whole = wholePairLink(address)
+    val typed = address.trim()
+    // Only a web address can take a typed code (not, say, a sign-in app's otpauth:// link).
+    val web = !typed.contains("://") || typed.startsWith("http://", ignoreCase = true) || typed.startsWith("https://", ignoreCase = true)
+    val link = if (web || whole != null) pairLinkFrom(address, code) else null
+    // Some other link (the app's download page, a setup link): say what it is. A web one still
+    // gives the address, so the code typed below pairs.
+    val note = remember(typed, whole) {
+        if (whole == null && typed.contains("://")) runCatching { pairLink(typed) }.exceptionOrNull()?.let { (it as? FfiException)?.plain() ?: it.message } else null
+    }
+    // Read, not used: where it pairs, or what's wrong with it.
+    val parsed = remember(link) { link?.let { runCatching { pairLink(it) } } }
+    val server = parsed?.getOrNull()?.serverUrl
+    val host = server?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+    val problem = parsed?.exceptionOrNull()?.let { e ->
+        if (whole != null) (e as? FfiException)?.plain() ?: e.message
+        else "That address doesn't look right. It's under the QR code in the web app, like 192.168.1.20:8420."
+    }
     fun pair() {
+        val l = link ?: return
+        if (busy || problem != null) return
         busy = true
         error = null
         scope.launch {
             try {
-                g.session.save(g.core.pair(text.trim(), g.session.hello()))
+                g.session.save(g.core.pair(l, g.session.hello()))
             } catch (e: FfiException) {
-                val server = runCatching { Uri.parse(text.trim()).getQueryParameter("server") }.getOrNull()
-                error = if (e is FfiException.Network && server != null) {
-                    "Can't reach Cloudform at $server. Check that it's running and this phone is on the same network."
-                } else e.plain()
+                error = when (e) {
+                    is FfiException.Network ->
+                        "Can't reach Cloudform at ${server ?: "that address"}. Check the address, that Cloudform is running, and that this phone is on the same network."
+                    // A code that expired or was used already: the server says which, and what to do.
+                    is FfiException.Unauthorized -> e.reason
+                    else -> e.plain()
+                }
             } finally {
                 busy = false
             }
         }
     }
-    // A code scanned here pairs straight away; a link from elsewhere waits for Pair, with its server shown.
-    LaunchedEffect(Unit) { if (auto && initial.startsWith("cloudform://pair")) pair() }
-    val host = runCatching { Uri.parse(Uri.parse(text.trim()).getQueryParameter("server")).host }.getOrNull()
-    Page("Pair this phone", onBack, step = 1) {
-        Text("Paste the link shown under the QR code in the web app. It starts with cloudform://pair", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(
-            value = text, onValueChange = { text = it }, label = { Text("Pairing link") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { if (!busy && text.isNotBlank()) pair() }),
+    LaunchedEffect(Unit) { if (auto && whole != null) pair() }
+    Page("Enter the pairing code", onBack, step = 1) {
+        Text(
+            "In Cloudform's web app, open Settings → Devices → Pair a phone: the address and code are under the QR code. A pairing link works here too.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (host != null && !auto) Callout("This pairs with Cloudform at $host. Pair only with a Cloudform you trust: this phone's photos back up to it.")
+        OutlinedTextField(
+            value = address, onValueChange = { address = it; error = null }, label = { Text("Address or pairing link") },
+            placeholder = { Text("192.168.1.20:8420") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = if (whole == null) ImeAction.Next else ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { pair() }),
+        )
+        note?.let { Callout(if (web) "$it Or type the code shown there below." else it, if (web) Tone.Info else Tone.Error) }
+        if (whole == null && web) {
+            OutlinedTextField(
+                value = code, onValueChange = { code = it; error = null }, label = { Text("Code") },
+                placeholder = { Text("ABCD-EFGH") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.Characters,
+                    autoCorrectEnabled = false, imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { pair() }),
+            )
+        }
+        when {
+            problem != null -> Callout(problem, Tone.Error)
+            whole != null && host != null && !auto ->
+                Callout("This pairs with Cloudform at $host. Pair only with a Cloudform you trust: this phone's photos back up to it.")
+        }
         error?.let { Callout(it, Tone.Error) }
-        Button(enabled = !busy && text.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        Button(enabled = !busy && link != null && problem == null, onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(host?.let { "Pair with $it" } ?: "Pair")
         }
     }
@@ -516,16 +594,6 @@ private fun SignInStep(onBack: () -> Unit) {
             }
         }
     }
-}
-
-/** "192.168.1.20:8420" → http (a PC at home answers on an address and port); a bare name → https. */
-private fun withScheme(address: String): String {
-    val a = address.trim()
-    if (a.contains("://")) return a
-    val host = a.substringBefore('/')
-    val local = host.contains(':') || host.substringBefore(':').all { it.isDigit() || it == '.' } ||
-        host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")
-    return (if (local) "http://" else "https://") + a
 }
 
 @Composable

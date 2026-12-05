@@ -796,14 +796,25 @@ pub fn url_escape(s: &str) -> String {
         .replace('+', "%20")
 }
 
-/// Parses `cloudform://pair?server=<url>&code=<code>` into (server url, code).
+/// Where the web app shows the pairing link, for messages about the wrong kind of link.
+const WHERE_PAIRING_LINKS_ARE: &str = "In the web app, open Settings → Devices → Pair a phone: the pairing link is under the QR code.";
+
+/// Parses a pairing link into (server url, code). Two forms: the page link the web app shows and
+/// its QR code holds, `https://<server>/pair/<code>` (http at home), and the app link that page
+/// opens, `cloudform://pair?server=<url>&code=<code>`. Other links say what they are instead.
 pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
-    let u = Url::parse(link.trim())
-        .map_err(|_| CoreError::Other("That isn't a Cloudform pairing code.".into()))?;
-    if u.scheme() != "cloudform" {
-        return Err(CoreError::Other(
-            "That isn't a Cloudform pairing code.".into(),
-        ));
+    let not_pairing = |what: &str| CoreError::Other(format!("{what} {WHERE_PAIRING_LINKS_ARE}"));
+    let u =
+        Url::parse(link.trim()).map_err(|_| not_pairing("That isn't a Cloudform pairing link."))?;
+    match u.scheme() {
+        "cloudform" => {}
+        "http" | "https" => return parse_pair_page(&u),
+        "trueform" => {
+            return Err(not_pairing(
+                "That code is for Trueform, the music app, not Cloudform.",
+            ));
+        }
+        _ => return Err(not_pairing("That isn't a Cloudform pairing link.")),
     }
     let mut server = None;
     let mut code = None;
@@ -820,6 +831,41 @@ pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
             "The pairing code is incomplete. Make a new one in the web app.".into(),
         )),
     }
+}
+
+/// `https://<server>/pair/<code>`: the server is the link's origin (the client talks to a server's
+/// root only).
+fn parse_pair_page(u: &Url) -> Result<(String, String)> {
+    let not_pairing = |what: &str| CoreError::Other(format!("{what} {WHERE_PAIRING_LINKS_ARE}"));
+    let segs: Vec<&str> = u.path_segments().map(|s| s.collect()).unwrap_or_default();
+    let segs: Vec<&str> = segs.into_iter().filter(|s| !s.is_empty()).collect();
+    if let ["pair", code] = segs[..] {
+        let code = percent_decode(code);
+        if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(CoreError::Other(
+                "The pairing code in that link is damaged. Make a new one in the web app.".into(),
+            ));
+        }
+        return Ok((u.origin().ascii_serialization(), code));
+    }
+    Err(match segs.first().copied() {
+        Some("app") => not_pairing("That's the link for downloading the app, not a pairing link."),
+        Some("welcome") => not_pairing(
+            "That's a setup link, for signing in from a web browser, not a pairing link.",
+        ),
+        Some("s") => not_pairing("That's a share link, not a pairing link."),
+        Some("pair") => CoreError::Other(
+            "That pairing link has no code in it. Copy the whole link from the web app.".into(),
+        ),
+        _ => not_pairing("That isn't a Cloudform pairing link."),
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    url::form_urlencoded::parse(format!("c={s}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1144,5 +1190,38 @@ mod tests {
         assert_eq!(c, "ABCD-1234");
         assert!(parse_pair_url("https://example.com/?server=x&code=y").is_err());
         assert!(parse_pair_url("cloudform://pair?server=x").is_err());
+    }
+
+    #[test]
+    fn pair_page_links_parse() {
+        let ok = |link: &str| parse_pair_url(link).unwrap();
+        assert_eq!(
+            ok("http://192.168.1.5:8420/pair/ABCD-1234"),
+            ("http://192.168.1.5:8420".into(), "ABCD-1234".into())
+        );
+        // Pasted with a space, a slash at the end, or something a chat app added.
+        assert_eq!(
+            ok(" https://photos.example.com/pair/ABCD-1234/?utm=x#y "),
+            ("https://photos.example.com".into(), "ABCD-1234".into())
+        );
+        // The default port drops out, as the server's own address has it.
+        assert_eq!(
+            ok("https://example.com:443/pair/ABCD1234"),
+            ("https://example.com".into(), "ABCD1234".into())
+        );
+    }
+
+    #[test]
+    fn other_links_say_what_they_are() {
+        let msg = |link: &str| parse_pair_url(link).unwrap_err().to_string();
+        assert!(msg("http://192.168.1.5:8420/app").contains("downloading the app"));
+        assert!(msg("https://example.com/welcome/abc").contains("setup link"));
+        assert!(msg("https://example.com/s/abc").contains("share link"));
+        assert!(msg("https://example.com/pair").contains("no code"));
+        assert!(msg("https://example.com/pair/AB%20CD").contains("damaged"));
+        assert!(msg("trueform://pair?server=x&code=y").contains("Trueform"));
+        for bad in ["https://example.com/", "hello", "", "ABCD-1234"] {
+            assert!(msg(bad).contains("Pair a phone"), "{bad}");
+        }
     }
 }

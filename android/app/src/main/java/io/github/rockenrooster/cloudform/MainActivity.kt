@@ -17,6 +17,8 @@ import io.github.rockenrooster.cloudform.ui.CloudformRoot
 import io.github.rockenrooster.cloudform.ui.Smoothness
 import io.github.rockenrooster.cloudform.work.Updater
 import android.view.KeyEvent
+import android.widget.Toast
+import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.ui.Routes
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
@@ -24,7 +26,7 @@ import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 private val OPEN_ROUTES = setOf(Routes.BACKUP, Routes.BATTERY, Routes.UPLOADS)
 
 class MainActivity : ComponentActivity() {
-    /** A `cloudform://pair?...` link (QR code opened by the camera app, or tapped). */
+    /** A `cloudform://pair?...` link (from the web app's pairing page, or tapped elsewhere). */
     private val pendingLink = mutableStateOf<String?>(null)
 
     /** A screen to open, from a notification (`cloudform://open/<route>`). */
@@ -104,7 +106,12 @@ class MainActivity : ComponentActivity() {
         val uri = intent?.data ?: return
         if (uri.scheme != "cloudform") return
         when (uri.host) {
-            "pair" -> pendingLink.value = uri.toString()
+            "pair" -> if (graph.session.state.value is Session.State.Paired && graph.settings.onboarded) {
+                // Onboarding, which reads these, isn't showing: say why nothing happens.
+                Toast.makeText(this, "This phone is already paired. To pair it again, sign out of it first (Account).", Toast.LENGTH_LONG).show()
+            } else {
+                pendingLink.value = uri.toString()
+            }
             // Any app can send this activity a link: only the screens notifications open, nothing else.
             "open" -> uri.path?.trim('/')?.takeIf { it in OPEN_ROUTES }?.let { openRoute.value = it }
         }

@@ -679,12 +679,14 @@ on('GET', `${A}/admin/diagnostics`, ({ u, res }) => {
 });
 
 // Devices
-on('POST', `${A}/devices/pair-code`, ({ u }) => {
-	need(u);
+const pairCode = () => {
 	const code = token(4).toUpperCase();
 	const url = `cloudform://pair?server=${encodeURIComponent(origin())}&code=${code}`;
-	return { code, expires_at: Date.now() + 5 * 60e3, pair_url: url, server_url: origin(), qr_svg: fakeQr(url), app_url: `${origin()}/app` };
-});
+	const web = `${origin()}/pair/${code}`;
+	return { code, expires_at: Date.now() + 5 * 60e3, pair_url: url, web_url: web, server_url: origin(), qr_svg: fakeQr(web), app_url: `${origin()}/app` };
+};
+on('POST', `${A}/devices/pair-code`, ({ u }) => (need(u), pairCode()));
+on('POST', `${A}/admin/users/(\\d+)/pair-code`, ({ u }) => (need(u, true), pairCode()));
 on('GET', `${A}/devices`, ({ u }) => (need(u), devices.filter((d) => u.is_admin || d.owner === u.username)));
 on('PATCH', `${A}/devices/(\\d+)`, ({ u, m, body }) => {
 	need(u);

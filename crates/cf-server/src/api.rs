@@ -66,6 +66,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/audit", get(audit))
         .route("/admin/diagnostics", get(crate::health::diagnostics))
         .route("/devices/pair-code", post(pair_code))
+        .route("/admin/users/{id}/pair-code", post(pair_code_for))
         .route("/pair", post(pair))
         .route("/devices", get(devices))
         .route("/devices/{id}", patch(patch_device).delete(revoke_device))
@@ -97,6 +98,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::shares::public_routes())
         .route("/app", get(app_page))
         .route("/app/{file}", get(apk))
+        .route("/pair/{code}", get(pair_page))
         .fallback(crate::web::serve)
         .layer(middleware::from_fn(auth::csrf))
         .layer(middleware::from_fn_with_state(
@@ -2011,29 +2013,79 @@ async fn pair_code(
             "Turn on Music sync first (Settings → Music sync).",
         ));
     }
+    let server_url = net::link_base_url(&app, &headers, &caller.client);
+    Ok(Json(
+        new_pair_code(&app, caller.user.id, trueform, server_url).await?,
+    ))
+}
+
+/// An admin's code for another account's phone, say right after adding the account: the phone
+/// pairs as that account, as if they had made the code themselves.
+async fn pair_code_for(
+    State(app): S,
+    Admin(caller): Admin,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> ApiResult<Json<PairCode>> {
+    let user = app
+        .state
+        .read(move |c| auth::load_user(c, id))
+        .await?
+        .ok_or_else(|| AppError::not_found("There's no such account."))?;
+    if user.disabled {
+        return Err(AppError::conflict(
+            "This account is disabled. Turn it back on first.",
+        ));
+    }
+    let server_url = net::link_base_url(&app, &headers, &caller.client);
+    let code = new_pair_code(&app, id, false, server_url).await?;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "pair_code_made",
+        format!("for {}", user.username),
+    )
+    .await;
+    Ok(Json(code))
+}
+
+/// A one-time code (5 minutes) that pairs a phone as `user_id`, with its links and QR code.
+async fn new_pair_code(
+    app: &App,
+    user_id: i64,
+    trueform: bool,
+    server_url: String,
+) -> ApiResult<PairCode> {
     let code = pair_code_text();
     let expires_at = now_ms() + 5 * 60_000;
-    let (h, uid) = (hash_token(&code.replace('-', "")), caller.user.id);
+    let h = hash_token(&code.replace('-', ""));
     let kind = if trueform { "trueform" } else { "cloudform" };
     app.state
         .write(move |c| {
             c.execute("DELETE FROM pairing_codes WHERE expires_at < ?1", [now_ms()])?;
             c.execute(
                 "INSERT INTO pairing_codes(code_hash, user_id, created_at, expires_at, app) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![h, uid, now_ms(), expires_at, kind],
+                params![h, user_id, now_ms(), expires_at, kind],
             )?;
             Ok(())
         })
         .await?;
-    let server_url = net::link_base_url(&app, &headers, &caller.client);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let pair_url = format!(
         "{kind}://pair?server={}&code={}",
         enc(&server_url),
         enc(&code)
     );
-    Ok(Json(PairCode {
-        qr_svg: mfa::qr_svg(&pair_url),
+    // Cloudform's QR code holds the page link: a phone's own camera app opens web links (not
+    // cloudform:// ones), the page hands the code to the app, and the shorter text makes a QR
+    // code with bigger squares. Trueform reads only its own app link.
+    let web_url = if trueform {
+        String::new()
+    } else {
+        format!("{server_url}/pair/{code}")
+    };
+    Ok(PairCode {
+        qr_svg: mfa::qr_svg(if trueform { &pair_url } else { &web_url }),
         app_url: if trueform {
             TRUEFORM_APP_URL.into()
         } else {
@@ -2042,8 +2094,61 @@ async fn pair_code(
         code,
         expires_at,
         pair_url,
+        web_url,
         server_url,
+    })
+}
+
+#[derive(Deserialize)]
+struct PairPageQ {
+    /// Set by the page's own "Open Cloudform" link when the app isn't installed (Chrome's fallback).
+    #[serde(default)]
+    missing: Option<String>,
+}
+
+/// What a pairing link opens on the phone: a button that hands the code to the app, and the app's
+/// download for a phone without it. The code isn't checked or used up here; the app does that.
+async fn pair_page(
+    State(app): S,
+    ClientInfo(client): ClientInfo,
+    Path(code): Path<String>,
+    Query(q): Query<PairPageQ>,
+    headers: HeaderMap,
+) -> Response {
+    let code: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let server_url = net::base_url(&app, &headers, &client);
+    let rel = crate::updates::app_release(&app).map(|(_, r)| r);
+    let android = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ua| ua.contains("Android"));
+    let mut r = Html(crate::templates::pair_page(&crate::templates::PairPage {
+        server: &app.settings().server_name,
+        server_url: &server_url,
+        code: &code,
+        rel: rel.as_ref(),
+        missing: q.missing.is_some(),
+        android,
     }))
+    .into_response();
+    let h = r.headers_mut();
+    // The code is in the address: no caches, no referrer, no search engines.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    r
 }
 
 async fn create_device(

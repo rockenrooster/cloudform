@@ -1,4 +1,5 @@
-//! Server-rendered pages: share links (with Open Graph tags for chat previews) and the app download page.
+//! Server-rendered pages: share links (with Open Graph tags for chat previews), the app download
+//! page, and the page a pairing link opens on a phone.
 
 use std::sync::OnceLock;
 
@@ -172,6 +173,77 @@ const APP: &str = r##"{% extends "base" %}
 </div></div>
 {% endblock %}"##;
 
+const PAIR: &str = r##"{% extends "base" %}
+{% block body %}
+<div class="center"><div class="card pair">
+  <h1>Pair this phone</h1>
+  <p>Back up this phone to {{ server }}, and browse your photos and files on it.</p>
+  {% if not android %}<p class="pair-note">Open this link on the Android phone you're pairing.</p>{% endif %}
+  {% if missing %}<p class="pair-note" role="alert">Cloudform isn't on this phone yet. Download it below, install it, then tap Open Cloudform again.</p>{% endif %}
+  <a class="btn btn-primary pair-open" href="{{ intent }}">Open Cloudform</a>
+  <p class="meta">The app shows where it pairs; tap Pair there. The code works once, for 5 minutes from when it was made.</p>
+
+  <h2>No app yet?</h2>
+  {% if rel %}
+  <a class="btn btn-ghost" href="/app/cloudform-{{ rel.version_name }}.apk">Download Cloudform · {{ size }}</a>
+  <ol class="steps">
+    <li>Open the downloaded file. If Android asks, allow installs from your browser.</li>
+    <li>Come back to this page and tap Open Cloudform.</li>
+  </ol>
+  {% else %}
+  <p>This server doesn't carry the phone app yet. It arrives with the next server update.</p>
+  {% endif %}
+
+  <h2>Button didn't open the app?</h2>
+  <p>In Cloudform, tap Enter a pairing code and type these in:</p>
+  <dl class="pair-code">
+    <dt>Address</dt><dd>{{ address }}</dd>
+    <dt>Code</dt><dd>{{ code }}</dd>
+  </dl>
+</div></div>
+{% endblock %}"##;
+
+/// The page a pairing link (`<server>/pair/<code>`) opens.
+pub struct PairPage<'a> {
+    pub server: &'a str,
+    /// The address this page was opened at; the app pairs there.
+    pub server_url: &'a str,
+    pub code: &'a str,
+    pub rel: Option<&'a AppRelease>,
+    /// The app wasn't installed when "Open Cloudform" was tapped (Chrome's fallback).
+    pub missing: bool,
+    pub android: bool,
+}
+
+/// The app package the page's button opens.
+const APP_PACKAGE: &str = "io.github.rockenrooster.cloudform";
+
+pub fn pair_page(p: &PairPage) -> String {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    // Chrome (and Firefox, Samsung Internet) open an installed app from an intent:// link; without
+    // the app they go to the fallback: this page again, saying so.
+    let fallback = format!("{}/pair/{}?missing=1", p.server_url, p.code);
+    let intent = format!(
+        "intent://pair?server={}&code={}#Intent;scheme=cloudform;package={APP_PACKAGE};S.browser_fallback_url={};end",
+        enc(p.server_url),
+        enc(p.code),
+        enc(&fallback),
+    );
+    let address = p
+        .server_url
+        .split_once("://")
+        .map_or(p.server_url, |(_, rest)| rest);
+    render(
+        "pair",
+        context! {
+            title => "Pair this phone · Cloudform", server => p.server, code => p.code, intent, address,
+            missing => p.missing, android => p.android,
+            rel => p.rel.map(|r| context! { version_name => r.version_name.clone() }),
+            size => p.rel.map(|r| human_size(r.size)),
+        },
+    )
+}
+
 fn env() -> &'static Environment<'static> {
     static ENV: OnceLock<Environment<'static>> = OnceLock::new();
     ENV.get_or_init(|| {
@@ -196,6 +268,7 @@ fn env() -> &'static Environment<'static> {
             ("password", PASSWORD),
             ("message", MESSAGE),
             ("app", APP),
+            ("pair", PAIR),
         ] {
             e.add_template(n, t).expect("template");
         }
@@ -438,5 +511,34 @@ mod tests {
         assert!(!locked.contains("og:title"));
         assert!(locked.contains("can't be shown right now"));
         assert!(app_page("Home", None).contains("doesn't carry"));
+    }
+
+    #[test]
+    fn pair_page_opens_the_app_with_the_code() {
+        let page = |missing, android| {
+            pair_page(&PairPage {
+                server: "<Home>",
+                server_url: "http://192.168.1.5:8420",
+                code: "ABCD-1234",
+                rel: None,
+                missing,
+                android,
+            })
+        };
+        let html = page(false, true);
+        // The app link (as a browser reads the attribute), with its parts encoded and the
+        // fallback back to this page.
+        let href = html.replace("&#x2f;", "/").replace("&amp;", "&");
+        assert!(href.contains(
+            "href=\"intent://pair?server=http%3A%2F%2F192.168.1.5%3A8420&code=ABCD-1234#Intent;scheme=cloudform;package=io.github.rockenrooster.cloudform;S.browser_fallback_url=http%3A%2F%2F192.168.1.5%3A8420%2Fpair%2FABCD-1234%3Fmissing%3D1;end\""
+        ));
+        assert!(html.contains("&lt;Home&gt;") && !html.contains("<Home>"));
+        assert!(html.contains("<dd>192.168.1.5:8420</dd>") && html.contains("<dd>ABCD-1234</dd>"));
+        assert!(
+            !html.contains("isn't on this phone yet")
+                && !html.contains("Android phone you're pairing")
+        );
+        assert!(page(true, false).contains("isn't on this phone yet"));
+        assert!(page(false, false).contains("Android phone you're pairing"));
     }
 }

@@ -358,8 +358,10 @@ export interface GroupPatch {
 export interface PairCode {
 	code: string;
 	expires_at: number;
-	/** `cloudform://pair?server=<url>&code=<code>`; the QR code encodes this. */
+	/** The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for Trueform). */
 	pair_url: string;
+	/** The link to send to a phone, `<server_url>/pair/<code>`; the QR code holds it too. Empty for Trueform. */
+	web_url: string;
 	server_url: string;
 	qr_svg: string;
 	/** Where phones download the app for a first install. */

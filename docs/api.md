@@ -113,6 +113,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
 | POST | `/api/v1/devices/pair-code` | W | → `PairCode` (valid 5 minutes, single use) |
+| POST | `/api/v1/admin/users/{id}/pair-code` | A | → `PairCode` for that account: its phone pairs as them (the web app opens it after Add user) |
 | POST | `/api/v1/pair` | P (rate-limited) | `PairRequest` → `PairResponse` |
 | GET | `/api/v1/devices` | W | → `DeviceInfo[]` (own; admins see all) |
 | PATCH | `/api/v1/devices/{id}` | W | `DevicePatch` → `DeviceInfo` |
@@ -122,6 +123,11 @@ request isn't a browser at home (where it gets a session that can only set one u
 | GET | `/api/v1/device/storage` | D | → `CacheUsage` (an admin's phone: the PC's cache folder) |
 | POST | `/api/v1/device/server-update/check` | D | → `UpdateStatus` (looks for a newer release now) |
 | POST | `/api/v1/device/server-update/install` | D | → `UpdateStatus` (installs the newest signed release now; the server restarts into it, and rolls back by itself if it fails) |
+
+A `PairCode` has two links. `web_url`, `<server_url>/pair/<code>`, is the one people send and the one
+the QR code holds: any camera app opens it, and its page (below) hands the code to the app.
+`pair_url`, `cloudform://pair?server=<url>&code=<code>`, is the app link that page opens. The app and
+`cf-cli pair` take either, or an address and a code typed separately.
 
 `PairResponse` and `DeviceStatus` carry `alt_urls`: every address the phone may use for this server
 (the public URL, and the home-network address when listening on all interfaces). Clients try the
@@ -277,8 +283,9 @@ Errors that pause one library: 503 `library_offline`, 507 `disk_full` (uploads).
 | `/app` | Landing page with a big download button (first install) |
 | `/app/cloudform.apk` | The APK this server carries |
 | `/api/v1/app/latest` | `AppRelease` (P) |
+| `/pair/{code}` | What a pairing link opens on the phone: an Open Cloudform button (an `intent://` link to `cloudform://pair?...`, falling back to this page with `?missing=1` when the app isn't installed), the app's download, and the address and code to type. The code isn't checked or used here. |
 
 ## Web app routing
 
 The server serves the SvelteKit static build for every non-API GET path (SPA fallback to `index.html`),
-except `/api/*`, `/s/*`, `/app*` and `/health`.
+except `/api/*`, `/s/*`, `/app*`, `/pair/*` and `/health`.

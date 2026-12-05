@@ -38,9 +38,11 @@ curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/libraries") == 200 ]] || fail "account unlocked after authenticator setup"
 pass "first-run setup, with the required authenticator app"
 
-LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
+LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['web_url'])" | tr -d '\r')
+[[ "$LINK" == "$S/pair/"* ]] || fail "the pairing link is the server's /pair page: $LINK"
+curl -sf -A "Mozilla/5.0 (Linux; Android 15)" "$LINK" | grep -q 'href="intent:' || fail "the pairing page has a button that opens the app"
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Test Phone" >/dev/null
-pass "pair cf-cli"
+pass "pair cf-cli with the web app's pairing link (its page opens the app)"
 
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 14, already there 1, failed 0" || fail "backup: $OUT"
@@ -336,8 +338,10 @@ mkdir -p "$WORK/lib/Media/Family"
 [[ $(SETDIR "$WORK/lib/Media/Family") == 200 ]] || fail "set a folder inside the library: $(cat "$WORK/user.json")"
 KBACKUP kidphone3 VID_20261106_100000.mp4
 [[ -f "$WORK/lib/Media/Family/2026/VID_20261106_100000.mp4" ]] || fail "kid's phone should back up into Media/Family"
-KLINK=$(curl -sf "${K[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])" | tr -d '\r')
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli2" pair "$KLINK" --name "Kid Tablet" >/dev/null || fail "pair kid's tablet"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" -X POST "$S/api/v1/admin/users/1/pair-code") == 403 ]] || fail "only admins make codes for other accounts"
+KLINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/users/$KID/pair-code" | J "print(d['web_url'])" | tr -d '\r')
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli2" pair "$KLINK" --name "Kid Tablet" >/dev/null || fail "pair kid's tablet with the code an admin made for kid"
+curl -sf "${C[@]}" "$S/api/v1/devices" | J "assert [x['owner'] for x in d if x['name']=='Kid Tablet']==['Kid'], d" || fail "an admin's code pairs the phone as kid"
 curl -sf "${C[@]}" "$S/api/v1/devices" | J "t=[x for x in d if x['name']=='Kid Tablet'][0]; assert t['dest_library_id']==1 and t['dest_template']=='Family/{year}', t" \
   || fail "a newly paired phone should start in kid's folder"
 [[ $(SETDIR "") == 200 ]] && J "assert d['backup_dir'] is None, d" <"$WORK/user.json" || fail "back to the default: $(cat "$WORK/user.json")"

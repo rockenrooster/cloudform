@@ -175,6 +175,8 @@ export const api = {
 
 	// Devices
 	pairCode: (app?: 'trueform') => post<T.PairCode>(app ? `/devices/pair-code?app=${app}` : '/devices/pair-code'),
+	/** An admin's code that pairs a phone as another account (say, one just added). */
+	pairCodeFor: (userId: number) => post<T.PairCode>(`/admin/users/${userId}/pair-code`),
 	devices: () => get<T.DeviceInfo[]>('/devices'),
 	patchDevice: (id: number, b: T.DevicePatch) => patch<T.DeviceInfo>(`/devices/${id}`, b),
 	revokeDevice: (id: number) => del(`/devices/${id}`),

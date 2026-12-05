@@ -757,7 +757,8 @@ impl CloudformCore {
         })
     }
 
-    /// Pairs with the link from the web app's QR code (`cloudform://pair?...`).
+    /// Pairs with a pairing link: the web app's (`https://<server>/pair/<code>`, also in its QR
+    /// code) or the app link its page opens (`cloudform://pair?...`).
     pub async fn pair(&self, pair_url: String, device: DeviceHello) -> R<Pairing> {
         let (server, r) = self.core.pair(&pair_url, device.into()).await?;
         Ok(pairing(server, r))
@@ -1566,6 +1567,21 @@ pub fn hash_fd(fd: i32) -> R<String> {
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// A pairing link's parts: which server it pairs with, and the one-time code.
+#[derive(uniffi::Record)]
+pub struct PairLink {
+    pub server_url: String,
+    pub code: String,
+}
+
+/// Reads a pairing link (`https://<server>/pair/<code>` or `cloudform://pair?...`) without
+/// pairing; any other text fails with words saying what it is instead.
+#[uniffi::export]
+pub fn pair_link(link: String) -> R<PairLink> {
+    let (server_url, code) = cf_core::parse_pair_url(&link)?;
+    Ok(PairLink { server_url, code })
 }
 
 /// Called once by the app at start (`TlsInit.init(context)`): lets certificate checks ask Android,

@@ -9,6 +9,7 @@
 	import Dialog from '#lib/components/Dialog.svelte';
 	import FolderPicker from '#lib/components/FolderPicker.svelte';
 	import Icon from '#lib/components/Icon.svelte';
+	import PairPhone from '#lib/components/PairPhone.svelte';
 
 	let { data } = $props();
 	const meId = $derived(page.data.me!.user.id);
@@ -77,6 +78,16 @@
 		copied = true;
 	}
 
+	// Pairing a phone as an account: right after adding it, or from its dialog.
+	let pairFor = $state<{ id: number; name: string } | null>(null);
+	let pairOpen = $state(false);
+
+	function pairPhone(id: number, name: string) {
+		pairFor = { id, name };
+		open = false;
+		pairOpen = true;
+	}
+
 	const until = (ms: number) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
 	function edit(u: AdminUser | null) {
@@ -113,8 +124,10 @@
 				});
 				toast('Saved');
 			} else {
-				await api.addUser({ ...form, username: form.username.trim(), display_name: form.display_name.trim() || form.username.trim() });
-				toast(`Added ${form.username.trim()}. Give them their password in person.`);
+				const added = await api.addUser({ ...form, username: form.username.trim(), display_name: form.display_name.trim() || form.username.trim() });
+				toast(`Added ${added.user.display_name}. Give them their password in person.`);
+				// Their phone next: the code pairs it as them.
+				pairPhone(added.user.id, added.user.display_name);
 			}
 			open = false;
 			await invalidateAll();
@@ -275,15 +288,20 @@
 				</span>
 				<input type="checkbox" role="switch" class="switch" bind:checked={form.disabled} disabled={self} />
 			</label>
-			{#if !self}
-				<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
+			<div class="flex flex-wrap gap-2 border-t border-outline pt-4">
+				{#if !editing.disabled}
+					<button type="button" class="btn btn-sm" onclick={() => pairPhone(editing!.user.id, editing!.user.display_name)}>
+						<Icon name="qr" size={16} /> Pair a phone
+					</button>
+				{/if}
+				{#if !self}
 					{#if !editing.user.has_totp && !editing.disabled}
 						<button type="button" class="btn btn-sm" onclick={makeLink}><Icon name="link" size={16} /> Setup link</button>
 					{/if}
 					<button type="button" class="btn btn-sm" onclick={resetMfa}>Reset two-step sign-in</button>
 					<button type="button" class="btn btn-sm btn-ghost text-danger" onclick={remove}>Delete account</button>
-				</div>
-			{/if}
+				{/if}
+			</div>
 		{/if}
 		{#if err}<p class="field-error" role="alert">{err}</p>{/if}
 		<div class="flex justify-end gap-2">
@@ -293,6 +311,13 @@
 	</form>
 </Dialog>
 <FolderPicker bind:open={picking} onpick={(p) => (form.backup_dir = p)} />
+
+<Dialog bind:open={pairOpen} title={pairFor ? `Pair ${pairFor.name}'s phone` : 'Pair a phone'} size="lg">
+	{#if pairFor}
+		{#key pairFor.id}<PairPhone user={pairFor} />{/key}
+	{/if}
+	{#snippet footer()}<button type="button" class="btn btn-primary" onclick={() => (pairOpen = false)}>Done</button>{/snippet}
+</Dialog>
 
 <Dialog bind:open={linkOpen} title="Setup link for {linkFor}" size="sm">
 	{#if link}

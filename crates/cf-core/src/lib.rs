@@ -137,7 +137,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// Pairs using the link from the web app's QR code. Returns the server URL and the pairing;
+    /// Pairs using a pairing link (see [`parse_pair_url`]). Returns the server URL and the pairing;
     /// the caller stores the token securely and then calls [`Core::set_session`].
     pub async fn pair(
         &self,

@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pair with a `cloudform://pair?...` link from the web app.
+    /// Pair with a pairing link from the web app (`<server>/pair/<code>` or `cloudform://pair?...`).
     Pair {
         link: String,
         #[arg(long, default_value = "cf-cli")]

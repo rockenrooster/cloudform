@@ -97,3 +97,17 @@ a.file[href]:active { background: var(--c-surface3); transform: scale(0.99); }
 .file .why { margin-top: 4px; color: var(--c-danger); font-size: var(--t-label-size); overflow-wrap: anywhere; }
 .top.narrow { max-width: 672px; margin: 0 auto; }
 .file .grow { flex: 1; min-width: 0; }
+
+/* The page a pairing link opens on the phone. */
+.pair h2 { font-size: var(--t-label-size); line-height: var(--t-label-line); font-weight: var(--t-label-weight); color: var(--c-text);
+  margin: var(--s-xl) 0 var(--s-sm); padding-top: var(--s-lg); border-top: 1px solid var(--c-outline); }
+.pair p { margin-bottom: var(--s-md); }
+.pair .meta { margin: var(--s-sm) 0 0; }
+.pair .steps { margin-top: var(--s-md); }
+.pair-open { width: 100%; justify-content: center; min-height: 52px; }
+.pair-note { color: var(--c-on-primary-container) !important; background: var(--c-primary-container); border-radius: var(--r-md);
+  padding: var(--s-sm) var(--s-md); }
+.pair-code { display: grid; grid-template-columns: auto 1fr; gap: var(--s-xs) var(--s-lg); align-items: baseline; margin: 0; }
+.pair-code dt { color: var(--c-text-muted); font-size: var(--t-label-size); }
+.pair-code dd { margin: 0; font-family: var(--font-mono); font-size: var(--t-title-size); font-weight: 600; color: var(--c-text);
+  overflow-wrap: anywhere; user-select: all; }
