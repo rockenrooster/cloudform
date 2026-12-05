@@ -20,6 +20,10 @@ pub fn start(app: &Arc<App>) {
         if let Err(e) = files::reconcile_trash(&app).await {
             tracing::warn!("trash reconcile: {e:#}");
         }
+        // Photos backed up before the PC kept files' own dates get the phone's date back.
+        if let Err(e) = ingest::restore_dates(&app).await {
+            tracing::warn!("restoring backed-up photos' dates: {e:#}");
+        }
         let mut last_hourly = 0i64;
         let mut last_alerts = 0i64;
         let mut done_today: std::collections::HashSet<(&'static str, u32)> = Default::default();

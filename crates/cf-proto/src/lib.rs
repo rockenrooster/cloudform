@@ -1077,6 +1077,9 @@ pub struct FileUploadStart {
     pub dir: String,
     pub name: String,
     pub size: u64,
+    /// The file's own modified time (ms), when the sender knows it: the copy on the PC keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

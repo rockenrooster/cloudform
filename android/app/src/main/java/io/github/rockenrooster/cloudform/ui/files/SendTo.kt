@@ -190,6 +190,8 @@ fun SendToScreen(uris: List<Uri>, onDone: () -> Unit) {
                         val dest = File(FileUploads.outbox(ctx), "${System.nanoTime()}-$i/$name")
                         dest.parentFile?.mkdirs()
                         ctx.contentResolver.openInputStream(u)?.use { input -> dest.outputStream().use { input.copyTo(it) } } ?: return@runCatching null
+                        // The copy keeps the file's own date, for its copy on the PC.
+                        FileUploads.modifiedAt(ctx, u)?.let(dest::setLastModified)
                         Triple(Uri.fromFile(dest), name, dest.length())
                     }.getOrNull()
                 }

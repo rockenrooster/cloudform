@@ -144,7 +144,7 @@
 			});
 		}
 		return again(function () {
-			return call('POST', base, { name: f.name, size: f.size, sender: job.sender });
+			return call('POST', base, { name: f.name, size: f.size, sender: job.sender, modified_at: f.lastModified || undefined });
 		})
 			.then(function (st) {
 				var id = st.upload_id;

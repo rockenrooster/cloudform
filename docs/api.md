@@ -214,7 +214,7 @@ folder. Who added a file follows it through renames and moves.
 | POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
 | POST | `/api/v1/files/move` | `MoveRequest` → 204 |
 | POST | `/api/v1/files/delete` | `DeleteRequest` → `DeleteResult` (`trash_ids`: moved to the Trash; restoring them is the undo). Admins may delete anything, others only what they added (else 403, nothing moves); `dry_run` only lists those in `refused` |
-| POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState` |
+| POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState`. `modified_at` (optional, ms): the file's own modified time, which the copy on the PC keeps |
 | PUT | `/api/v1/files/uploads/{id}?offset=N` | raw bytes → `UploadState` |
 | POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone`. The same file already there, under its name or a copy's (`name (2).ext`, ...), is the answer and nothing new is written (it stays whoever's it was); any other name clash gets a suffix |
 | GET | `/api/v1/trash` | → `TrashEntry[]` (admins in a browser: everything; others and phones: what that account deleted) |
@@ -236,7 +236,7 @@ folder. Who added a file follows it through renames and moves.
 An upload link is a share whose target is `{"type":"drop","library_id","dir"}` (a writable folder),
 with `note`, `max_bytes` and `per_person` (a folder per sender). `ShareInfo` counts what came in
 (`received_files`, `received_bytes`, `last_received_at`). Its page `/s/{token}` asks the sender's
-name and sends files with `POST /s/{token}/u` (`{name, size, sender}` → `UploadState`),
+name and sends files with `POST /s/{token}/u` (`{name, size, sender, modified_at?}` → `UploadState`),
 `PUT /s/{token}/u/{id}?offset=` (raw bytes, up to 8 MiB a chunk) and `POST /s/{token}/u/{id}/commit`
 (→ `{name}`: the name it got; never anything about the folder). They need `x-cloudform: 1`, and from
 outside the home network HTTPS. Limits: the link's `max_bytes` (counting files still arriving), 20,000

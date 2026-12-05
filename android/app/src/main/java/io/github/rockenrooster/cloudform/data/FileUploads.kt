@@ -13,6 +13,8 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -82,6 +84,22 @@ object FileUploads {
 
     /** Copies of files shared from other apps wait here until they're sent. */
     fun outbox(ctx: Context) = File(ctx.cacheDir, "outbox").apply { mkdirs() }
+
+    /**
+     * A file's own modified time (ms), which its copy on the PC keeps: from a document's or
+     * MediaStore's record, or a file's own date. Null when nothing says.
+     */
+    fun modifiedAt(ctx: Context, uri: Uri): Long? = runCatching {
+        when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).lastModified() }
+            "content" -> ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                fun long(column: String) = c.getColumnIndex(column).takeIf { it >= 0 && !c.isNull(it) }?.let(c::getLong)
+                long(DocumentsContract.Document.COLUMN_LAST_MODIFIED) ?: long(MediaStore.MediaColumns.DATE_MODIFIED)?.times(1000)
+            }
+            else -> null
+        }
+    }.getOrNull()?.takeIf { it > 0 }
 
     fun load(ctx: Context) {
         if (loaded) return
@@ -332,7 +350,7 @@ object FileUploads {
         var offset = if (fresh) 0L else item.sent
         try {
             val uploadId: String = (if (fresh) null else item.uploadId) ?: run {
-                val u = g.core.fileUploadStart(item.lib, item.dir, item.name, item.size.toULong())
+                val u = g.core.fileUploadStart(item.lib, item.dir, item.name, item.size.toULong(), modifiedAt(ctx, Uri.parse(item.uri)))
                 offset = u.offset.toLong()
                 update(ctx, id) { it.copy(uploadId = u.uploadId, sent = offset) }
                 u.uploadId

@@ -712,6 +712,8 @@ export interface FileUploadStart {
 	dir: string;
 	name: string;
 	size: number;
+	/** The file's own modified time (ms): the copy on the PC keeps it. */
+	modified_at?: number;
 }
 
 export interface FileUploadDone {

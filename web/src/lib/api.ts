@@ -281,7 +281,14 @@ export async function uploadFile(
 	onProgress: (bytes: number) => void,
 	signal?: AbortSignal
 ) {
-	const start = await post<T.UploadState>('/files/uploads', { library_id, dir, name: file.name, size: file.size });
+	const start = await post<T.UploadState>('/files/uploads', {
+		library_id,
+		dir,
+		name: file.name,
+		size: file.size,
+		// The copy on the PC keeps the file's own date.
+		modified_at: file.lastModified || undefined
+	} satisfies T.FileUploadStart);
 	const id = enc(start.upload_id);
 	const chunk = Math.min(start.chunk_size || MAX_CHUNK, MAX_CHUNK);
 	let offset = start.offset;

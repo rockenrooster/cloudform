@@ -1516,6 +1516,9 @@ struct DropStart {
     size: u64,
     #[serde(default)]
     sender: String,
+    /// The file's own modified time (ms), from the sender's browser.
+    #[serde(default)]
+    modified_at: Option<i64>,
 }
 
 async fn drop_start(
@@ -1599,6 +1602,7 @@ async fn drop_start(
                 dir: dest,
                 name: r.name,
                 size: r.size,
+                modified_at: r.modified_at,
             },
         )
         .await?,

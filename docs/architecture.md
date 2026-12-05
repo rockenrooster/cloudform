@@ -69,7 +69,11 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 3. Commit re-hashes the temp file; mismatch → discard. Match → compute the destination from the folder
    template (`{year}` from EXIF date, else a date in the file name, else the phone's date), flush, rename
    without replacing. Name clash → `name (Phone name).ext`, then `(2)`… Identical file already there →
-   `duplicate`.
+   `duplicate`. The copy keeps the file's own modified time from the phone (browser uploads and upload
+   links too, from the browser), so a photo with no date of its own sorts by it, not by when it came.
+   Photos backed up before that got their arrival time; at each start the server gives one the phone's
+   date back while its upload record lasts (30 days), if the timeline dates it from the file and it's
+   still the copy the upload wrote.
 4. Only then a ledger row (device, hash) is written and the phone marks the item backed up.
 5. Device tokens cannot delete, except a mistaken picture (see Deleting). Missing drive marker or
    free space below the floor → pause + alert.

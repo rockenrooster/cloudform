@@ -171,6 +171,15 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
     crate::crypto::hash_file(path)
 }
 
+/// Gives a file a modified time (ms since 1970), leaving its contents alone.
+pub fn set_mtime_ms(path: &Path, ms: i64) -> std::io::Result<()> {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(t)
+}
+
 pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {
     md.modified()
         .ok()

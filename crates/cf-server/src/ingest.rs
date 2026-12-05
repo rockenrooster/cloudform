@@ -189,6 +189,12 @@ pub fn pick_date(
     (t, local_offset(t))
 }
 
+/// The modified time a phone or browser gave for its file, when it's believable (after 1970, not
+/// in the future). The copy on the PC keeps it, as a copy made in Explorer would.
+fn kept_mtime(t: Option<i64>) -> Option<i64> {
+    t.filter(|t| *t > 0 && *t <= now_ms())
+}
+
 /// Date in a file name like `IMG_20261129_123456.jpg`, as UTC ms (assuming this PC's time zone).
 pub fn name_date(name: &str) -> Option<i64> {
     cf_media::date_from_filename(name).and_then(local_naive_to_utc)
@@ -561,9 +567,9 @@ pub async fn start_file(
         .write(move |c| {
             let now = now_ms();
             c.execute(
-                "INSERT INTO uploads(id, kind, user_id, library_id, size, name, dir, tmp_name, created_at, updated_at)
-                 VALUES (?1, 'file', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                params![id2, user_id, s.library_id, s.size as i64, name, dir, tmp_name, now],
+                "INSERT INTO uploads(id, kind, user_id, library_id, size, name, dir, tmp_name, created_at, updated_at, modified_at)
+                 VALUES (?1, 'file', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                params![id2, user_id, s.library_id, s.size as i64, name, dir, tmp_name, now, s.modified_at],
             )?;
             Ok(())
         })
@@ -598,14 +604,16 @@ pub async fn start_drop(
     let tmp_name = format!("{id}{ext}");
     std::fs::create_dir_all(lib.tmp_dir())?;
     std::fs::File::create(tmp_path(&lib, &tmp_name))?;
-    let (id2, user_id, sender) = (id.clone(), owner.user.id, sender.to_string());
+    let (id2, user_id, sender, modified) =
+        (id.clone(), owner.user.id, sender.to_string(), f.modified_at);
     app.state
         .write(move |c| {
             let now = now_ms();
             c.execute(
-                "INSERT INTO uploads(id, kind, user_id, library_id, size, name, dir, tmp_name, created_at, updated_at, share_id, sender)
-                 VALUES (?1, 'drop', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
-                params![id2, user_id, library_id, size as i64, name, dir, tmp_name, now, share_id, sender],
+                "INSERT INTO uploads(id, kind, user_id, library_id, size, name, dir, tmp_name, created_at, updated_at, share_id, sender,
+                                     modified_at)
+                 VALUES (?1, 'drop', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
+                params![id2, user_id, library_id, size as i64, name, dir, tmp_name, now, share_id, sender, modified],
             )?;
             Ok(())
         })
@@ -658,7 +666,18 @@ pub async fn commit_drop(
     }
     let hash = full_hash(&u.id, &tmp, u.size).await?;
     let dir = u.dir.clone().unwrap_or_default();
-    let (_, rel) = place(app, &lib, &tmp, &dir, &u.name, None, None, u.size).await?;
+    let (_, rel) = place(
+        app,
+        &lib,
+        &tmp,
+        &dir,
+        &u.name,
+        None,
+        None,
+        u.size,
+        kept_mtime(u.modified_at),
+    )
+    .await?;
     if let Ok(p) = safe_join(&lib.path, &rel) {
         mark_from_internet(&p);
     }
@@ -881,6 +900,7 @@ pub async fn commit_backup(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResu
         Some(&dest.name),
         Some(&actual),
         u.size,
+        kept_mtime(u.modified_at),
     )
     .await?;
     let st = if status == CommitStatus::Duplicate {
@@ -950,7 +970,18 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
     let dir = u.dir.clone().unwrap_or_default();
     // The same file sent again (a phone folder's backup turned off and on, the app reinstalled) is
     // already here: no "(2)" copy of it.
-    let (status, rel) = place(app, &lib, &tmp, &dir, &u.name, None, Some(&hash), u.size).await?;
+    let (status, rel) = place(
+        app,
+        &lib,
+        &tmp,
+        &dir,
+        &u.name,
+        None,
+        Some(&hash),
+        u.size,
+        kept_mtime(u.modified_at),
+    )
+    .await?;
     let fresh = status == CommitStatus::Committed;
     let (id2, rel2, lib_id, owner) = (u.id.clone(), rel.clone(), lib.id, caller.user.id);
     app.state
@@ -1028,6 +1059,8 @@ async fn cache_hash(app: &Arc<App>, lib_id: i64, rel: &str, hash: &str) -> anyho
 
 /// Moves a finished temp file into `dir/name`. Identical file already there → `Duplicate`.
 /// Name clash → `name (tag).ext`, `name (tag) (2).ext`, ... Never replaces anything.
+/// `modified`: the file's own modified time, which the copy on the PC keeps (so one with no date
+/// of its own sorts by it, not by when it came).
 #[allow(clippy::too_many_arguments)]
 async fn place(
     app: &Arc<App>,
@@ -1038,6 +1071,7 @@ async fn place(
     tag: Option<&str>,
     hash: Option<&str>,
     size: u64,
+    modified: Option<i64>,
 ) -> ApiResult<(CommitStatus, String)> {
     let dest_dir = safe_join(&lib.path, dir)?;
     let name = sanitize_name(name);
@@ -1096,6 +1130,11 @@ async fn place(
             crate::crypto::seal(&gk, g, len, &mut std::io::BufReader::new(src), &mut dst)?;
             dst.into_inner().map_err(|e| e.into_error())?.sync_all()?;
             std::fs::rename(&sealed, &tmp2)?;
+        }
+        if let Some(t) = modified
+            && let Err(e) = fsutil::set_mtime_ms(&tmp2, t)
+        {
+            tracing::warn!("couldn't give {} its own date: {e}", tmp2.display());
         }
         for _ in 0..5 {
             let target = free_name(&dest_dir2, &name2, tag.as_deref());
@@ -1308,9 +1347,146 @@ pub async fn gc(app: &Arc<App>) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Dates of photos backed up before the PC kept files' own dates
+// ---------------------------------------------------------------------------
+
+/// A backed-up file whose modified time is still when it arrived (so it's the copy the upload
+/// wrote, untouched since) and differs from the phone's date for it.
+fn arrival_time(mtime: i64, created_at: i64, committed_at: i64, phone: i64) -> bool {
+    const SLACK: i64 = 5 * 60_000;
+    (created_at - SLACK..=committed_at + SLACK).contains(&mtime) && (mtime - phone).abs() > 2_000
+}
+
+/// Before December 2026 a backed-up file got the time it arrived as its modified time, so a photo
+/// with no date of its own (no camera date, none in its name) showed on the day it was backed up.
+/// The phone's date stays in the upload's record for 30 days: such a photo gets it back, if it's
+/// still the copy the upload wrote. Runs at each start; a photo it has fixed no longer matches.
+pub async fn restore_dates(app: &Arc<App>) -> anyhow::Result<usize> {
+    type Row = (i64, String, i64, i64, i64, i64);
+    let rows: Vec<Row> = app
+        .state
+        .read(|c| {
+            // The ledger follows moves Cloudform makes (albums), so it knows where the photo is now.
+            let mut st = c.prepare(
+                "SELECT COALESCE(l.library_id, u.library_id), COALESCE(l.rel_path, u.result_path), u.size, u.modified_at,
+                        u.created_at, u.committed_at
+                 FROM uploads u LEFT JOIN ledger l ON l.device_id = u.device_id AND l.hash = u.hash
+                 WHERE u.kind = 'backup' AND u.result_status = 'committed' AND u.committed_at IS NOT NULL
+                   AND u.result_path IS NOT NULL AND u.modified_at > 0",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // Only photos the timeline dates from their file: those it shows on the wrong day.
+    let undated: std::collections::HashSet<(i64, String)> = app
+        .cache
+        .read(|c| {
+            let mut st =
+                c.prepare("SELECT library_id, path FROM items WHERE date_source = 'file'")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await?;
+    let libs = app.state.read(library::all).await?;
+    let now = now_ms();
+    let todo: Vec<(i64, String, PathBuf, u64, Row)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let (lib_id, rel, size, phone) = (row.0, row.1.clone(), row.2, row.3);
+            if phone > now || !undated.contains(&(lib_id, rel.clone())) {
+                return None;
+            }
+            let lib = libs.iter().find(|l| l.id == lib_id && l.online())?;
+            let path = safe_join(&lib.path, &rel).ok()?;
+            Some((lib_id, rel, path, size as u64, row))
+        })
+        .collect();
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    let fixed = tokio::task::spawn_blocking(move || {
+        todo.into_iter()
+            .filter_map(
+                |(lib_id, rel, path, size, (_, _, _, phone, created, committed))| {
+                    let md = std::fs::metadata(&path).ok()?;
+                    if !arrival_time(fsutil::mtime_ms(&md), created, committed, phone)
+                        || crate::crypto::plain_len(&path).ok()? != size
+                    {
+                        return None;
+                    }
+                    match fsutil::set_mtime_ms(&path, phone) {
+                        Ok(()) => Some((lib_id, rel)),
+                        Err(e) => {
+                            tracing::warn!(
+                                "couldn't give {} its own date back: {e}",
+                                path.display()
+                            );
+                            None
+                        }
+                    }
+                },
+            )
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    for (lib_id, rel) in &fixed {
+        crate::scanner::index_new(app, *lib_id, rel, None);
+    }
+    if !fixed.is_empty() {
+        tracing::info!(
+            "gave {} backed-up photo(s) with no date of their own the phone's date back",
+            fixed.len()
+        );
+    }
+    Ok(fixed.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_own_date_is_kept_when_believable() {
+        assert_eq!(kept_mtime(Some(1_560_000_000_000)), Some(1_560_000_000_000));
+        assert_eq!(kept_mtime(None), None);
+        assert_eq!(kept_mtime(Some(0)), None);
+        assert_eq!(kept_mtime(Some(-5)), None);
+        assert_eq!(
+            kept_mtime(Some(now_ms() + 3_600_000)),
+            None,
+            "not from the future"
+        );
+    }
+
+    #[test]
+    fn only_a_copy_still_dated_when_it_arrived_gets_its_date_back() {
+        let (created, committed, phone) = (1_000_000_000_000, 1_000_000_060_000, 900_000_000_000);
+        assert!(
+            arrival_time(committed - 1_000, created, committed, phone),
+            "written by the upload"
+        );
+        assert!(
+            arrival_time(committed + 4 * 60_000, created, committed, phone),
+            "a little after, still the upload's"
+        );
+        assert!(
+            !arrival_time(committed + 3_600_000, created, committed, phone),
+            "edited on the PC since"
+        );
+        assert!(
+            !arrival_time(created - 3_600_000, created, committed, phone),
+            "older than the upload"
+        );
+        assert!(
+            !arrival_time(committed, created, committed, committed + 1_000),
+            "already the phone's date"
+        );
+    }
 
     #[test]
     fn templates_expand_and_sanitize() {

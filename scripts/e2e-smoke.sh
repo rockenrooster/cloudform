@@ -844,6 +844,23 @@ echo "$OUT" | grep -q "Uploaded 1," || fail "resume after server kill: $OUT"
 [[ $(sha "$WORK/big2/DCIM/VID_20261002_101010.mp4") == $(sha "$WORK/lib/Media/2026/VID_20261002_101010.mp4") ]] || fail "file differs after server crash"
 [[ -z $(find "$WORK/lib/Media/2026" -name "*.part" -o -name "*(2)*" | head -1) ]] || fail "stray partial or duplicate files"
 pass "server killed mid-upload: resumed after restart, file identical, no duplicates"
+# A photo with no date of its own (no camera date, none in its name) keeps its file's date on the
+# PC, so it lands in that year and the timeline shows it on that day, not the day it came.
+mkdir -p "$WORK/undated/DCIM"
+python -c "import sys; open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read()+b'undated')"   "$WORK/phone/DCIM/Camera/IMG_20240422_130300.jpg" "$WORK/undated/DCIM/holiday.jpg"
+touch -d '2019-06-15 12:00:00' "$WORK/undated/DCIM/holiday.jpg"
+OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/undated" 2>/dev/null)
+echo "$OUT" | grep -q "Uploaded 1," || fail "undated photo backup: $OUT"
+UNDATED="$WORK/lib/Media/2019/holiday.jpg"
+[[ -f "$UNDATED" ]] || fail "a photo with no date of its own goes to its file's year"
+mt() { python -c "import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))" "$1" | tr -d ''; }
+[[ $(mt "$UNDATED") == $(mt "$WORK/undated/DCIM/holiday.jpg") ]] || fail "the copy on the PC keeps the file's own date"
+in_june_2019() { curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets'] if b['key']=='2019-06'))" | tr -d ''; }
+for _ in $(seq 1 20); do [[ $(in_june_2019) == 1 ]] && break; sleep 0.5; done
+[[ $(in_june_2019) == 1 ]] || fail "the timeline shows a photo with no date of its own on its file's day"
+pass "a photo with no date of its own keeps its file's date: its year's folder, that day on the timeline"
+# One backed up before that kept the time it arrived; the server gives it the phone's date back.
+touch "$UNDATED"
 # The Trash can't hide a file: a slot no record knows (a crash between moving and recording) is
 # listed again when the server starts, for admins, and restores to the library's top folder.
 kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
@@ -861,4 +878,9 @@ done
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/trash/$OT/restore") == 204 ]] || fail "restore the file found in the Trash"
 [[ $(cat "$WORK/lib/Media/orphan-e2e.txt" 2>/dev/null) == orphan ]] || fail "a found file restores to the library's top folder"
 pass "the Trash can't hide a file: found again when the server starts, restored to the top folder"
+for _ in $(seq 1 20); do [[ $(mt "$UNDATED") == $(mt "$WORK/undated/DCIM/holiday.jpg") ]] && break; sleep 0.5; done
+[[ $(mt "$UNDATED") == $(mt "$WORK/undated/DCIM/holiday.jpg") ]] || fail "an undated photo backed up with its arrival time gets the phone's date back at start"
+for _ in $(seq 1 20); do [[ $(in_june_2019) == 1 ]] && break; sleep 0.5; done
+[[ $(in_june_2019) == 1 ]] || fail "the timeline moves a repaired photo back to its own day"
+pass "photos backed up with their arrival time get the phone's date back when the server starts"
 echo "All e2e checks passed."

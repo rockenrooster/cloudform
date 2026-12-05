@@ -1463,13 +1463,15 @@ impl CloudformCore {
         Ok(())
     }
 
-    /// Starts sending a file into a folder.
+    /// Starts sending a file into a folder. `modified_at`: the file's own modified time (ms), which
+    /// the copy on the PC keeps.
     pub async fn file_upload_start(
         &self,
         library_id: i64,
         dir: String,
         name: String,
         size: u64,
+        modified_at: Option<i64>,
     ) -> R<FileUpload> {
         let s = self
             .core
@@ -1479,6 +1481,7 @@ impl CloudformCore {
                 dir,
                 name,
                 size,
+                modified_at,
             })
             .await?;
         Ok(FileUpload {
