@@ -2,7 +2,6 @@ package io.github.rockenrooster.cloudform.ui.backup
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -137,6 +136,7 @@ import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.work.STALL_MS
 import io.github.rockenrooster.cloudform.work.Scheduler
+import io.github.rockenrooster.cloudform.ui.viewer.PhoneViewer
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -475,11 +475,12 @@ fun PhoneScreen() {
     val ctx = LocalContext.current
     val g = ctx.graph
     val nav = LocalNav.current
-    val snack = LocalSnack.current
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
     var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reload by remember { mutableIntStateOf(0) }
     val selection = remember { mutableStateMapOf<String, Boolean>() }
+    var viewing by remember { mutableStateOf<Int?>(null) } // open in the viewer, from this index
+    val scope = rememberCoroutineScope()
     val freeUp = rememberFreeUp(onFreed = {
         selection.clear()
         reload++
@@ -546,12 +547,23 @@ fun PhoneScreen() {
                         list, layout, backedUp, selection,
                         canPick = { it.localId in backedUp },
                         cantPick = "Not backed up yet, so it stays on this phone.",
-                        onOpen = { openOnPhone(ctx, it) { m -> snack.show(m) } },
+                        onOpen = { viewing = list.indexOf(it) },
                     )
                 }
             }
         }
     }
+
+    viewing?.let { start ->
+        PhoneViewer(list, start, onClose = { viewing = null }, backedUp = backedUp, onBackUp = { scope.launch { backUpNow(ctx, listOf(it)) } })
+    }
+}
+
+/** Queues [chosen] to back up now (as a scan would: what's already done is skipped) and starts a run; how many were new to the queue. */
+internal suspend fun backUpNow(ctx: Context, chosen: List<PhoneItem>): ULong {
+    val n = withContext(Dispatchers.IO) { runCatching { ctx.graph.core.enqueue(chosen.filter { it.size > 0 }.map { it.toLocal() }) }.getOrDefault(0uL) }
+    Scheduler.backUpNow(ctx)
+    return n
 }
 
 /** The phone's items in [buckets] (newest first) and which of them are on the PC. */
@@ -560,14 +572,6 @@ internal suspend fun loadPhoneItems(ctx: Context, buckets: Set<String>): Pair<Li
     val list = runCatching { PhoneMedia.phoneItems(ctx, buckets) }.getOrDefault(emptyList())
     val flags = runCatching { list.chunked(1000).flatMap { c -> g.core.backedUp(c.map { it.toLocal() }) } }.getOrDefault(emptyList())
     list to list.zip(flags).filter { it.second }.mapTo(HashSet()) { it.first.localId }
-}
-
-/** Opens a phone photo or video in the phone's own viewer ([say] tells when nothing can). */
-internal fun openOnPhone(ctx: Context, item: PhoneItem, say: (String) -> Unit) {
-    val view = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    runCatching { ctx.startActivity(view) }.onFailure { say("No app on this phone can open it.") }
 }
 
 /** A quiet line of totals over a phone grid. It stays while picking, so the grid never jumps. */

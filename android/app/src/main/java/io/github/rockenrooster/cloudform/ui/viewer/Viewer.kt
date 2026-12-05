@@ -893,7 +893,7 @@ private fun InfoPanel(item: MediaItem, onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun InfoRow(icon: ImageVector, value: String, detail: String?, action: (@Composable () -> Unit)? = null) {
+internal fun InfoRow(icon: ImageVector, value: String, detail: String?, action: (@Composable () -> Unit)? = null) {
     ListItem(
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
         headlineContent = { Text(value) },

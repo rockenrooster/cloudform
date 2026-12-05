@@ -62,6 +62,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavHostController
 import io.github.rockenrooster.cloudform.data.FileUploads
 import io.github.rockenrooster.cloudform.data.PhoneFolders
+import io.github.rockenrooster.cloudform.data.PhoneItem
+import io.github.rockenrooster.cloudform.ui.viewer.PhoneViewer
+import io.github.rockenrooster.cloudform.ui.viewer.viewableHere
 import io.github.rockenrooster.cloudform.data.joinPath
 import io.github.rockenrooster.cloudform.ui.GroupHeader
 import io.github.rockenrooster.cloudform.ui.Loading
@@ -148,6 +151,13 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
     }
     val sel = remember { mutableStateMapOf<String, PhoneFolders.Doc>() }
     var menu by remember { mutableStateOf(false) }
+    // Its photos and videos open in the viewer (swiping through them); other files in another app.
+    val media = remember(docs) {
+        docs.orEmpty().filter { !it.isDir && viewableHere(it.mime) }.map { d ->
+            PhoneItem(PhoneFolders.docUri(tree, d.id), d.mime.startsWith("video/"), d.modified, d.size, d.name, d.mime, modifiedAt = d.modified)
+        }
+    }
+    var viewing by remember { mutableStateOf<Int?>(null) }
     var choosing by remember { mutableStateOf<String?>(null) } // "upload" | "backup"
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
@@ -224,6 +234,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
                                 when {
                                     sel.isNotEmpty() && !d.isDir -> if (sel.remove(d.id) == null) sel[d.id] = d
                                     d.isDir -> nav.navigate(Routes.phoneDocs(treeUri, d.id, d.name))
+                                    viewableHere(d.mime) -> viewing = media.indexOfFirst { it.uri == PhoneFolders.docUri(tree, d.id) }.coerceAtLeast(0)
                                     else -> openDoc(ctx, PhoneFolders.docUri(tree, d.id), d.mime, d.name) { snack.show(it) }
                                 }
                             },
@@ -235,6 +246,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
             }
         }
     }
+    viewing?.let { start -> PhoneViewer(media, start, onClose = { viewing = null }) }
     choosing?.let { what ->
         Dialog(onDismissRequest = { choosing = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             if (what == "upload") {

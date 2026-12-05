@@ -294,7 +294,10 @@ so every path is guarded:
 - Folders on the phone lists the PC's libraries and the phone's own folders (MediaStore buckets),
   backed up or not. A phone folder can start or stop backing up, or picked photos in it can back
   up on their own (queued like a scan would queue them, with their folder as `source`, so a
-  `{year}/{source}` template keeps each phone folder apart on the PC).
+  `{year}/{source}` template keeps each phone folder apart on the PC). The phone's photos and
+  videos (in its photo folders, and pictures in picked document folders) open in the app's own
+  viewer: swipe, zoom, play, Share, Info, and Back up for one not in Cloud yet; its ⋮ opens one in
+  another app.
 - Memories ("1 year ago", "2 years ago", ...) come from the listing copy: items whose local date
   is today's month and day in an earlier year, one card per year. A card opens them full screen,
   story style: a bar per item fills while it shows (photos 5 s, videos to their end), tap right or

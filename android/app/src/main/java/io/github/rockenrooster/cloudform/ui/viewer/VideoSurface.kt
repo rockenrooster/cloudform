@@ -36,6 +36,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -50,13 +51,14 @@ val MovieAudio: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MED
 /**
  * A player for a video on the PC, prepared. It streams through the app's HTTP client, which adds the
  * device token (only for an address known to be the PC) and follows a failover; seeking uses Range.
+ * A `content:` address plays a video on this phone instead.
  * With [focus] it takes the sound over from other apps while it plays (off for a muted memory);
  * pulling out headphones pauses it.
  */
 @OptIn(UnstableApi::class)
 fun pcPlayer(ctx: Context, url: String, focus: Boolean = true): ExoPlayer =
     ExoPlayer.Builder(ctx)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(ctx.graph.http)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(ctx.graph.http))))
         .setAudioAttributes(MovieAudio, focus)
         .setHandleAudioBecomingNoisy(true)
         .build()

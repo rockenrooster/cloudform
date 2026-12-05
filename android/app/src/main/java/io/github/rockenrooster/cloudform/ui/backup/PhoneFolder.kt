@@ -37,7 +37,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.rockenrooster.cloudform.data.PhoneItem
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.ui.LocalNav
-import io.github.rockenrooster.cloudform.ui.LocalSnack
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.Loading
@@ -56,6 +55,7 @@ import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Callout
 import io.github.rockenrooster.cloudform.ui.Tone
 import io.github.rockenrooster.cloudform.ui.IconLabel
+import io.github.rockenrooster.cloudform.ui.viewer.PhoneViewer
 
 /**
  * One phone folder, backed up or not: its photos by month with backed-up marks. Back the folder up
@@ -68,7 +68,6 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
     val g = ctx.graph
     val s = g.settings
     val nav = LocalNav.current
-    val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<PhoneItem>?>(null) }
     var backedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -76,6 +75,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
     val selection = remember { mutableStateMapOf<String, Boolean>() }
     var message by remember { mutableStateOf<String?>(null) }
     var asking by remember { mutableStateOf<Boolean?>(null) } // true: back the folder up, false: stop
+    var viewing by remember { mutableStateOf<Int?>(null) } // open in the viewer, from this index
     val device by g.backup.device.collectAsStateWithLifecycle()
     val freeUp = rememberFreeUp(onFreed = {
         selection.clear()
@@ -170,11 +170,15 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                         list, layout, backedUp, selection,
                         canPick = { true },
                         cantPick = "",
-                        onOpen = { openOnPhone(ctx, it) { m -> snack.show(m) } },
+                        onOpen = { viewing = list.indexOf(it) },
                     )
                 }
             }
         }
+    }
+
+    viewing?.let { start ->
+        PhoneViewer(list, start, onClose = { viewing = null }, backedUp = backedUp, onBackUp = { backUp(listOf(it)) })
     }
 
     asking?.let { start ->
