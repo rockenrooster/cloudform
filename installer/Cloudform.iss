@@ -18,6 +18,8 @@
 #endif
 
 [Setup]
+; The service keeps this entry's version current after updating itself: crates/cf-server/src/programs.rs
+; names the same AppId.
 AppId={{599233AD-78CF-4DE3-81C9-99A305A32CE2}
 AppName={#AppName}
 AppVersion={#AppVersion}

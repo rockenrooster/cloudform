@@ -23,6 +23,7 @@ mod mfa;
 mod music;
 mod net;
 mod private;
+mod programs;
 mod scanner;
 mod schema;
 mod service;
@@ -326,6 +327,10 @@ fn ctrlc_flag(flag: Arc<AtomicBool>) {
 async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     let supervised = std::env::var("CLOUDFORM_SUPERVISED").as_deref() == Ok("1");
     let install_dir = std::env::var_os("CLOUDFORM_INSTALL_DIR").map(PathBuf::from);
+    if supervised && install_dir.is_some() {
+        // The service swapped versions by itself (an update, a rollback): Programs and Features says which.
+        programs::sync(app::VERSION);
+    }
     let app = app::App::open(app::AppConfig {
         data_dir: common.data_dir.clone(),
         cache_dir,

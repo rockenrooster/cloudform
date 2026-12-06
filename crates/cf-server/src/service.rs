@@ -361,6 +361,14 @@ mod imp {
         // The virtual account exists once the service does: give it its folders.
         icacls(data, "(OI)(CI)M")?;
         icacls(install, "(OI)(CI)M")?;
+        // Setup's Programs and Features entry: the service updates itself, so it may keep the version there current.
+        match crate::programs::allow(SERVICE_ACCOUNT) {
+            Ok(()) => crate::programs::sync(version),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                println!("Couldn't let the service update its entry in Programs and Features: {e}")
+            }
+        }
         open_firewall(listen);
         tray_at_sign_in(Some(&tray_command(install, listen.port())));
         let started = service.start::<&str>(&[]);
