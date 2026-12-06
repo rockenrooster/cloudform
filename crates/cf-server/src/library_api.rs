@@ -83,33 +83,44 @@ async fn changes(
         .map(i64::to_string)
         .collect::<Vec<_>>()
         .join(",");
+    // ".2": phones were once told positions past what the PC had saved, and skipped what came
+    // next; the new id has each start over once.
     let cache_id = format!(
-        "{}.{}",
+        "{}.{}.2",
         app.cache_id,
         &blake3::hash(seen.as_bytes()).to_hex()[..12]
     );
     let reset = q.cache_id != cache_id;
     let since = if reset { 0 } else { q.since };
     let (uid, libs) = (caller.user.id, caller.lib_sql());
-    let current = app.seq.load(std::sync::atomic::Ordering::SeqCst);
     let resp = app
         .cache
         .read(move |c| {
+            // The phone's next position is the newest change saved, never the counter in memory:
+            // that one also counts re-reads that changed nothing, starts again from what is saved
+            // after a restart, and a phone told a number past it would skip whatever gets it next.
+            // Read first, so a change saved meanwhile waits for the next sync instead of being skipped.
+            let top: i64 = c.query_row(
+                "SELECT MAX(COALESCE((SELECT MAX(seq) FROM items), 0), COALESCE((SELECT MAX(seq) FROM tombstones), 0))",
+                [],
+                |r| r.get(0),
+            )?;
             let mut st = c.prepare(&format!(
-                "SELECT seq, uid, 0 FROM items WHERE seq > ?1 AND library_id IN ({libs})
-                 UNION ALL SELECT seq, uid, 1 FROM tombstones WHERE seq > ?1 AND ?3 = 0
+                "SELECT seq, uid, 0 FROM items WHERE seq > ?1 AND seq <= ?4 AND library_id IN ({libs})
+                 UNION ALL SELECT seq, uid, 1 FROM tombstones WHERE seq > ?1 AND seq <= ?4 AND ?3 = 0
                  ORDER BY 1 LIMIT ?2"
             ))?;
             let page: Vec<(i64, String, bool)> = st
-                .query_map(params![since, limit, reset as i64], |r| {
+                .query_map(params![since, limit, reset as i64, top], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<Result<_, _>>()?;
             let more = page.len() as i64 == limit;
+            // A phone already past `top` comes back to it, so nothing new goes by it again.
             let next = if more {
                 page.last().map(|p| p.0).unwrap_or(since)
             } else {
-                current.max(since)
+                top
             };
             let (dels, adds): (Vec<_>, Vec<_>) = page.into_iter().partition(|p| p.2);
             let uids: Vec<String> = adds.into_iter().map(|p| p.1).collect();
@@ -732,4 +743,65 @@ async fn backup_verify(
     Json(req): Json<VerifyRequest>,
 ) -> ApiResult<Json<VerifyResponse>> {
     Ok(Json(ingest::verify(&app, &caller, req).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::AppConfig;
+
+    async fn sync(app: &Arc<App>, caller: &Caller, cache_id: &str, since: i64) -> ChangesResponse {
+        let q = ChangesQ {
+            cache_id: cache_id.into(),
+            since,
+            limit: None,
+        };
+        changes(State(app.clone()), caller.clone(), Query(q))
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// A file seen again unchanged uses up numbers but saves none, and a restart counts on from
+    /// what is saved: a phone told a position past that would skip the next photo for good.
+    #[tokio::test]
+    async fn a_restart_never_hides_new_photos_from_a_phone() {
+        let e = crate::ingest::props::env().await;
+        std::fs::write(e.lib.path.join("a.jpg"), b"a").unwrap();
+        scanner::index_one(&e.app, &e.lib, "a.jpg", None)
+            .await
+            .unwrap();
+        let first = sync(&e.app, &e.caller, "", 0).await;
+        assert_eq!(first.items.len(), 1);
+        // A folder event re-reads every file in it.
+        for _ in 0..3 {
+            scanner::index_one(&e.app, &e.lib, "a.jpg", None)
+                .await
+                .unwrap();
+        }
+        let second = sync(&e.app, &e.caller, &first.cache_id, first.next).await;
+        assert!(!second.reset && second.items.is_empty());
+
+        let app = App::open(AppConfig {
+            data_dir: e.dir.path().join("data"),
+            cache_dir: None,
+            install_dir: None,
+            supervised: false,
+            listen: "127.0.0.1:0".parse().unwrap(),
+            worker_program: e.dir.path().join("no-worker.exe"),
+        })
+        .await
+        .unwrap();
+        std::fs::write(e.lib.path.join("b.jpg"), b"b").unwrap();
+        scanner::index_one(&app, &e.lib, "b.jpg", None)
+            .await
+            .unwrap();
+        let third = sync(&app, &e.caller, &second.cache_id, second.next).await;
+        let got: Vec<&str> = third.items.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(got, ["b.jpg"]);
+
+        // A phone already past what is saved comes back to it.
+        let ahead = sync(&app, &e.caller, &third.cache_id, third.next + 1000).await;
+        assert_eq!(ahead.next, third.next);
+    }
 }

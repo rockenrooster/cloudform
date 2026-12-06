@@ -1590,7 +1590,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod props {
+pub(crate) mod props {
     use super::*;
     use crate::net;
     use proptest::prelude::*;
@@ -1627,14 +1627,15 @@ mod props {
         Skip,
     }
 
-    struct Env {
-        _dir: tempfile::TempDir,
-        app: Arc<App>,
-        caller: Caller,
-        lib: Library,
+    /// A server with one library and one phone, for tests elsewhere too.
+    pub(crate) struct Env {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) app: Arc<App>,
+        pub(crate) caller: Caller,
+        pub(crate) lib: Library,
     }
 
-    async fn env() -> Env {
+    pub(crate) async fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
         let app = App::open(crate::app::AppConfig {
             data_dir: dir.path().join("data"),
@@ -1702,7 +1703,7 @@ mod props {
             trueform: false,
         };
         Env {
-            _dir: dir,
+            dir,
             app,
             caller,
             lib: Library { id: lib_id, ..lib },
