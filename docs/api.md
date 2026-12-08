@@ -252,7 +252,10 @@ Public share pages are rendered by the server (no SvelteKit): `/s/{token}` (page
 `/s/{token}/o/{uid}` original, `/s/{token}/zip` download all. A folder link into a Files library is a
 file list instead: `/s/{token}?p=sub` opens a subfolder, `/s/{token}/f?p=` a file (in the tab when
 safe), `/s/{token}/ft?p=&size=` a picture of a photo or video, `/s/{token}/zip?p=` a subfolder's zip.
-`p` is relative to the shared folder and can't leave it.
+`p` is relative to the shared folder and can't leave it. A file link's page plays its video or song
+and shows its photo (`/s/{token}/ft?size=`); other files get a download card. `/s/{token}/file`
+downloads the file. With `play=1` (there and on `/f`) a video or song streams in the browser instead,
+even with downloads off, like a photo link's videos, and isn't counted as a download.
 
 ## Music sync for Trueform
 

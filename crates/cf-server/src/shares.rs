@@ -714,12 +714,14 @@ async fn gate(app: &Arc<App>, token: &str, headers: &HeaderMap) -> ApiResult<Gat
     Ok(Gate::Open(s, owner))
 }
 
-/// A place inside a shared Files folder, relative to the folder.
+/// A place inside a shared Files folder, relative to the folder; a picture's size; `play=1` to
+/// play a video or song instead of downloading it.
 #[derive(Deserialize, Default)]
 struct InQ {
     #[serde(default)]
     p: String,
     size: Option<u32>,
+    play: Option<u8>,
 }
 
 /// A Folder link into a Files library: browsed as files (photo libraries show a gallery). Like
@@ -807,6 +809,8 @@ async fn folder_listing(
             let picture = !is_dir && cf_media::kind_for(std::path::Path::new(&name)).is_some();
             let href = if is_dir {
                 Some(format!("/s/{t}?p={}", enc(&rel)))
+            } else if playable(std::path::Path::new(&name)) {
+                Some(format!("/s/{t}/f?p={}&play=1", enc(&rel)))
             } else if s.allow_download {
                 Some(format!("/s/{t}/f?p={}", enc(&rel)))
             } else if picture {
@@ -875,21 +879,22 @@ async fn s_folder_file(
     let Some((lib, dir)) = files_folder(&app, &s, &owner).await? else {
         return Err(AppError::not_found("Not a folder link."));
     };
-    if !s.allow_download {
-        return Err(AppError::forbidden(
-            "Downloads are turned off for this link.",
-        ));
-    }
     let rel = library::norm_rel(&q.p);
     if rel.is_empty() {
         return Err(AppError::not_found("Pick a file."));
     }
     let p = safe_join(&lib.path, &inside(&dir, &rel))?;
+    let play = q.play == Some(1) && playable(&p);
+    if !s.allow_download && !play {
+        return Err(AppError::forbidden(
+            "Downloads are turned off for this link.",
+        ));
+    }
     if !p.is_file() {
         return Err(AppError::not_found("That file isn't in this link anymore."));
     }
     stays_inside(&lib, &p)?;
-    if !headers.contains_key(header::RANGE) {
+    if !play && !headers.contains_key(header::RANGE) {
         let sid = s.id;
         app.state
             .write(move |c| {
@@ -923,7 +928,47 @@ async fn serve_shared_file(
     }
 }
 
-/// A picture of a photo or video inside a shared Files folder.
+/// How a link's file shows in a browser: a video or song plays (`video`, `audio`), a photo shows
+/// as a picture (`image`), anything else (`None`) only downloads.
+fn shown_as(p: &std::path::Path) -> Option<&'static str> {
+    let (mime, _) = media::served_type(p);
+    if mime.starts_with("video/") {
+        Some("video")
+    } else if mime.starts_with("audio/") {
+        Some("audio")
+    } else if cf_media::kind_for(p) == Some(MediaKind::Image) {
+        Some("image")
+    } else {
+        None
+    }
+}
+
+/// A video or song: it plays in the browser even when the link's downloads are off, like a photo
+/// link's videos, and playing it isn't counted as a download.
+fn playable(p: &std::path::Path) -> bool {
+    matches!(shown_as(p), Some("video" | "audio"))
+}
+
+/// A File link's library and the file's path in it.
+async fn file_link(
+    app: &Arc<App>,
+    s: &Share,
+    owner: &Caller,
+) -> ApiResult<Option<(library::Library, String)>> {
+    let ShareTarget::File { library_id, path } = &s.target else {
+        return Ok(None);
+    };
+    owner.check_lib(*library_id)?;
+    let lib_id = *library_id;
+    let lib = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .ok_or_else(|| AppError::not_found("Gone."))?;
+    Ok(Some((lib, path.clone())))
+}
+
+/// A picture of a photo or video: a file link's own, or one inside a shared Files folder.
 async fn s_folder_picture(
     State(app): S,
     Path(token): Path<String>,
@@ -931,11 +976,17 @@ async fn s_folder_picture(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let (s, owner) = open(&app, &token, &headers).await?;
-    let Some((lib, dir)) = files_folder(&app, &s, &owner).await? else {
-        return Err(AppError::not_found("Not a folder link."));
+    let (lib, rel) = match file_link(&app, &s, &owner).await? {
+        Some(f) => f,
+        None => {
+            let Some((lib, dir)) = files_folder(&app, &s, &owner).await? else {
+                return Err(AppError::not_found("Not a folder link."));
+            };
+            let rel = inside(&dir, &q.p);
+            stays_inside(&lib, &safe_join(&lib.path, &rel)?)?;
+            (lib, rel)
+        }
     };
-    let rel = inside(&dir, &q.p);
-    stays_inside(&lib, &safe_join(&lib.path, &rel)?)?;
     let r = crate::files::file_picture(&app, &lib, &rel, q.size.unwrap_or(360)).await?;
     Ok(private_headers(r))
 }
@@ -1014,6 +1065,7 @@ async fn page(
                 size,
                 s.allow_download,
                 &server,
+                shown_as(std::path::Path::new(name)),
             ))
             .into_response(),
         ));
@@ -1187,30 +1239,26 @@ async fn s_original(
     Ok(private_headers(r))
 }
 
+/// A file link's file: downloaded, or played in its page (`play=1`, a video or song).
 async fn s_file(
     State(app): S,
     Path(token): Path<String>,
+    Query(q): Query<InQ>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let (s, owner) = open(&app, &token, &headers).await?;
-    let ShareTarget::File { library_id, path } = &s.target else {
+    let Some((lib, path)) = file_link(&app, &s, &owner).await? else {
         return Err(AppError::not_found("Not a file link."));
     };
-    owner.check_lib(*library_id)?;
-    if !s.allow_download {
+    let p = safe_join(&lib.path, &path)?;
+    let play = q.play == Some(1) && playable(&p);
+    if !s.allow_download && !play {
         return Err(AppError::forbidden(
             "Downloads are turned off for this link.",
         ));
     }
-    let lib_id = *library_id;
-    let lib = app
-        .state
-        .read(move |c| library::load(c, lib_id))
-        .await?
-        .ok_or_else(|| AppError::not_found("Gone."))?;
-    let p = safe_join(&lib.path, path)?;
     let name = path.rsplit('/').next().unwrap_or("file").to_string();
-    if !headers.contains_key(header::RANGE) {
+    if !play && !headers.contains_key(header::RANGE) {
         let sid = s.id;
         app.state
             .write(move |c| {
@@ -1222,7 +1270,7 @@ async fn s_file(
             .await?;
     }
     Ok(private_headers(
-        serve_shared_file(&s, &p, &headers, true, &name).await,
+        serve_shared_file(&s, &p, &headers, !play, &name).await,
     ))
 }
 
@@ -1846,6 +1894,8 @@ async fn asset(Path(asset): Path<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn links_follow_what_moved_and_nothing_else() {
         use super::moved_path as m;
@@ -1864,5 +1914,157 @@ mod tests {
         assert_eq!(super::inside("Docs", "a/b"), "Docs/a/b");
         assert_eq!(super::inside("", "a"), "a");
         assert_eq!(super::inside("Docs", "/a//b/"), "Docs/a/b");
+    }
+
+    /// A link's page, as a browser reads its attributes.
+    async fn page_of(app: &Arc<App>, token: &str) -> String {
+        let client = net::Client {
+            ip: [127, 0, 0, 1].into(),
+            home: true,
+            https: false,
+        };
+        let r = page(
+            State(app.clone()),
+            ClientInfo(client),
+            Path(token.into()),
+            Query(InQ::default()),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec())
+            .unwrap()
+            .replace("&#x2f;", "/")
+            .replace("&amp;", "&")
+    }
+
+    /// A file link's file (or a folder link's file `p`): the answer's status and disposition.
+    async fn fetch(
+        app: &Arc<App>,
+        token: &str,
+        p: Option<&str>,
+        play: bool,
+    ) -> (StatusCode, String) {
+        let q = Query(InQ {
+            p: p.unwrap_or_default().into(),
+            size: None,
+            play: play.then_some(1),
+        });
+        let (a, t, h) = (
+            State(app.clone()),
+            Path(token.to_string()),
+            HeaderMap::new(),
+        );
+        let r = match p {
+            Some(_) => s_folder_file(a, t, q, h).await,
+            None => s_file(a, t, q, h).await,
+        };
+        let r = r.unwrap_or_else(|e| e.into_response());
+        let how = r
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        (r.status(), how)
+    }
+
+    /// A link's video or song plays in the browser even with downloads off, and a photo shows;
+    /// anything else only ever downloads.
+    #[tokio::test]
+    async fn shared_videos_play_and_other_files_only_download() {
+        let e = crate::ingest::props::env().await;
+        for f in ["clip.mp4", "song.mp3", "notes.txt", "pic.jpg"] {
+            std::fs::write(e.lib.path.join(f), b"data").unwrap();
+        }
+        let link = |target, allow_download| {
+            let req = ShareCreate {
+                target,
+                note: None,
+                max_bytes: None,
+                per_person: false,
+                title: None,
+                password: None,
+                expires_at: None,
+                allow_download,
+                show_location: false,
+            };
+            create(
+                State(e.app.clone()),
+                e.caller.clone(),
+                HeaderMap::new(),
+                Json(req),
+            )
+        };
+        let file = |p: &str| ShareTarget::File {
+            library_id: e.lib.id,
+            path: p.into(),
+        };
+
+        let v = link(file("clip.mp4"), false).await.unwrap().0;
+        let html = page_of(&e.app, &v.token).await;
+        assert!(html.contains(&format!("<video src=\"/s/{}/file?play=1\"", v.token)));
+        assert!(!html.contains(" download>"));
+        let (status, how) = fetch(&e.app, &v.token, None, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(how.starts_with("inline"), "{how}");
+        assert_eq!(
+            fetch(&e.app, &v.token, None, false).await.0,
+            StatusCode::FORBIDDEN
+        );
+        // Played, not downloaded.
+        assert_eq!(load_share(&e.app, v.id).await.unwrap().downloads, 0);
+
+        let s = link(file("song.mp3"), false).await.unwrap().0;
+        assert!(page_of(&e.app, &s.token).await.contains("<audio src="));
+        assert_eq!(fetch(&e.app, &s.token, None, true).await.0, StatusCode::OK);
+        let p = link(file("pic.jpg"), false).await.unwrap().0;
+        let want = format!("<img src=\"/s/{}/ft?size=1600\"", p.token);
+        assert!(page_of(&e.app, &p.token).await.contains(&want));
+
+        let n = link(file("notes.txt"), false).await.unwrap().0;
+        let html = page_of(&e.app, &n.token).await;
+        assert!(html.contains("Downloads are turned off") && !html.contains("<video"));
+        assert_eq!(
+            fetch(&e.app, &n.token, None, true).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let n = link(file("notes.txt"), true).await.unwrap().0;
+        let (status, how) = fetch(&e.app, &n.token, None, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(how.starts_with("attachment"), "{how}");
+
+        // A shared Files folder with downloads off: its video plays, its other files stay shut.
+        let lib = e.lib.id;
+        e.app
+            .state
+            .write(move |c| {
+                Ok(c.execute("UPDATE libraries SET kind = 'files' WHERE id = ?1", [lib])?)
+            })
+            .await
+            .unwrap();
+        let f = link(
+            ShareTarget::Folder {
+                library_id: lib,
+                dir: String::new(),
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .0;
+        let html = page_of(&e.app, &f.token).await;
+        assert!(html.contains(&format!("href=\"/s/{}/f?p=clip.mp4&play=1\"", f.token)));
+        assert!(!html.contains("p=notes.txt"));
+        assert_eq!(
+            fetch(&e.app, &f.token, Some("clip.mp4"), true).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            fetch(&e.app, &f.token, Some("notes.txt"), true).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
 }

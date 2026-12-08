@@ -74,12 +74,33 @@ const SHARE: &str = r##"{% extends "base" %}
 
 const FILE: &str = r##"{% extends "base" %}
 {% block body %}
+{% if kind %}
+<header class="top">
+  <div>
+    <h1>{{ title }}</h1>
+    <div class="meta">{{ name }}{% if size %} · {{ size }}{% endif %} · shared from {{ server }}</div>
+  </div>
+  {% if allow_download %}
+  <a class="btn btn-primary" href="/s/{{ token }}/file" download>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
+    Download
+  </a>
+  {% endif %}
+</header>
+<main class="one">
+  {% if kind == "video" %}<video src="/s/{{ token }}/file?play=1" poster="/s/{{ token }}/ft?size=1080" controls playsinline preload="metadata"></video>
+  {% elif kind == "audio" %}<audio src="/s/{{ token }}/file?play=1" controls preload="metadata"></audio>
+  {% else %}<img src="/s/{{ token }}/ft?size=1600" alt="{{ name }}">{% endif %}
+</main>
+<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+{% else %}
 <div class="center"><div class="card">
   <h1>{{ title }}</h1>
   <p>{{ name }}{% if size %} · {{ size }}{% endif %}<br>Shared from {{ server }}</p>
   {% if allow_download %}<a class="btn btn-primary" href="/s/{{ token }}/file" download>Download</a>
   {% else %}<p>Downloads are turned off for this link.</p>{% endif %}
 </div></div>
+{% endif %}
 {% endblock %}"##;
 
 const FOLDER: &str = r##"{% extends "base" %}
@@ -364,6 +385,8 @@ pub fn share_page(p: &SharePage<'_>) -> String {
     )
 }
 
+/// A file link's page: a video or song plays and a photo shows (`kind`: `video`, `audio`,
+/// `image`); anything else is a card to download it.
 pub fn file_share_page(
     title: &str,
     token: &str,
@@ -371,10 +394,11 @@ pub fn file_share_page(
     size: u64,
     allow_download: bool,
     server: &str,
+    kind: Option<&str>,
 ) -> String {
     render(
         "file",
-        context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server },
+        context! { title, token, name, size => (size > 0).then(|| human_size(size)), allow_download, server, kind },
     )
 }
 
