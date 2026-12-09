@@ -137,7 +137,7 @@ fun PcCacheUsage() {
     }
 }
 
-/** What Cloudform keeps on this phone, by part (the app itself not counted). */
+/** What CloudForm keeps on this phone, by part (the app itself not counted). */
 private class AppUsage(val pictures: Long, val index: Long, val other: Long) {
     val total get() = pictures + index + other
 }
@@ -150,7 +150,7 @@ private suspend fun appUsage(ctx: Context): AppUsage = withContext(Dispatchers.I
     AppUsage(pictures, index, (sizeOf(ctx.dataDir) - pictures - index).coerceAtLeast(0))
 }
 
-/** This phone: Cloudform's own space, and clearing the picture cache. */
+/** This phone: CloudForm's own space, and clearing the picture cache. */
 @Composable
 fun AppStorage() {
     val ctx = LocalContext.current
@@ -166,7 +166,7 @@ fun AppStorage() {
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.sm), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         val a = u
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Cloudform's data", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text("CloudForm's data", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             if (a != null) Text(formatBytes(a.total), style = MaterialTheme.typography.bodyLarge)
         }
         if (a == null) {

@@ -7,7 +7,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 
 	/**
-	 * `trueform`: pair TrueForm for music sync instead of Cloudform's app.
+	 * `trueform`: pair TrueForm for music sync instead of CloudForm's app.
 	 * `user`: an admin pairs that account's phone; it backs up and browses as them.
 	 */
 	let { app, user }: { app?: 'trueform'; user?: { id: number; name: string } } = $props();
@@ -101,7 +101,7 @@
 				<div class="space-y-1">
 					<p class="font-semibold">Point the phone's camera at the code.</p>
 					<p class="text-muted">
-						In the Cloudform app, tap Scan pairing code. No app yet? Scan it with the phone's own camera app instead: the page it
+						In the CloudForm app, tap Scan pairing code. No app yet? Scan it with the phone's own camera app instead: the page it
 						opens offers the app.
 					</p>
 				</div>
@@ -122,7 +122,7 @@
 								{copied ? 'Copied' : 'Copy'}
 							</button>
 						</div>
-						<p class="hint">On the phone, open it and tap Open Cloudform, or paste it into the app.</p>
+						<p class="hint">On the phone, open it and tap Open CloudForm, or paste it into the app.</p>
 					</div>
 					<div class="space-y-1.5">
 						<p class="font-semibold">Or type it in the app</p>

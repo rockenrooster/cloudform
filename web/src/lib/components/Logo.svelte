@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-	// Cloudform's mark (the same drawing as static/favicon.svg): a sun over two hills at dusk, on a
+	// CloudForm's mark (the same drawing as static/favicon.svg): a sun over two hills at dusk, on a
 	// navy tile.
 	let { size = 32, class: klass = '' }: { size?: number; class?: string } = $props();
 	const clip = `cf-logo-${++n}`;

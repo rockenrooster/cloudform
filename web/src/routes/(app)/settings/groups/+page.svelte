@@ -96,18 +96,18 @@
 	/** The code as a small text file (for a USB stick or a password manager). */
 	function downloadCode(s: { group: string; code: string }) {
 		const text = [
-			`Cloudform recovery code for ${s.group}`,
+			`CloudForm recovery code for ${s.group}`,
 			'',
 			s.code,
 			'',
-			`It unlocks the encrypted photos of ${s.group} if every member loses their way in: in Cloudform on the PC, Settings > Groups > ${s.group} > Unlock with the recovery code.`,
+			`It unlocks the encrypted photos of ${s.group} if every member loses their way in: in CloudForm on the PC, Settings > Groups > ${s.group} > Unlock with the recovery code.`,
 			'Using it is logged and the group is told. Keep this file away from the PC.',
 			''
 		].join('\r\n');
 		const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
 		const a = document.createElement('a');
 		a.href = url;
-		a.download = `Cloudform recovery code - ${s.group.replace(/[\\/:*?"<>|]/g, '_')}.txt`;
+		a.download = `CloudForm recovery code - ${s.group.replace(/[\\/:*?"<>|]/g, '_')}.txt`;
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
@@ -122,7 +122,7 @@
 		const ok = await confirmDialog({
 			title: `Encrypt ${g.name}'s photos?`,
 			body:
-				"Its photos and videos get encrypted on this PC, so nobody can open them in Explorer, and Cloudform opens them only for the group's members. " +
+				"Its photos and videos get encrypted on this PC, so nobody can open them in Explorer, and CloudForm opens them only for the group's members. " +
 				"You get a recovery code once: print it or write it down. If every member loses their way in and the code is lost too, the photos are gone for good. " +
 				"While no member has signed in since the PC restarted, new photos and share links wait. Dates and file names stay readable on the PC.",
 			confirm: 'Encrypt'
@@ -258,7 +258,7 @@
 			</div>
 			{#if !form.member_ids.includes(meId)}
 				<p class="mt-1 flex items-start gap-1.5 text-label text-warning">
-					<Icon name="alert" size={14} class="mt-0.5 shrink-0" />You're not a member, so you won't see these folders in Cloudform. You can still manage them here.
+					<Icon name="alert" size={14} class="mt-0.5 shrink-0" />You're not a member, so you won't see these folders in CloudForm. You can still manage them here.
 				</p>
 			{/if}
 		</fieldset>
@@ -306,7 +306,7 @@
 				<p class="flex items-center gap-2 font-semibold"><Icon name="lock" size={16} /> Encryption</p>
 				{#if !g.crypt}
 					<p class="hint">
-						Encrypt its photos on this PC, so nobody (admins included) can open them in Explorer, and Cloudform opens them only for its members.
+						Encrypt its photos on this PC, so nobody (admins included) can open them in Explorer, and CloudForm opens them only for its members.
 					</p>
 					<button type="button" class="btn btn-sm" onclick={() => encrypt(g)}><Icon name="lock" size={16} /> Encrypt its photos…</button>
 				{:else}
@@ -344,10 +344,10 @@
 	{#if shown}
 		<div class="space-y-4">
 			<p>
-				This unlocks <strong>{shown.group}</strong> if every member loses their way in. It's shown only now, and Cloudform doesn't keep it.
+				This unlocks <strong>{shown.group}</strong> if every member loses their way in. It's shown only now, and CloudForm doesn't keep it.
 			</p>
 			<p class="recovery-code rounded-lg bg-surface2 px-3 py-4 text-center font-code text-title tracking-wider select-all">
-				<span class="print-only block pb-2 font-body text-label">Cloudform recovery code for {shown.group}</span>{shown.code}
+				<span class="print-only block pb-2 font-body text-label">CloudForm recovery code for {shown.group}</span>{shown.code}
 			</p>
 			<div class="flex flex-wrap gap-2">
 				<button

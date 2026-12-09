@@ -140,7 +140,7 @@ async fn info(State(app): S, ClientInfo(client): ClientInfo) -> ApiResult<Json<S
         name: if client.home {
             app.settings().server_name
         } else {
-            "Cloudform".into()
+            "CloudForm".into()
         },
         version: VERSION.into(),
         api: API_VERSION,
@@ -346,7 +346,7 @@ fn validate_username(u: &str) -> ApiResult<String> {
     Ok(u.to_string())
 }
 
-/// Checks a new library folder: exists, absolute, not inside another library or Cloudform's data.
+/// Checks a new library folder: exists, absolute, not inside another library or CloudForm's data.
 async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std::path::PathBuf> {
     let p = std::path::PathBuf::from(nl.path.trim());
     if !p.is_absolute() {
@@ -361,7 +361,7 @@ async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std:
         .unwrap_or(app.paths.data.clone());
     if p.starts_with(&data) || data.starts_with(&p) {
         return Err(AppError::bad(
-            "That folder overlaps Cloudform's own data folder. Pick another.",
+            "That folder overlaps CloudForm's own data folder. Pick another.",
         ));
     }
     let libs = app.state.read(library::all).await?;
@@ -377,7 +377,7 @@ async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std:
         let d = crate::fsutil::resolved(&dir);
         if p.starts_with(&d) || d.starts_with(&p) {
             return Err(AppError::bad(format!(
-                "That folder holds the folder Cloudform keeps its {what} in ({}), which everyone who sees the library could then download. Move them first (Settings → Backups, or Thumbnails for the cache), or pick another folder.",
+                "That folder holds the folder CloudForm keeps its {what} in ({}), which everyone who sees the library could then download. Move them first (Settings → Backups, or Thumbnails for the cache), or pick another folder.",
                 d.display()
             )));
         }
@@ -390,7 +390,7 @@ async fn validate_new_library(app: &Arc<App>, nl: &NewLibrary) -> ApiResult<std:
 
 use crate::fsutil::strip_verbatim;
 
-/// Folders Cloudform keeps its own copies in, when set outside its data folder: the nightly state
+/// Folders CloudForm keeps its own copies in, when set outside its data folder: the nightly state
 /// snapshots (account secrets, link addresses) and the cache. Never inside a library, where Files
 /// would let anyone who sees it download them.
 fn own_folders(app: &App) -> Vec<(&'static str, std::path::PathBuf)> {
@@ -420,7 +420,7 @@ fn grant_fix(p: &std::path::Path, writable: bool) -> String {
         _ => me.clone(),
     };
     format!(
-        "Cloudform can't {} this folder. Fix: in PowerShell run as administrator  & \"{}\" grant \"{}\"{}",
+        "CloudForm can't {} this folder. Fix: in PowerShell run as administrator  & \"{}\" grant \"{}\"{}",
         if writable { "write to" } else { "read" },
         exe.display(),
         p.display(),
@@ -508,7 +508,7 @@ async fn setup(
     }
     if !needs_setup(&app).await? {
         return Err(AppError::conflict(
-            "Cloudform is already set up. Sign in instead.",
+            "CloudForm is already set up. Sign in instead.",
         ));
     }
     let username = validate_username(&req.username)?;
@@ -528,7 +528,7 @@ async fn setup(
         .write(move |c| {
             let n: i64 = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
             if n > 0 {
-                return Err(AppError::conflict("Cloudform is already set up.").into());
+                return Err(AppError::conflict("CloudForm is already set up.").into());
             }
             c.execute(
                 "INSERT INTO users(username, display_name, password_hash, is_admin, created_at) VALUES (?1, ?2, ?3, 1, ?4)",
@@ -1435,7 +1435,7 @@ async fn patch_library(
                 .is_some()
         {
             return Err(AppError::bad(
-                "This folder's group is encrypted, so it stays writable: new files in it are encrypted only while Cloudform can write there.",
+                "This folder's group is encrypted, so it stays writable: new files in it are encrypted only while CloudForm can write there.",
             ));
         }
         lib.writable = w;
@@ -1644,7 +1644,7 @@ pub(crate) async fn backup_dest_for(app: &Arc<App>, dir: &str) -> ApiResult<(Lib
             .next()
             .is_some_and(|s| s.eq_ignore_ascii_case(library::INTERNAL))
         {
-            return Err(AppError::bad("That folder is Cloudform's own."));
+            return Err(AppError::bad("That folder is CloudForm's own."));
         }
         let t = if sub.is_empty() {
             template
@@ -2023,12 +2023,12 @@ async fn put_settings(
     if s.https.provider == HttpsProvider::Cloudform {
         if !crate::tls::valid_domain(&s.https.domain) {
             return Err(AppError::bad(
-                "For Cloudform to get a certificate, enter a host name like photos.example.com.",
+                "For CloudForm to get a certificate, enter a host name like photos.example.com.",
             ));
         }
         if s.https.port == 0 || s.https.port == app.listen.port() {
             return Err(AppError::bad(
-                "Pick an HTTPS port other than the one Cloudform already uses.",
+                "Pick an HTTPS port other than the one CloudForm already uses.",
             ));
         }
     }
@@ -2081,7 +2081,7 @@ async fn put_settings(
         let libs = app.state.read(library::all).await?;
         if let Some(l) = crate::fsutil::overlapping(&libs, &p) {
             return Err(AppError::bad(format!(
-                "Snapshots can't go in the library \"{}\" or hold it: they're copies of Cloudform's accounts and link addresses, and everyone who sees that library could download them. Pick a folder outside your libraries that your own backups cover.",
+                "Snapshots can't go in the library \"{}\" or hold it: they're copies of CloudForm's accounts and link addresses, and everyone who sees that library could download them. Pick a folder outside your libraries that your own backups cover.",
                 l.name
             )));
         }
@@ -2111,7 +2111,7 @@ async fn put_settings(
 async fn restart(State(app): S, Admin(c): Admin) -> ApiResult<StatusCode> {
     if !app.supervised {
         return Err(AppError::conflict(
-            "Cloudform isn't running as the service, so it can't restart itself. Stop it and start it again.",
+            "CloudForm isn't running as the service, so it can't restart itself. Stop it and start it again.",
         ));
     }
     app.audit(Some(c.user.id), c.client.ip, "restart", "").await;
@@ -2169,12 +2169,12 @@ fn pair_code_text() -> String {
 
 #[derive(Deserialize)]
 struct PairCodeQ {
-    /// `trueform`: a code for TrueForm's music sync; otherwise Cloudform's app.
+    /// `trueform`: a code for TrueForm's music sync; otherwise CloudForm's app.
     #[serde(default)]
     app: Option<String>,
 }
 
-/// Where TrueForm's app comes from (Cloudform carries only its own).
+/// Where TrueForm's app comes from (CloudForm carries only its own).
 const TRUEFORM_APP_URL: &str = "https://github.com/rockenrooster/trueform/releases/latest";
 
 async fn pair_code(
@@ -2252,7 +2252,7 @@ async fn new_pair_code(
         enc(&server_url),
         enc(&code)
     );
-    // Cloudform's QR code holds the page link: a phone's own camera app opens web links (not
+    // CloudForm's QR code holds the page link: a phone's own camera app opens web links (not
     // cloudform:// ones), the page hands the code to the app, and the shorter text makes a QR
     // code with bigger squares. TrueForm reads only its own app link.
     let web_url = if trueform {
@@ -2277,7 +2277,7 @@ async fn new_pair_code(
 
 #[derive(Deserialize)]
 struct PairPageQ {
-    /// Set by the page's own "Open Cloudform" link when the app isn't installed (Chrome's fallback).
+    /// Set by the page's own "Open CloudForm" link when the app isn't installed (Chrome's fallback).
     #[serde(default)]
     missing: Option<String>,
 }
@@ -2627,7 +2627,7 @@ async fn device_me(
 async fn app_latest(State(app): S) -> ApiResult<Json<AppRelease>> {
     crate::updates::app_release(&app)
         .map(|(_, r)| Json(r))
-        .ok_or_else(|| AppError::not_found("Cloudform doesn't carry the phone app yet."))
+        .ok_or_else(|| AppError::not_found("CloudForm doesn't carry the phone app yet."))
 }
 
 async fn app_page(State(app): S) -> Html<String> {

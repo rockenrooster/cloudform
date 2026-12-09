@@ -99,7 +99,7 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
         let days = (now_ms() - last) / DAY;
         let cid = format!("device:{id}");
         if days >= 3 {
-            checks.push(check(&cid, &name, Level::Warn, format!("Silent for {days} days."), Some("Open Cloudform on the phone and check its battery settings (Backup → Battery checklist).")));
+            checks.push(check(&cid, &name, Level::Warn, format!("Silent for {days} days."), Some("Open CloudForm on the phone and check its battery settings (Backup → Battery checklist).")));
         } else {
             checks.push(check(&cid, &name, Level::Ok, "Checked in recently.", None));
         }
@@ -262,7 +262,7 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             ));
         }
     }
-    // Cloudform's own copies where Files would show them (set before this was refused).
+    // CloudForm's own copies where Files would show them (set before this was refused).
     let snapshots = crate::tasks::snapshot_dir(app);
     if let Some(l) = crate::fsutil::overlapping(&libs, &snapshots) {
         checks.push(check(
@@ -270,7 +270,7 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             "State snapshots",
             Level::Error,
             format!(
-                "{} is inside the library \"{}\" (or holds it), so everyone who sees that library can download copies of Cloudform's accounts and link addresses.",
+                "{} is inside the library \"{}\" (or holds it), so everyone who sees that library can download copies of CloudForm's accounts and link addresses.",
                 snapshots.display(),
                 l.name
             ),
@@ -481,7 +481,7 @@ pub async fn diagnostics(State(app): State<Arc<App>>, Admin(_c): Admin) -> ApiRe
         z.start_file("updates.json", opts)?;
         z.write_all(serde_json::to_string_pretty(&status)?.as_bytes())?;
         z.start_file("version.txt", opts)?;
-        z.write_all(format!("Cloudform {VERSION}\n{}\n", std::env::consts::OS).as_bytes())?;
+        z.write_all(format!("CloudForm {VERSION}\n{}\n", std::env::consts::OS).as_bytes())?;
         let mut files: Vec<_> = std::fs::read_dir(&logs)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();

@@ -1,6 +1,6 @@
 [package]
 name = "cf-server"
-description = "Cloudform server: one Windows service for backup, gallery and sharing"
+description = "CloudForm server: one Windows service for backup, gallery and sharing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

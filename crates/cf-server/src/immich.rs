@@ -1,5 +1,5 @@
 //! Moving over from Immich: its albums are the one thing to bring along. Immich keeps albums in its
-//! own database, but the photos in them are the same files Cloudform reads, so each album's photos are
+//! own database, but the photos in them are the same files CloudForm reads, so each album's photos are
 //! looked up among the libraries' files by name, folders and size. Nothing is copied or moved.
 
 use std::collections::{HashMap, HashSet};
@@ -202,7 +202,7 @@ impl Immich {
             base: base_url(url)?,
             key: key.to_string(),
             http: reqwest::Client::builder()
-                .user_agent(format!("Cloudform/{VERSION}"))
+                .user_agent(format!("CloudForm/{VERSION}"))
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(120))
                 .build()
@@ -248,7 +248,7 @@ impl Immich {
         })?;
         serde_json::from_slice(&body).map_err(|e| {
             AppError::bad(format!(
-                "Immich's answer to {path} isn't what Cloudform expects ({e}). It needs Immich 2 or later."
+                "Immich's answer to {path} isn't what CloudForm expects ({e}). It needs Immich 2 or later."
             ))
         })
     }

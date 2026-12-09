@@ -280,7 +280,7 @@ async fn zip(State(app): S, caller: Caller, Query(q): Query<ZipQ>) -> ApiResult<
 }
 
 /// Every file at or below `names` in folder `dir` (everything in it when `names` is empty), with
-/// its name in the zip relative to `dir`. Cloudform's own folder is left out.
+/// its name in the zip relative to `dir`. CloudForm's own folder is left out.
 pub(crate) fn zip_list(
     root: &std::path::Path,
     dir: &str,
@@ -531,7 +531,7 @@ async fn delete_files(
     }
     if !refused.is_empty() {
         return Err(AppError::forbidden(if caller.is_device() {
-            "From a phone you can delete only what you added. Delete the others in Cloudform in a browser."
+            "From a phone you can delete only what you added. Delete the others in CloudForm in a browser."
         } else {
             "You can delete only photos and files you added. An admin can delete the others."
         }));
@@ -568,7 +568,7 @@ async fn phone_owns(
         return Ok(());
     }
     Err(AppError::forbidden(format!(
-        "From a phone you can {what} only what you added. Do the others in Cloudform in a browser."
+        "From a phone you can {what} only what you added. Do the others in CloudForm in a browser."
     )))
 }
 
@@ -697,7 +697,7 @@ async fn phone_trash(
             .await?;
         let Some(local_id) = local_id else {
             refused.push((uid.clone(), AppError::forbidden(format!(
-                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete the others in Cloudform's web app."
+                "Only photos this phone backed up in the last {PHONE_TRASH_DAYS} days can be deleted from it. Delete the others in CloudForm's web app."
             ))));
             continue;
         };
@@ -1336,7 +1336,7 @@ mod tests {
             names(super::zip_list(root, "Trip", &["Day 1".into()]).unwrap()),
             ["Day 1/a.jpg"]
         );
-        // Names can't climb out or reach Cloudform's folder.
+        // Names can't climb out or reach CloudForm's folder.
         assert!(super::zip_list(root, "Trip", &["../top.pdf".into()]).is_err());
         assert!(super::zip_list(root, "", &[".cloudform".into()]).is_err());
         assert!(super::zip_list(root, "missing", &[]).is_err());

@@ -1,14 +1,14 @@
-# Moving to Cloudform
+# Moving to CloudForm
 
-Only your albums move over. Cloudform reads your photo folders where they are (read-only, if you
+Only your albums move over. CloudForm reads your photo folders where they are (read-only, if you
 like), so the library needs no copying, and Immich and Syncthing keep running beside it until you
 switch them off.
 
 | What | How |
 | --- | --- |
-| Photo library | Add its folders as read-only libraries: Cloudform reads them in place |
+| Photo library | Add its folders as read-only libraries: CloudForm reads them in place |
 | Immich albums | Settings → Immich albums brings them over |
-| Phone backup (Syncthing) | Pair the phones once you trust Cloudform |
+| Phone backup (Syncthing) | Pair the phones once you trust CloudForm |
 | Files and share links (Nextcloud) | Optional, at the end |
 
 Favorites, faces and Immich's share links don't carry over. Never point an early build at the only
@@ -20,14 +20,14 @@ copy of anything.
    ask first: More info → Run anyway. The browser opens the setup page: create your account and set
    up the authenticator app.
 2. Add your photo folders as **read-only** libraries (writable off). The gallery, timeline and
-   share links show everything, and Cloudform can't change a file there. Settings → Health shows the
+   share links show everything, and CloudForm can't change a file there. Settings → Health shows the
    first scan's progress.
 3. Once the scan is done, bring the albums over ([Albums from Immich](#albums-from-immich)).
 4. To try phone backup too, add a new, empty folder (for example `D:\Cloudform-trial`) as the
    **writable** library phones back up into. Phones copy their photos into it once, which tests
    backup end to end and leaves Syncthing's folders alone. It needs room for one more copy of the
    phones' photos. Phones only skip files already in their own backup library, so don't point them
-   at Syncthing's folder yet: Cloudform's new files there would sync back to the phone, or count as
+   at Syncthing's folder yet: CloudForm's new files there would sync back to the phone, or count as
    local changes that Syncthing's "Revert" deletes.
 5. Pair a phone: install the app from `http://<PC address>:8420/app` (or the APK on the release
    page), then scan the code from Settings → Devices → Pair a phone. Pick the phone folders and
@@ -35,7 +35,7 @@ copy of anything.
 6. Check: the albums match Immich's; the app's Backup screen counts up to everything; spot-check
    photos and videos in the trial folder; share a photo and open the link on another phone; restart
    the PC (the service and the tray icon come back by themselves); Health shows no problems.
-7. Try a mistaken picture: take one, let it back up, open it in the Cloudform app and tap the bin
+7. Try a mistaken picture: take one, let it back up, open it in the CloudForm app and tap the bin
    at the top. Its PC copy lands in the Trash (restore it from the Trash page), and Android asks
    before moving the phone's copy to its own trash. The bin shows only on photos that phone backed
    up and works for 30 days after the backup; anything else is deleted from a browser, into the
@@ -61,12 +61,12 @@ copy of anything.
 
 ## Albums from Immich
 
-Immich keeps albums in its database, but the photos in them are the files Cloudform already reads,
+Immich keeps albums in its database, but the photos in them are the files CloudForm already reads,
 so only the albums come over:
 
 1. In Immich: Account Settings → API Keys → New API Key, with the album.read and asset.read
    permissions.
-2. In Cloudform: Settings → Immich albums. Enter Immich's address as you open it in a browser (for
+2. In CloudForm: Settings → Immich albums. Enter Immich's address as you open it in a browser (for
    example `http://192.168.1.20:2283`) and the key, then **Check first**: it lists each album and how
    many of its photos it found.
 3. **Import albums.** Each Immich album, including those shared with you, becomes one of your
@@ -94,7 +94,7 @@ and never makes an album twice.
    Screenshots, WhatsApp images and videos), and follow the battery checklist (OxygenOS stops
    background apps unless they're allowed to run).
 4. For two weeks, compare: the app's Backup screen shows how many of the phone's photos are on the PC,
-   and Syncthing should report nothing Cloudform is missing.
+   and Syncthing should report nothing CloudForm is missing.
 5. Then remove Syncthing from the phones and the PC.
 
 ## Files and share links (replaces Nextcloud, optional)
@@ -107,9 +107,9 @@ and never makes an album twice.
    ```
 
 2. Add the folder as a library (Settings → Libraries). Writable lets the Files view upload, rename and
-   move; read-only keeps Cloudform from ever changing it.
+   move; read-only keeps CloudForm from ever changing it.
 3. Settings → Users: give each family account the folders it should see.
-4. Share links: list the Nextcloud links you still need and make them again in Cloudform (select the
+4. Share links: list the Nextcloud links you still need and make them again in CloudForm (select the
    photos, folder or file → Share). Friends get new links; old Nextcloud links stop when Nextcloud does.
 
 ## Switch off
@@ -117,5 +117,5 @@ and never makes an album twice.
 After two weeks of matching results: stop the Syncthing, Immich (and Nextcloud) containers, keep a
 final copy of their data for a month, then reclaim the resources they used.
 
-Afterwards, test a restore twice a year: copy a nightly state snapshot back (with Cloudform stopped)
+Afterwards, test a restore twice a year: copy a nightly state snapshot back (with CloudForm stopped)
 and check that accounts, albums and share links are all there.

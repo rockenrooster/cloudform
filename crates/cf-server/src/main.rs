@@ -59,7 +59,7 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 struct Common {
-    /// Where Cloudform keeps its state, cache, logs and snapshots.
+    /// Where CloudForm keeps its state, cache, logs and snapshots.
     #[arg(long, env = "CLOUDFORM_DATA_DIR", default_value_os_t = default_data_dir())]
     data_dir: PathBuf,
     /// Address to listen on.
@@ -92,7 +92,7 @@ enum Cmd {
         #[arg(long, default_value_os_t = default_install_dir())]
         install_dir: PathBuf,
     },
-    /// Install Cloudform as a Windows service that starts at boot (administrator terminal).
+    /// Install CloudForm as a Windows service that starts at boot (administrator terminal).
     Install {
         #[command(flatten)]
         common: Common,
@@ -347,7 +347,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         .await
         .with_context(|| format!("listen on {}", common.listen))?;
     tracing::info!(
-        "Cloudform {} listening on http://{} (data: {})",
+        "CloudForm {} listening on http://{} (data: {})",
         app::VERSION,
         common.listen,
         common.data_dir.display()
@@ -380,7 +380,7 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
     )
     .with_graceful_shutdown(app.shutdown.clone().cancelled_owned())
     .await?;
-    tracing::info!("Cloudform stopped");
+    tracing::info!("CloudForm stopped");
     Ok(app.exit_code.load(Ordering::SeqCst))
 }
 
@@ -392,8 +392,8 @@ fn double_click_setup() -> Result<()> {
         let _ = std::io::stdin().read_line(&mut String::new());
     };
     println!(
-        "Cloudform {}\n\n\
-         This sets Cloudform up on this PC: it runs in the background, starts with\n\
+        "CloudForm {}\n\n\
+         This sets CloudForm up on this PC: it runs in the background, starts with\n\
          Windows, keeps its data in {}, and phones reach it on port 8420.\n\
          Your photo folders are never changed by installing.\n",
         app::VERSION,
@@ -406,7 +406,7 @@ fn double_click_setup() -> Result<()> {
     match service::run_elevated("install --wait") {
         Ok(0) => {
             println!(
-                "Cloudform is running. Opening http://localhost:8420/ to finish setup in your browser."
+                "CloudForm is running. Opening http://localhost:8420/ to finish setup in your browser."
             );
             let _ = std::process::Command::new("cmd")
                 .args(["/C", "start", "", "http://localhost:8420/"])

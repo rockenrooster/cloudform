@@ -30,7 +30,7 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Cloudform"
+        android:label="CloudForm"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Cloudform"
@@ -64,12 +64,12 @@
             </intent-filter>
         </activity>
 
-        <!-- "Share → Cloudform" from any app: pick a folder on the PC and the files go there. -->
+        <!-- "Share → CloudForm" from any app: pick a folder on the PC and the files go there. -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:label="Cloudform"
+            android:label="CloudForm"
             android:taskAffinity=""
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

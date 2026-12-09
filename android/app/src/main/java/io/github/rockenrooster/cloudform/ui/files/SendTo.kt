@@ -130,10 +130,10 @@ fun CloudPicker(
         val l = lib
         val libs = libraries
         when {
-            !g.session.isPaired -> StateMessage(Icons.Outlined.CloudOff, "This phone isn't paired yet", "Open Cloudform and pair this phone first.", Modifier.padding(pad), "Close", onCancel)
+            !g.session.isPaired -> StateMessage(Icons.Outlined.CloudOff, "This phone isn't paired yet", "Open CloudForm and pair this phone first.", Modifier.padding(pad), "Close", onCancel)
             l == null && libs == null -> LinearProgressIndicator(Modifier.padding(pad).fillMaxWidth())
             l == null && libs.isNullOrEmpty() -> StateMessage(
-                Icons.Outlined.Folder, "No folder to send to", "None of your library folders can take files." + if (Words.current.admin) "" else " Ask the person who runs Cloudform.",
+                Icons.Outlined.Folder, "No folder to send to", "None of your library folders can take files." + if (Words.current.admin) "" else " Ask the person who runs CloudForm.",
                 Modifier.padding(pad), "Close", onCancel,
             )
             l == null -> LazyColumn(Modifier.padding(pad).fillMaxSize()) {
@@ -171,7 +171,7 @@ fun CloudPicker(
 }
 
 /**
- * Files shared to Cloudform from another app: pick a folder on the PC, then they're copied into the
+ * Files shared to CloudForm from another app: pick a folder on the PC, then they're copied into the
  * app (the other app's permission to read them doesn't last) and sent from there.
  */
 @Composable

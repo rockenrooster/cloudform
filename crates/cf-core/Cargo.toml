@@ -1,6 +1,6 @@
 [package]
 name = "cf-core"
-description = "Cloudform phone engine: API client, hashing, resumable uploads, local listing copy"
+description = "CloudForm phone engine: API client, hashing, resumable uploads, local listing copy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

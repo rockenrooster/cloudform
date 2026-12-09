@@ -11,19 +11,19 @@
 		const message = page.error?.message ?? '';
 		switch (code) {
 			case 'offline':
-				return { icon: 'wifi-off', title: "You're offline", body: "Cloudform can't be reached right now. Check your Wi-Fi or connection; this page loads again when you're back.", tone: 'warn' };
+				return { icon: 'wifi-off', title: "You're offline", body: "CloudForm can't be reached right now. Check your Wi-Fi or connection; this page loads again when you're back.", tone: 'warn' };
 			case 'not_found':
 				return { icon: 'search', title: 'Nothing here', body: "This page or item doesn't exist anymore. It may have been moved or deleted.", tone: 'neutral' };
 			case 'home_only':
 				return { icon: 'lock', title: 'Only on your home network', body: 'Admin pages work only at home or over your VPN, so nobody outside can change settings.', tone: 'warn' };
 			case 'forbidden':
-				return { icon: 'lock', title: 'No access', body: message || "Your account doesn't have access to this. Ask the person who runs Cloudform.", tone: 'warn' };
+				return { icon: 'lock', title: 'No access', body: message || "Your account doesn't have access to this. Ask the person who runs CloudForm.", tone: 'warn' };
 			case 'library_offline':
-				return { icon: 'hard-drive', title: "That drive isn't available", body: message || 'Plug the drive back in; Cloudform picks it up again on its own.', tone: 'warn' };
+				return { icon: 'hard-drive', title: "That drive isn't available", body: message || 'Plug the drive back in; CloudForm picks it up again on its own.', tone: 'warn' };
 			case 'unauthorized':
 				return { icon: 'user', title: 'Please sign in again', body: 'Your session ended.', tone: 'neutral' };
 			default:
-				return { icon: 'alert', title: 'Something went wrong', body: message || 'Cloudform hit a problem. Try again in a moment.', tone: 'error' };
+				return { icon: 'alert', title: 'Something went wrong', body: message || 'CloudForm hit a problem. Try again in a moment.', tone: 'error' };
 		}
 	});
 
@@ -42,7 +42,7 @@
 	}
 </script>
 
-<svelte:head><title>{copy.title} · Cloudform</title></svelte:head>
+<svelte:head><title>{copy.title} · CloudForm</title></svelte:head>
 
 <EmptyState icon={copy.icon} title={copy.title} body={copy.body} tone={copy.tone}>
 	{#if code === 'unauthorized'}

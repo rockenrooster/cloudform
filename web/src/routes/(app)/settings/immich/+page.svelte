@@ -32,7 +32,7 @@
 <div class="mx-auto max-w-3xl space-y-4 px-3 py-4 sm:px-5">
 	<section class="card divide-y divide-outline px-5">
 		<p class="hint py-4">
-			Cloudform reads the same folders as Immich, so only the albums need to come over. Each album becomes one of your
+			CloudForm reads the same folders as Immich, so only the albums need to come over. Each album becomes one of your
 			albums, with its photos found among your libraries' files. Nothing is copied or moved, and Immich isn't changed.
 			Importing again only adds what's missing.
 		</p>

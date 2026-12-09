@@ -29,7 +29,7 @@ pub fn creation_options(
 ) -> Json {
     json!({ "publicKey": {
         "challenge": b64(challenge),
-        "rp": { "id": rp_id, "name": "Cloudform" },
+        "rp": { "id": rp_id, "name": "CloudForm" },
         "user": { "id": b64(&user_id.to_be_bytes()), "name": username, "displayName": display },
         "pubKeyCredParams": [
             { "type": "public-key", "alg": -7 },

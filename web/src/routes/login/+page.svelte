@@ -76,13 +76,13 @@
 	}
 </script>
 
-<svelte:head><title>Sign in · Cloudform</title></svelte:head>
+<svelte:head><title>Sign in · CloudForm</title></svelte:head>
 
 <main class="grid min-h-dvh place-items-center px-4 py-10">
 	<div class="w-full max-w-sm">
 		<div class="mb-8 flex flex-col items-center text-center">
 			<Logo size={56} class="mb-4" />
-			<h1 class="text-headline">{mfa ? 'Two-step sign-in' : 'Sign in to Cloudform'}</h1>
+			<h1 class="text-headline">{mfa ? 'Two-step sign-in' : 'Sign in to CloudForm'}</h1>
 			<p class="mt-1 text-muted">
 				{mfa ? 'One more step to make sure it’s you.' : 'Your photos, files and share links.'}
 			</p>
@@ -172,6 +172,6 @@
 				</div>
 			{/if}
 		</div>
-		<p class="mt-6 text-center hint">Forgot your password? Ask the person who runs this Cloudform to reset it.</p>
+		<p class="mt-6 text-center hint">Forgot your password? Ask the person who runs this CloudForm to reset it.</p>
 	</div>
 </main>

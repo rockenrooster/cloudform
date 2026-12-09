@@ -1,4 +1,4 @@
-// Mock Cloudform API for working on the web app without the Rust server.
+// Mock CloudForm API for working on the web app without the Rust server.
 //   npm run mock            (listens on 127.0.0.1:8420, like the real server; `npm run dev` proxies to it)
 // Env: MOCK_ITEMS=6000      number of photos and videos to fake
 //      MOCK_SETUP=1         start in first-run setup (no accounts yet)
@@ -191,7 +191,7 @@ let nextAlbum = 4;
 const shares = [];
 let nextShare = 1;
 const settings = {
-	server_name: 'Cloudform',
+	server_name: 'CloudForm',
 	public_url: null,
 	home_networks: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'],
 	trusted_proxies: [],
@@ -310,7 +310,7 @@ const passkeys = [{ id: 1, user: 1, name: 'This laptop', created_at: now - 90 * 
 let nextPasskey = 2;
 let alerts = [
 	{ id: 1, key: 'library_offline:3', level: 'error', title: 'External drive is not connected', detail: "Drive F: isn't plugged in, so backups to it are paused. Nothing is written anywhere else.", created_at: now - 2 * 3600e3 },
-	{ id: 2, key: 'device_silent:3', level: 'warn', title: 'Old tablet has been quiet for 5 days', detail: 'Open Cloudform on it and check that battery saving is not stopping backups.', created_at: now - DAY }
+	{ id: 2, key: 'device_silent:3', level: 'warn', title: 'Old tablet has been quiet for 5 days', detail: 'Open CloudForm on it and check that battery saving is not stopping backups.', created_at: now - DAY }
 ];
 const update = { current: VERSION, state: 'idle', latest: null, last_check: now - 9 * 3600e3, last_error: null, supervised: true, history: [{ at: now - 30 * DAY, from: '0.0.9', to: '0.1.0', outcome: 'installed', detail: 'Healthy after 4 seconds.' }, { at: now - 45 * DAY, from: '0.0.8', to: '0.0.9', outcome: 'rolled_back', detail: 'The new version did not report healthy within a minute; switched back to 0.0.8.' }] };
 const actions = ['auth.login', 'auth.login_failed', 'share.create', 'share.revoke', 'files.delete', 'files.upload', 'device.pair', 'settings.update', 'album.create', 'user.update'];
@@ -391,7 +391,7 @@ const lib = (u, id, write) => {
 	const l = libraries.find((x) => x.id === Number(id));
 	if (!l || !u.library_ids.includes(l.id)) fail(404, 'not_found', "That library doesn't exist or isn't shared with you.");
 	if (!l.online) fail(503, 'library_offline', `${l.name} is not connected. Plug the drive back in and try again.`);
-	if (write && !l.writable) fail(403, 'read_only', `${l.name} is read-only, so Cloudform can't change files there.`);
+	if (write && !l.writable) fail(403, 'read_only', `${l.name} is read-only, so CloudForm can't change files there.`);
 	return l;
 };
 
@@ -467,8 +467,8 @@ on('POST', `${A}/alerts/(\\d+)/dismiss`, ({ u, m }) => {
 
 // First-run setup
 on('POST', `${A}/setup`, ({ req, res, body }) => {
-	if (users.length) fail(409, 'conflict', 'Cloudform is already set up. Sign in instead.');
-	if (AWAY) fail(403, 'home_only', 'Set up Cloudform from a browser on your home network.');
+	if (users.length) fail(409, 'conflict', 'CloudForm is already set up. Sign in instead.');
+	if (AWAY) fail(403, 'home_only', 'Set up CloudForm from a browser on your home network.');
 	if (!body.username || !body.password || body.password.length < 8) fail(400, 'bad_request', 'Choose a username and a password of at least 8 characters.');
 	if (!body.libraries?.length) fail(400, 'bad_request', 'Add at least one library folder.');
 	const u = { id: 1, username: body.username, display_name: body.display_name || body.username, password: body.password, is_admin: true, has_totp: false, passkeys: 0, recovery_codes_left: 0, library_ids: [], disabled: false, created_at: Date.now() };
@@ -522,7 +522,7 @@ on('POST', `${A}/auth/mfa`, ({ req, res, body }) => {
 const creationOptions = (u) => ({
 	publicKey: {
 		challenge: b64url(randomBytes(32)),
-		rp: { name: 'Cloudform', id: 'localhost' },
+		rp: { name: 'CloudForm', id: 'localhost' },
 		user: { id: b64url(String(u.id)), name: u.username, displayName: u.display_name },
 		pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
 		timeout: 60000,
@@ -554,7 +554,7 @@ on('POST', `${A}/account/password`, ({ u, body }) => {
 on('POST', `${A}/account/totp/begin`, ({ u }) => {
 	need(u);
 	const secret = 'JBSWY3DPEHPK3PXP';
-	const url = `otpauth://totp/Cloudform:${u.username}?secret=${secret}&issuer=Cloudform`;
+	const url = `otpauth://totp/CloudForm:${u.username}?secret=${secret}&issuer=CloudForm`;
 	return { secret, otpauth_url: url, qr_svg: fakeQr(url) };
 });
 const newCodes = () => Array.from({ length: 10 }, () => `${token(2).toUpperCase()}-${token(2).toUpperCase()}`);
@@ -662,11 +662,11 @@ on('GET', `${A}/admin/health`, ({ u }) => {
 	const checks = [
 		{ id: 'libraries', title: 'Library drives', level: libraries.some((l) => !l.online) ? 'error' : 'ok', detail: libraries.some((l) => !l.online) ? `${libraries.filter((l) => !l.online).map((l) => l.name).join(', ')} is not connected.` : 'All library drives are connected.', fix: libraries.some((l) => !l.online) ? 'Plug the drive back in, or remove the library in Settings → Libraries.' : null },
 		{ id: 'disk', title: 'Free space', level: 'warn', detail: 'Old scans has 95 GB free (9%).', fix: 'Free up space on drive E:, or move the library to a bigger drive.' },
-		{ id: 'phones', title: 'Phones', level: 'warn', detail: "Old tablet hasn't checked in for 5 days.", fix: 'Open Cloudform on it, and turn off battery saving for the app.' },
+		{ id: 'phones', title: 'Phones', level: 'warn', detail: "Old tablet hasn't checked in for 5 days.", fix: 'Open CloudForm on it, and turn off battery saving for the app.' },
 		{ id: 'snapshots', title: 'Nightly snapshot', level: 'ok', detail: 'Last snapshot 5 hours ago; 14 kept.', fix: null },
 		{ id: 'certificate', title: 'HTTPS certificate', level: 'ok', detail: 'Handled by your reverse proxy.', fix: null },
 		{ id: 'proxy', title: 'Reverse proxy', level: 'ok', detail: 'Forwarded addresses come from a trusted proxy.', fix: null },
-		{ id: 'updates', title: 'Updates', level: update.state === 'failed' ? 'error' : 'ok', detail: update.state === 'ready' ? `Version ${update.latest?.version} is ready to install.` : 'Cloudform is up to date.', fix: null }
+		{ id: 'updates', title: 'Updates', level: update.state === 'failed' ? 'error' : 'ok', detail: update.state === 'ready' ? `Version ${update.latest?.version} is ready to install.` : 'CloudForm is up to date.', fix: null }
 	];
 	const overall = checks.some((c) => c.level === 'error') ? 'error' : checks.some((c) => c.level === 'warn') ? 'warn' : 'ok';
 	return { overall, checks, generated_at: Date.now() };
@@ -1070,7 +1070,7 @@ http
 		const mm = /^\/api\/v1\/media\/([^/]+)\/(thumb|preview|original)$/.exec(url.pathname);
 		if (mm) return media(req, res, url, mm);
 		if (url.pathname.startsWith('/s/')) return send(res, 200, page('Shared with you', 'The real server renders share pages. This is the mock.'), 'text/html');
-		if (url.pathname.startsWith('/app')) return send(res, 200, page('Get Cloudform for Android', 'The real server hosts the app download here.'), 'text/html');
+		if (url.pathname.startsWith('/app')) return send(res, 200, page('Get CloudForm for Android', 'The real server hosts the app download here.'), 'text/html');
 		const route = routes.find(([method, re]) => method === req.method && re.test(url.pathname));
 		if (!route) return send(res, 404, { error: 'not_found', message: `No mock route for ${req.method} ${url.pathname}.` });
 		const raw = await readBody(req);
@@ -1091,5 +1091,5 @@ http
 		}
 	})
 	.listen(PORT, '127.0.0.1', () => {
-		console.log(`Mock Cloudform API on http://127.0.0.1:${PORT} (${N} items${users.length ? '' : ', first-run setup'}${MFA ? ', MFA' : ''}${AWAY ? ', away from home' : ''})`);
+		console.log(`Mock CloudForm API on http://127.0.0.1:${PORT} (${N} items${users.length ? '' : ', first-run setup'}${MFA ? ', MFA' : ''}${AWAY ? ', away from home' : ''})`);
 	});

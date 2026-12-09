@@ -15,7 +15,7 @@
 	<EmptyState
 		icon="heart"
 		title="No favorites yet"
-		body="Tap the heart on a photo to keep it here. Favorites live in Cloudform, so your files are never changed."
+		body="Tap the heart on a photo to keep it here. Favorites live in CloudForm, so your files are never changed."
 	>
 		<a class="btn btn-primary" href="/">Browse photos</a>
 	</EmptyState>

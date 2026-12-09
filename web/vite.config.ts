@@ -3,7 +3,7 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
-// The Cloudform server (or `npm run mock`) listens here in development.
+// The CloudForm server (or `npm run mock`) listens here in development.
 const server = 'http://127.0.0.1:8420';
 // Regex keys: a plain '/s' prefix would also catch /settings, /search, /setup and /shares.
 const proxy = { '/api': server, '^/s/': server, '^/app(/|$)': server, '/health': server };

@@ -1,6 +1,6 @@
 [package]
 name = "cf-proto"
-description = "API types shared by the Cloudform server, phone core and CLI"
+description = "API types shared by the CloudForm server, phone core and CLI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

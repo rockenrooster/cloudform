@@ -215,7 +215,7 @@ object PhoneMedia {
  */
 class MediaOpener(private val resolver: ContentResolver, private val hasLocation: Boolean) : FileOpener {
     override fun openFd(localId: String): Int {
-        if (!hasLocation) throw OpenException.Failed("Allow \"Media location\" for Cloudform so photo locations are kept, then retry.")
+        if (!hasLocation) throw OpenException.Failed("Allow \"Media location\" for CloudForm so photo locations are kept, then retry.")
         val uri = Uri.parse(localId)
         return try {
             val pfd = resolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r") ?: throw OpenException.Gone()
@@ -225,9 +225,9 @@ class MediaOpener(private val resolver: ContentResolver, private val hasLocation
         } catch (e: IllegalArgumentException) {
             throw OpenException.Gone()
         } catch (e: SecurityException) {
-            throw OpenException.Failed("Cloudform isn't allowed to read this file. Check the Photos and videos permission.")
+            throw OpenException.Failed("CloudForm isn't allowed to read this file. Check the Photos and videos permission.")
         } catch (e: UnsupportedOperationException) {
-            throw OpenException.Failed("Allow \"Media location\" for Cloudform so photo locations are kept, then retry.")
+            throw OpenException.Failed("Allow \"Media location\" for CloudForm so photo locations are kept, then retry.")
         }
     }
 }

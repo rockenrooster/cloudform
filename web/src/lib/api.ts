@@ -1,4 +1,4 @@
-// The one place that talks to the Cloudform server. Every call sends the session cookie;
+// The one place that talks to the CloudForm server. Every call sends the session cookie;
 // every mutating call also sends the `X-Cloudform: 1` CSRF header.
 import { redirect } from '@sveltejs/kit';
 import { navigating } from '$app/state';
@@ -33,13 +33,13 @@ const fallback: Record<number, string> = {
 	413: 'That is too big for the server to accept.',
 	422: "The server couldn't use that. Try again.",
 	429: 'Too many attempts. Wait a minute, then try again.',
-	503: "Cloudform can't reach that drive right now. Check that it's plugged in.",
-	507: "The drive is almost full, so Cloudform stopped writing to it. Free up some space."
+	503: "CloudForm can't reach that drive right now. Check that it's plugged in.",
+	507: "The drive is almost full, so CloudForm stopped writing to it. Free up some space."
 };
 
 function offline() {
 	net.offline = true;
-	return new ApiError(0, 'offline', "Can't reach Cloudform. Check your connection, then try again.");
+	return new ApiError(0, 'offline', "Can't reach CloudForm. Check your connection, then try again.");
 }
 
 function noteVersion(v: string | null) {
@@ -53,7 +53,7 @@ function toError(status: number, body: Partial<T.ApiErrorBody> | null) {
 		body?.message ||
 		fallback[status] ||
 		(status >= 500
-			? 'Cloudform hit a problem. Try again in a moment; if it keeps happening, open Settings → Health.'
+			? 'CloudForm hit a problem. Try again in a moment; if it keeps happening, open Settings → Health.'
 			: 'Something went wrong. Try again.');
 	return new ApiError(status, body?.error || (status >= 500 ? 'internal' : 'bad_request'), message, body?.detail);
 }

@@ -4,9 +4,9 @@
 ; Setup copies the payload to a temporary folder and runs its `cloudform.exe install`, which lays out
 ; the install folder the updater swaps versions in, registers and starts the service, opens the
 ; firewall and starts the tray icon at every sign-in; over an older version it updates it.
-; Uninstall stops and removes the service and its files. Your folders and Cloudform's data
+; Uninstall stops and removes the service and its files. Your folders and CloudForm's data
 ; (C:\ProgramData\Cloudform) stay.
-#define AppName "Cloudform"
+#define AppName "CloudForm"
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
@@ -55,18 +55,18 @@ Source: "{#SourceDir}\*"; DestDir: "{tmp}\payload"; Flags: recursesubdirs ignore
 Source: "cloudform.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\cloudform-tray.exe"; Parameters: "--open"; IconFilename: "{app}\cloudform.ico"; Comment: "Open Cloudform in your browser"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\cloudform-tray.exe"; Parameters: "--open"; IconFilename: "{app}\cloudform.ico"; Comment: "Open Cloudform in your browser"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\cloudform-tray.exe"; Parameters: "--open"; IconFilename: "{app}\cloudform.ico"; Comment: "Open CloudForm in your browser"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\cloudform-tray.exe"; Parameters: "--open"; IconFilename: "{app}\cloudform.ico"; Comment: "Open CloudForm in your browser"; Tasks: desktopicon
 
 [Run]
-Filename: "http://localhost:8420/"; Description: "Open Cloudform to finish setting it up"; Flags: shellexec postinstall skipifsilent nowait runasoriginaluser
+Filename: "http://localhost:8420/"; Description: "Open CloudForm to finish setting it up"; Flags: shellexec postinstall skipifsilent nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{app}\cloudform-tray.exe"; Parameters: "--exit"; Flags: runhidden waituntilterminated; RunOnceId: "CloseTray"
 Filename: "{app}\cloudform.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
 
 [UninstallDelete]
-; Only what Cloudform itself puts in its folder, never the whole folder.
+; Only what CloudForm itself puts in its folder, never the whole folder.
 Type: filesandordirs; Name: "{app}\versions"
 Type: files; Name: "{app}\cloudform.exe*"
 Type: files; Name: "{app}\cloudform-tray.exe*"
@@ -99,13 +99,13 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   LogFile := ExpandConstant('{app}\install.log');
-  WizardForm.StatusLabel.Caption := 'Setting up the Cloudform service...';
+  WizardForm.StatusLabel.Caption := 'Setting up the CloudForm service...';
   if not Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{tmp}\payload\cloudform.exe') +
       '" install --install-dir "' + ExpandConstant('{app}') + '" > "' + LogFile + '" 2>&1"',
       '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
   begin
     // (No line may start with "#": the preprocessor would take it for a directive.)
-    SuppressibleMsgBox('Cloudform''s service could not be set up (code ' + IntToStr(Code) + ').' + #13#10#13#10 +
+    SuppressibleMsgBox('CloudForm''s service could not be set up (code ' + IntToStr(Code) + ').' + #13#10#13#10 +
       'The details are in ' + LogFile, mbCriticalError, MB_OK, IDOK);
     Exit;
   end;

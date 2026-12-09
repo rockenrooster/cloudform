@@ -58,7 +58,7 @@ private fun oem(): Oem? = when (Build.MANUFACTURER.lowercase()) {
             ),
             OemStep(
                 "oem-autolaunch", "Turn on auto-launch",
-                "Settings → Apps → Auto launch: switch Cloudform on, so it can start after a restart.",
+                "Settings → Apps → Auto launch: switch CloudForm on, so it can start after a restart.",
                 listOf(
                     component("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"),
                     component("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
@@ -66,7 +66,7 @@ private fun oem(): Oem? = when (Build.MANUFACTURER.lowercase()) {
                     component("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
                 ),
             ),
-            OemStep("oem-lock", "Lock Cloudform in Recents", "Open Recents, tap the menu on Cloudform's card (or swipe it down) and choose Lock, so clearing apps doesn't stop it."),
+            OemStep("oem-lock", "Lock CloudForm in Recents", "Open Recents, tap the menu on CloudForm's card (or swipe it down) and choose Lock, so clearing apps doesn't stop it."),
         ),
     )
     "samsung" -> Oem(
@@ -74,7 +74,7 @@ private fun oem(): Oem? = when (Build.MANUFACTURER.lowercase()) {
         listOf(
             OemStep(
                 "oem-never-sleep", "Add to \"Never sleeping apps\"",
-                "Settings → Battery → Background usage limits → Never sleeping apps → add Cloudform.",
+                "Settings → Battery → Background usage limits → Never sleeping apps → add CloudForm.",
                 listOf(component("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")),
             ),
         ),
@@ -83,11 +83,11 @@ private fun oem(): Oem? = when (Build.MANUFACTURER.lowercase()) {
         "Xiaomi (MIUI / HyperOS)", "xiaomi",
         listOf(
             OemStep(
-                "oem-autostart", "Turn on Autostart", "Security → Permissions → Autostart: switch Cloudform on.",
+                "oem-autostart", "Turn on Autostart", "Security → Permissions → Autostart: switch CloudForm on.",
                 listOf(component("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
             ),
             OemStep("oem-saver", "Battery saver: No restrictions", "App info → Battery saver → No restrictions."),
-            OemStep("oem-lock", "Lock Cloudform in Recents", "Open Recents, long-press Cloudform's card and tap the lock."),
+            OemStep("oem-lock", "Lock CloudForm in Recents", "Open Recents, long-press CloudForm's card and tap the lock."),
         ),
     )
     "huawei", "honor" -> Oem(
@@ -95,7 +95,7 @@ private fun oem(): Oem? = when (Build.MANUFACTURER.lowercase()) {
         listOf(
             OemStep(
                 "oem-launch", "App launch: manage manually",
-                "Settings → Battery → App launch → Cloudform: turn off \"Manage automatically\" and allow all three options.",
+                "Settings → Battery → App launch → CloudForm: turn off \"Manage automatically\" and allow all three options.",
                 listOf(
                     component("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
                     component("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
@@ -139,14 +139,14 @@ fun BatteryChecklist(modifier: Modifier = Modifier) {
     val vendor = remember { oem() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
         Text(
-            "Android and many phone makers stop apps in the background to save battery. These steps keep Cloudform " +
-                "running so new photos back up on their own. Cloudform warns you if backups stall for 3 days.",
+            "Android and many phone makers stop apps in the background to save battery. These steps keep CloudForm " +
+                "running so new photos back up on their own. CloudForm warns you if backups stall for 3 days.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         CheckCard(
             done = exempt,
-            title = "Let Cloudform run in the background",
-            body = if (exempt) "Done: battery optimisation is off for Cloudform." else "Turns off battery optimisation for Cloudform only. Uploads run in short bursts, mostly on Wi-Fi.",
+            title = "Let CloudForm run in the background",
+            body = if (exempt) "Done: battery optimisation is off for CloudForm." else "Turns off battery optimisation for CloudForm only. Uploads run in short bursts, mostly on Wi-Fi.",
             action = if (exempt) null else "Allow",
             onAction = { requestExemption(ctx) },
         )

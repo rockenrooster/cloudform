@@ -123,7 +123,7 @@ private fun PickedFolders(nav: NavHostController) {
         ListItem(
             leadingContent = { Icon(Icons.Outlined.Add, null, tint = MaterialTheme.colorScheme.primary) },
             headlineContent = { Text("Add a folder", color = MaterialTheme.colorScheme.primary) },
-            supportingContent = { Text(if (picked.isEmpty()) "Documents, Download or any other: Android asks which, and Cloudform sees only that one." else "Android asks which; Cloudform sees only that one.") },
+            supportingContent = { Text(if (picked.isEmpty()) "Documents, Download or any other: Android asks which, and CloudForm sees only that one." else "Android asks which; CloudForm sees only that one.") },
             modifier = Modifier.clickable { add.launch(null) },
         )
     }
@@ -206,7 +206,7 @@ fun PhoneDocsScreen(treeUri: String, docId: String, name: String) {
     ) { pad ->
         val list = docs
         when {
-            failed -> StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", "Android no longer lets Cloudform read it. Remove it and add it again.", Modifier.padding(pad), "Try again") { reload++ }
+            failed -> StateMessage(Icons.Outlined.FolderOff, "Can't open this folder", "Android no longer lets CloudForm read it. Remove it and add it again.", Modifier.padding(pad), "Try again") { reload++ }
             list == null -> Loading(Modifier.padding(pad))
             list.isEmpty() -> StateMessage(Icons.Outlined.Folder, "This folder is empty", null, Modifier.padding(pad))
             else -> LazyColumn(Modifier.padding(pad).fillMaxSize()) {

@@ -588,7 +588,7 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
 
 pub fn ensure_not_running_twice(listen: SocketAddr) -> Result<()> {
     if TcpStream::connect_timeout(&listen_loopback(listen), Duration::from_millis(300)).is_ok() {
-        bail!("something is already listening on {listen}; is Cloudform already running?");
+        bail!("something is already listening on {listen}; is CloudForm already running?");
     }
     Ok(())
 }

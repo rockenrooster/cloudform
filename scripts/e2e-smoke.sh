@@ -191,7 +191,7 @@ echo "$R" | J "assert len(d['damaged'])==1 and 'IMG_20241010_190900' in d['damag
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='Backed-up files changed on disk' for a in d), d" || fail "no damage alert"
 pass "self-check: damage raises an alert, PC edits don't"
 
-# A rename in Explorer (outside Cloudform) keeps the photo's albums and identity.
+# A rename in Explorer (outside CloudForm) keeps the photo's albums and identity.
 OLD=IMG_20260824_211100.jpg   # one of the two photos in the curated album "Picks"
 UIDBEFORE=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$OLD')][0])")
 mv "$WORK/lib/Media/2026/$OLD" "$WORK/lib/Media/2026/renamed-$OLD"
@@ -200,7 +200,7 @@ UIDAFTER=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "pri
 [[ "$UIDBEFORE" == "$UIDAFTER" ]] || fail "rename changed the item id ($UIDBEFORE -> $UIDAFTER)"
 CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Picks'][0])")
 [[ "$CNT" == "2" ]] || fail "album lost a renamed photo ($CNT)"
-pass "rename outside Cloudform keeps identity and albums"
+pass "rename outside CloudForm keeps identity and albums"
 
 # A request through a proxy that isn't trusted yet shows on the health page; trusting it clears that.
 curl -s -o /dev/null -H "x-forwarded-for: 203.0.113.7" "$S/api/v1/info"
@@ -269,7 +269,7 @@ mkdir -p "$WORK/away/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').wri
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli2" backup "$WORK/away" 2>/dev/null)
 echo "$OUT" | grep -q "Uploaded 1," || fail "failover to the public address: $OUT"
 pass "home address unreachable: backup fails over to the public address"
-# Cloudform's own copies never go where Files would show them: state snapshots (account secrets,
+# CloudForm's own copies never go where Files would show them: state snapshots (account secrets,
 # link addresses) and the cache are refused inside a library, and a library around them too.
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" >"$WORK/settings-before.json"
 PUTSET() { curl -s -o "$WORK/set.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data @"$WORK/settings2.json"; }
@@ -338,7 +338,7 @@ KDEL() { curl -s -o "$WORK/kdel.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -
 OUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2023" | J "print([i['uid'] for i in d['items'] if i['path']=='$OREL'][0])" | tr -d '\r')
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash "$OUID" >/dev/null 2>&1 && fail "a phone that only matched a photo deleted it"
 [[ -f "$WORK/lib/Media/$OREL" ]] || fail "the owner's photo is gone"
-# The admin moves kid's video in Cloudform: it stays kid's.
+# The admin moves kid's video in CloudForm: it stays kid's.
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/mkdir" -d '{"library_id":1,"path":"2026","name":"Kids"}' >/dev/null || fail "mkdir"
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"$KREL\"],\"dest\":\"2026/Kids\"}" >/dev/null || fail "move"
 KREL=2026/Kids/VID_20261104_100000.mp4
@@ -356,7 +356,7 @@ CT=$(curl -s -H "Authorization: Bearer $PTOKEN" -o /dev/null -w "%{http_code} %{
 [[ $CT == "200 image/"* ]] || fail "the phone shows a deleted photo's picture ($CT)"
 curl -sf "${C[@]}" "$S/api/v1/trash/$OTID/original" -o "$WORK/to.bin" && cmp -s "$WORK/to.bin" "$WORK/phone/DCIM/Camera/$MIS" || fail "a deleted photo opens in full"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/trash/$OTID/preview") == 404 ]] || fail "kid saw the owner's deleted photo"
-# An admin's phone sees (and may update) Cloudform on the PC; a family member's phone may not.
+# An admin's phone sees (and may update) CloudForm on the PC; a family member's phone may not.
 KTOKEN=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['token'])" "$WORK/kidcli/profile.json" | tr -d '\r')
 curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/me" | J "assert d['admin'] is True, d['admin']" || fail "an admin's phone should know it's an admin's"
 curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/server-update" | J "assert d['current'] and 'state' in d, d" || fail "an admin's phone sees the PC's version"
@@ -387,19 +387,19 @@ curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id
 curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KNTID/restore" >/dev/null || fail "kid puts the upload back"
 [[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dry_run\":true}") == 200 ]] && J "assert d['refused']==[], d" <"$WORK/kdel.json" \
   || fail "a restored upload is its uploader's again: $(cat "$WORK/kdel.json")"
-# Cloudform's own folder can't be reached by another name for it (Windows drops a trailing dot).
+# CloudForm's own folder can't be reached by another name for it (Windows drops a trailing dot).
 for q in ".cloudform." ".cloudform./trash" ".CLOUDFORM ./tmp"; do
   [[ $(curl -s -o /dev/null -w "%{http_code}" -G "${K[@]}" "$S/api/v1/files" --data-urlencode "library_id=1" --data-urlencode "path=$q") == 400 ]] \
     || fail "listing \"$q\" must be refused"
 done
 [[ $(curl -s -o /dev/null -w "%{http_code}" -G "${K[@]}" "$S/api/v1/files/download" --data-urlencode "library_id=1" --data-urlencode "path=.cloudform./library.json") == 400 ]] \
-  || fail "Cloudform's marker file must not download under another name"
+  || fail "CloudForm's marker file must not download under another name"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/move" -d "{\"library_id\":1,\"paths\":[\"$KNOTE\"],\"dest\":\".cloudform./trash\"}") == 400 ]] \
-  || fail "nothing moves into Cloudform's own folder under another name"
+  || fail "nothing moves into CloudForm's own folder under another name"
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "{\"library_id\":1,\"paths\":[\"$KREL\",\"$KNOTE\",\"$OREL\",\"2026\"],\"dry_run\":true}" \
   | J "assert d['refused']==[], d" || fail "an admin may delete anything"
 pass "each account deletes only what it added, admins anything; family Trash shows only their own"
-pass "who added a file follows it into the Trash and back; Cloudform's own folder has no other name"
+pass "who added a file follows it into the Trash and back; CloudForm's own folder has no other name"
 
 # An admin points an account's phones (already paired ones too) at any folder: outside every library
 # it becomes a library of its own that the account is given; inside one it's a folder in it.
@@ -458,7 +458,7 @@ pass "any folder in Albums as it is, subfolders as sub-albums; never renamed, mo
 
 # Files libraries: any files, never scanned into Photos, never a backup destination. Pictures are
 # drawn on request; risky types only ever download; zips and folder links take subfolders along,
-# and links follow a folder that's renamed in Cloudform.
+# and links follow a folder that's renamed in CloudForm.
 FL="$WORK/files"
 mkdir -p "$FL/Docs/Taxes" "$FL/Trip"
 cp "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$FL/Trip/FILES_ONLY_beach.jpg"
@@ -484,7 +484,7 @@ echo "$H" | grep -qi "content-type: text/plain" && echo "$H" | grep -qi "content
   || fail "text opens in the tab as plain text, sandboxed: $H"
 curl -sf "${C[@]}" -o "$WORK/files.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=" || fail "zip the library"
 python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Docs/Taxes/2025.csv','Docs/evil.svg','Docs/notes.txt','Trip/FILES_ONLY_beach.jpg'], n" "$WORK/files.zip" \
-  || fail "the zip holds every file and none of Cloudform's own"
+  || fail "the zip holds every file and none of CloudForm's own"
 curl -sf "${C[@]}" -o "$WORK/files2.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=Docs&names=Taxes%0Anotes.txt" || fail "zip a pick"
 python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Taxes/2025.csv','notes.txt'], n" "$WORK/files2.zip" || fail "a picked zip"
 # Phones use Files too. Even an admin's phone deletes only what that account added: a lost phone
@@ -832,7 +832,7 @@ PHOTO privphone2 IMG_20261110_100000.jpg
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup into the encrypted group"
 P2=$(find "$WORK/inlaws" -name "IMG_20261110_100000.jpg" | head -1); [[ -n "$P2" ]] && SEALED "$P2" || fail "new backups should land encrypted"
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "0 new or changed" || fail "and count as backed up"
-# Dragging a file out in Explorer doesn't open it: Cloudform decrypts only inside the group's folder.
+# Dragging a file out in Explorer doesn't open it: CloudForm decrypts only inside the group's folder.
 cp "$P1" "$WORK/lib/Media/dragged.jpg"
 for _ in $(seq 1 20); do DUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=" | J "print(([i['uid'] for i in d['items'] if i['path']=='dragged.jpg']+[''])[0])" | tr -d '\r'); [[ -n "$DUID" ]] && break; sleep 0.5; done
 [[ -n "$DUID" ]] || fail "the dragged file should be indexed"
@@ -893,7 +893,7 @@ curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('encryption turned off' in
 [[ $(GROUP DELETE "/$PGID" "") == 204 ]] || fail "delete the group"
 pass "encrypted groups: files and thumbnails encrypted on the PC, members see and share them as usual, locked after a restart until a member or the recovery code; decrypted byte for byte"
 
-# HTTPS handled by Cloudform instead of a reverse proxy. A certificate placed in the ACME cache
+# HTTPS handled by CloudForm instead of a reverse proxy. A certificate placed in the ACME cache
 # stands in for Let's Encrypt (the directory points at a closed local port, so nothing leaves this
 # PC); a second name with no certificate shows the failure path.
 HTTPS_PORT=$((PORT + 2)); DOMAIN=photos.example.com; ACME="http://127.0.0.1:9/directory"
@@ -916,16 +916,16 @@ next_code
 curl "${TLS[@]}" -D "$WORK/tls-headers.txt" -o /dev/null -H "x-cloudform: 1" "${JSON[@]}" -X POST "https://$DOMAIN:$HTTPS_PORT/api/v1/auth/mfa" -d "{\"mfa_token\":\"$MT\",\"method\":\"totp\",\"code\":\"$CODE\"}"
 grep -qi "^set-cookie:.*; Secure" "$WORK/tls-headers.txt" || fail "session cookie over HTTPS must be Secure"
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='ok' and 'Serving' in c['detail'], c" || fail "health: https"
-pass "HTTPS by Cloudform: serves the cached certificate, Secure cookies, health"
+pass "HTTPS by CloudForm: serves the cached certificate, Secure cookies, health"
 https_settings cloudform "nocert.example.com"
 for _ in $(seq 1 40); do curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert [c for c in d['checks'] if c['id']=='https'][0]['level']=='error'" 2>/dev/null && break; sleep 0.25; done
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error' and 'listen' not in c['detail'], c" || fail "certificate failure not reported (or the listener didn't restart)"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='HTTPS certificate' for a in d), d" || fail "no certificate alert"
 https_settings reverse_proxy "$DOMAIN"
 sleep 3
-[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "Cloudform's HTTPS should stop when the proxy handles it"
+[[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "CloudForm's HTTPS should stop when the proxy handles it"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear"
-pass "HTTPS by Cloudform: failures alert; switching back to the reverse proxy stops it"
+pass "HTTPS by CloudForm: failures alert; switching back to the reverse proxy stops it"
 
 # Data safety: a nearly full disk and an unplugged drive pause backups with a clear reason; nothing
 # goes anywhere else, the gallery isn't emptied, and backups resume once it's fixed.
@@ -941,7 +941,7 @@ set_backup "{'free_space_floor_gb': 20}"
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null | grep -q "Uploaded 1," || fail "backups resume after space is freed"
 pass "disk nearly full: backups pause with the reason, then resume"
 
-# An external drive as a second library. Cloudform knows its drive by the marker it wrote there
+# An external drive as a second library. CloudForm knows its drive by the marker it wrote there
 # (.cloudform\library.json); taking the marker away looks exactly like the drive being gone (or a
 # different drive at that path).
 mkdir -p "$WORK/xdrive/Photos"

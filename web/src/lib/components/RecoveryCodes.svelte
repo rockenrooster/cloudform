@@ -6,7 +6,7 @@
 	let { codes }: { codes: string[] } = $props();
 
 	function save() {
-		const text = `Cloudform recovery codes\nEach code works once.\n\n${codes.join('\n')}\n`;
+		const text = `CloudForm recovery codes\nEach code works once.\n\n${codes.join('\n')}\n`;
 		const a = Object.assign(document.createElement('a'), {
 			href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })),
 			download: 'cloudform-recovery-codes.txt'

@@ -1,4 +1,4 @@
-//! Built-in HTTPS, when Settings → Network says Cloudform (not a reverse proxy) handles the
+//! Built-in HTTPS, when Settings → Network says CloudForm (not a reverse proxy) handles the
 //! certificate: a free Let's Encrypt certificate, validated with TLS-ALPN-01 on the HTTPS port
 //! itself (so only that one port needs forwarding) and renewed by itself. The plain-HTTP listener
 //! keeps serving the home network (and a reverse proxy, in the other setup) as before.
@@ -116,7 +116,7 @@ fn run(app: &Arc<App>, cfg: &HttpsSettings, stop: CancellationToken) {
                         None,
                         Level::Error,
                         "HTTPS certificate",
-                        &format!("Couldn't get or renew the certificate for {d}: {e}. Check that {d} points at your home's public address and that port 443 is forwarded to this PC. Cloudform keeps retrying."),
+                        &format!("Couldn't get or renew the certificate for {d}: {e}. Check that {d} points at your home's public address and that port 443 is forwarded to this PC. CloudForm keeps retrying."),
                     )
                     .await;
                 }
@@ -152,7 +152,7 @@ fn run(app: &Arc<App>, cfg: &HttpsSettings, stop: CancellationToken) {
                 Level::Error,
                 "HTTPS certificate",
                 &format!(
-                    "Cloudform can't listen on port {}: {e}. Another program may be using it.",
+                    "CloudForm can't listen on port {}: {e}. Another program may be using it.",
                     addr.port()
                 ),
             )
@@ -161,7 +161,7 @@ fn run(app: &Arc<App>, cfg: &HttpsSettings, stop: CancellationToken) {
     });
 }
 
-/// Cloudform serves HTTPS itself.
+/// CloudForm serves HTTPS itself.
 pub fn builtin(h: &HttpsSettings) -> bool {
     h.provider == HttpsProvider::Cloudform && !h.domain.trim().is_empty()
 }

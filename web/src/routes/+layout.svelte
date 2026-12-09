@@ -44,7 +44,7 @@
 {#if net.offline}
 	<div class="offline" role="status">
 		<Icon name="wifi-off" size={16} />
-		<span>You're offline. Showing what's already loaded; Cloudform reconnects on its own.</span>
+		<span>You're offline. Showing what's already loaded; CloudForm reconnects on its own.</span>
 	</div>
 {/if}
 

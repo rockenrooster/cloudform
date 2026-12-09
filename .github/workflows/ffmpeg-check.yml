@@ -22,7 +22,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/fetch-ffmpeg.sh out
-      - name: Has what Cloudform needs
+      - name: Has what CloudForm needs
         run: |
           test -f out/ffmpeg.exe && test -f out/ffprobe.exe && test -f out/LICENSE.txt
           ls out/avcodec-*.dll out/avformat-*.dll out/avutil-*.dll out/swscale-*.dll

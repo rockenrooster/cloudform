@@ -355,7 +355,7 @@ fn known_uid(app: &App, lib_id: i64, rel: &str) -> Option<String> {
     })
 }
 
-/// Folders never indexed: Cloudform's own, hidden tool folders, recycle bins.
+/// Folders never indexed: CloudForm's own, hidden tool folders, recycle bins.
 fn skip_dir(name: &str) -> bool {
     name.starts_with('.')
         || name.eq_ignore_ascii_case("$RECYCLE.BIN")
@@ -649,7 +649,7 @@ pub(crate) async fn repath(app: &Arc<App>, lib_id: i64, from: &str, to: &str) ->
         .await
 }
 
-/// Updates the gallery after Cloudform renamed or moved a file or folder (`from` → `to`).
+/// Updates the gallery after CloudForm renamed or moved a file or folder (`from` → `to`).
 /// Rows move in place, so a photo keeps its albums and heart on every kind of drive.
 pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Result<()> {
     if lib.music() {
@@ -671,7 +671,7 @@ pub async fn moved(app: &Arc<App>, lib: &Library, from: &str, to: &str) -> Resul
     Ok(())
 }
 
-/// Re-indexes a folder or file Cloudform just restored or created.
+/// Re-indexes a folder or file CloudForm just restored or created.
 pub async fn refresh(app: &Arc<App>, lib: &Library, rel: &str) -> Result<()> {
     if !lib.photos() {
         return Ok(());
@@ -686,7 +686,7 @@ pub async fn refresh(app: &Arc<App>, lib: &Library, rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Indexes a file Cloudform itself just wrote (backup commit, upload, move), right away.
+/// Indexes a file CloudForm itself just wrote (backup commit, upload, move), right away.
 pub fn index_new(app: &Arc<App>, lib_id: i64, rel: &str, origin: Option<i64>) {
     let (app, rel) = (app.clone(), rel.to_string());
     tokio::spawn(async move {
@@ -1105,7 +1105,7 @@ async fn full_scan_inner(app: &Arc<App>, lib: &Library) -> Result<()> {
         }
         let mut carried = vec![];
         if !stable {
-            // Files renamed or moved while Cloudform wasn't watching keep their uid.
+            // Files renamed or moved while CloudForm wasn't watching keep their uid.
             let mut lost: Lost<String> = HashMap::new();
             for (path, (uid, size, mtime)) in &existing {
                 if !seen_paths.contains(path) {

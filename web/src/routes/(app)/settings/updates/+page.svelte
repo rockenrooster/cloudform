@@ -26,7 +26,7 @@
 			!value &&
 			!(await confirmDialog({
 				title: 'Remove the saved token?',
-				body: "Cloudform can't see new releases in a private repository without it.",
+				body: "CloudForm can't see new releases in a private repository without it.",
 				confirm: 'Remove token',
 				danger: true
 			}))
@@ -74,7 +74,7 @@
 	async function install() {
 		const ok = await confirmDialog({
 			title: `Update to ${newer?.version}?`,
-			body: 'Cloudform restarts, which takes a few seconds. Phones pick up their uploads where they left off. If the new version is not healthy within a minute, it switches back by itself.',
+			body: 'CloudForm restarts, which takes a few seconds. Phones pick up their uploads where they left off. If the new version is not healthy within a minute, it switches back by itself.',
 			confirm: 'Update now'
 		});
 		if (!ok) return;
@@ -116,7 +116,7 @@
 		<div class="flex flex-wrap items-start gap-4">
 			<Logo size={48} class="shrink-0" />
 			<div class="min-w-0 flex-1">
-				<p class="text-headline">Cloudform {status.current}</p>
+				<p class="text-headline">CloudForm {status.current}</p>
 				<p class="hint">
 					Web app {net.version || status.current} · {status.last_check ? `checked ${ago(status.last_check)}` : 'not checked yet'}
 				</p>
@@ -130,7 +130,7 @@
 			<p class="mt-4 rounded-lg bg-danger/12 p-3 text-label"><span class="font-semibold text-danger">Last error:</span> {status.last_error}</p>
 		{/if}
 		{#if !status.supervised}
-			<p class="hint mt-4">Cloudform is running without its supervisor (for example from a terminal), so it can't swap versions itself. Install updates with the installer.</p>
+			<p class="hint mt-4">CloudForm is running without its supervisor (for example from a terminal), so it can't swap versions itself. Install updates with the installer.</p>
 		{/if}
 	</section>
 
@@ -147,7 +147,7 @@
 					</button>
 				{/if}
 			</div>
-			{#if waiting}<p class="mt-3 text-label text-muted">Restarting Cloudform. This page reloads by itself when the new version is running.</p>{/if}
+			{#if waiting}<p class="mt-3 text-label text-muted">Restarting CloudForm. This page reloads by itself when the new version is running.</p>{/if}
 			<div class="mt-4 rounded-lg bg-surface2 p-4 text-label whitespace-pre-line">{newer.notes || 'No release notes.'}</div>
 			{#if status.state === 'ready' && f.draft.updates.auto_install}
 				<p class="hint mt-3">Otherwise it installs by itself at {hours[f.draft.updates.quiet_hour]?.label}, when no uploads are running.</p>

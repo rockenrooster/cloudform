@@ -85,14 +85,14 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/device/server-update/install", post(phone_install))
 }
 
-/// An admin's paired phone, which may update Cloudform on the PC from anywhere: only a signed
+/// An admin's paired phone, which may update CloudForm on the PC from anywhere: only a signed
 /// release installs, and a bad one rolls itself back.
 fn admin_phone(c: &Caller) -> ApiResult<()> {
     if c.user.is_admin {
         Ok(())
     } else {
         Err(AppError::forbidden(
-            "Only an admin can update Cloudform on the PC.",
+            "Only an admin can update CloudForm on the PC.",
         ))
     }
 }
@@ -308,7 +308,7 @@ fn http() -> &'static reqwest::Client {
     static C: OnceLock<reqwest::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent(format!("Cloudform/{VERSION}"))
+            .user_agent(format!("CloudForm/{VERSION}"))
             .connect_timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("http client")
@@ -550,7 +550,7 @@ pub fn install_now(app: &App) -> Result<()> {
     };
     let Some(install) = &app.paths.install else {
         bail!(
-            "Cloudform isn't running as the service, so it can't swap versions itself. The new version is in {}.",
+            "CloudForm isn't running as the service, so it can't swap versions itself. The new version is in {}.",
             versions_dir(app).display()
         )
     };

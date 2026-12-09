@@ -192,7 +192,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                         Text("What's in it ($size not in Cloud yet) starts backing up now, and new photos in it from then on.")
                         dest?.let { Text("In Cloud they go to “$it”.") }
                         if (device != null && !perFolder) {
-                            Text("To keep each phone folder apart there, set this phone's folder to {year}/{source} in Cloudform's web app (Settings → Devices).")
+                            Text("To keep each phone folder apart there, set this phone's folder to {year}/{source} in CloudForm's web app (Settings → Devices).")
                         }
                     } else {
                         Text("New photos in it stay on this phone only. Everything already in Cloud stays there.")

@@ -924,7 +924,7 @@ export interface MusicAdmin {
 	accounts: { id: number; name: string }[];
 }
 
-/** Who holds the HTTPS certificate: a reverse proxy in front of Cloudform, or Cloudform itself. */
+/** Who holds the HTTPS certificate: a reverse proxy in front of CloudForm, or CloudForm itself. */
 export type HttpsProvider = 'reverse_proxy' | 'cloudform';
 
 export interface HttpsSettings {

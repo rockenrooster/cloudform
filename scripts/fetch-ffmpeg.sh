@@ -29,7 +29,7 @@ cp "$SRC"/bin/ffmpeg.exe "$SRC"/bin/ffprobe.exe "$SRC"/bin/*.dll "$OUT"/
 cp "$SRC"/LICENSE.txt "$OUT"/
 cat >"$OUT/README.txt" <<EOF
 FFmpeg (${NAME%.zip}), an LGPL build from https://github.com/$REPO.
-Cloudform runs it as a separate program for video posters, video details and HEIC photos.
+CloudForm runs it as a separate program for video posters, video details and HEIC photos.
 FFmpeg's source code: https://ffmpeg.org/download.html. License: LICENSE.txt.
 EOF
 ls -la "$OUT"

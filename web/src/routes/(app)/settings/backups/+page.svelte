@@ -39,12 +39,12 @@
 
 	<section class="card divide-y divide-outline px-5">
 		<h2 class="pt-5 pb-1 text-title">Nightly snapshot</h2>
-		<p class="hint py-3">A copy of accounts, devices, links, albums and settings. With your folders, it's all you need to restore Cloudform.</p>
-		<Field label="Snapshot folder" hint="Point this at a folder your own backups already cover, outside your libraries (it holds account secrets, and anyone who sees a library can download what's in it). Empty uses Cloudform's data folder." for="snapdir">
+		<p class="hint py-3">A copy of accounts, devices, links, albums and settings. With your folders, it's all you need to restore CloudForm.</p>
+		<Field label="Snapshot folder" hint="Point this at a folder your own backups already cover, outside your libraries (it holds account secrets, and anyone who sees a library can download what's in it). Empty uses CloudForm's data folder." for="snapdir">
 			<input
 				id="snapdir"
 				class="input font-code"
-				placeholder="Cloudform's data folder"
+				placeholder="CloudForm's data folder"
 				value={f.draft.snapshots.dir ?? ''}
 				oninput={(e) => (f.draft.snapshots.dir = e.currentTarget.value.trim() || null)}
 			/>
@@ -70,7 +70,7 @@
 				<span class="text-muted">days</span>
 			</div>
 		</Field>
-		<Field label="Keep this PC awake" hint="Stops Windows from sleeping while Cloudform runs, so phones and share links can always reach it." for="awake">
+		<Field label="Keep this PC awake" hint="Stops Windows from sleeping while CloudForm runs, so phones and share links can always reach it." for="awake">
 			<input id="awake" type="checkbox" role="switch" class="switch" bind:checked={f.draft.keep_awake} />
 		</Field>
 	</section>

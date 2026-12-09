@@ -149,7 +149,7 @@
 			{/each}
 		</div>
 		<p class="hint">
-			Cloudform makes each new folder itself, like next year's. Example: <span class="font-code text-text">{libName(destLib)}\{preview}\IMG_0001.jpg</span>
+			CloudForm makes each new folder itself, like next year's. Example: <span class="font-code text-text">{libName(destLib)}\{preview}\IMG_0001.jpg</span>
 		</p>
 		<div class="flex justify-end gap-2">
 			<button type="button" class="btn btn-ghost" onclick={() => (destOpen = false)}>Cancel</button>

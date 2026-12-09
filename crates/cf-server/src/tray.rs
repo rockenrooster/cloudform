@@ -1,4 +1,4 @@
-//! Tray icon for whoever is signed in to the PC: Cloudform's mark, in colour while Cloudform
+//! Tray icon for whoever is signed in to the PC: CloudForm's mark, in colour while CloudForm
 //! answers, grey while it doesn't. Click to open the web app; right-click for Pair a phone, Health, Updates and Hide.
 //! Built into `cloudform-tray.exe` (a windowless program); setup starts it at every sign-in.
 
@@ -58,7 +58,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Does Cloudform answer on this PC?
+/// Does CloudForm answer on this PC?
 fn running(port: u16) -> bool {
     use std::io::{Read, Write};
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -75,7 +75,7 @@ fn running(port: u16) -> bool {
         && buf.contains("\"ok\"")
 }
 
-/// Cloudform's mark: a sun over two hills on a dark-blue tile, in the 64-unit square of the app
+/// CloudForm's mark: a sun over two hills on a dark-blue tile, in the 64-unit square of the app
 /// icon (web/static/favicon.svg). Colours as RGB.
 const TILE: [f32; 3] = [19.0, 48.0, 79.0];
 const SUN: [f32; 3] = [255.0, 194.0, 75.0];
@@ -174,11 +174,11 @@ fn mark(up: bool) -> HICON {
 fn set_icon(hwnd: HWND, up: bool, msg: u32) {
     let tip = if up {
         format!(
-            "Cloudform is running (port {})",
+            "CloudForm is running (port {})",
             PORT.get().copied().unwrap_or(0)
         )
     } else {
-        "Cloudform isn't answering. Open Health for details.".to_string()
+        "CloudForm isn't answering. Open Health for details.".to_string()
     };
     // SAFETY: plain struct filled field by field; the icon is copied by the shell, then freed.
     unsafe {
@@ -238,12 +238,12 @@ fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
         let items = [
-            (ID_OPEN, wide("Open Cloudform")),
+            (ID_OPEN, wide("Open CloudForm")),
             (ID_PAIR, wide("Pair a phone")),
             (ID_HEALTH, wide("Health")),
             (ID_UPDATES, wide("Updates")),
             (0, Vec::new()),
-            (ID_QUIT, wide("Hide this icon (Cloudform keeps running)")),
+            (ID_QUIT, wide("Hide this icon (CloudForm keeps running)")),
         ];
         for (id, label) in &items {
             if *id == 0 {
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(px(&on, 0, 0)[3], 0);
         let edge = px(&on, 2, 2)[3];
         assert!(edge > 0 && edge < 255, "{edge}");
-        // Grey while Cloudform doesn't answer: same shape and coverage, no colour.
+        // Grey while CloudForm doesn't answer: same shape and coverage, no colour.
         let off = super::mark_pixels(n, false);
         for (a, b) in on.chunks(4).zip(off.chunks(4)) {
             assert_eq!(a[3], b[3]);

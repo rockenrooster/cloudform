@@ -1,6 +1,6 @@
 //! Editing photos and videos: turning them the right way up. For admins, and for accounts given
 //! "Can edit photos" (Settings → Users): any photo or video they can see, whoever's phone it came
-//! from, in a library Cloudform may write to.
+//! from, in a library CloudForm may write to.
 //!
 //! Nothing is re-encoded (`cf_media::rotate` changes only how the file says it's turned), and the
 //! file changes in place: the same file, name, id, albums, hearts and links, and the same dates.
@@ -111,7 +111,7 @@ fn mark_done(op: Option<&str>) {
     }
 }
 
-/// Turns one photo or video `quarters` × 90° clockwise, and brings everything Cloudform knows
+/// Turns one photo or video `quarters` × 90° clockwise, and brings everything CloudForm knows
 /// about it up to date (its size, thumbnail, placeholder and the version phones are told about).
 /// A request whose `op` was done already changes nothing.
 pub async fn turn(
@@ -237,7 +237,7 @@ fn refusal(e: anyhow::Error) -> AppError {
 // Versions of a photo
 // ---------------------------------------------------------------------------
 
-/// The hash a photo had before Cloudform first changed it (`hash` itself when it never did).
+/// The hash a photo had before CloudForm first changed it (`hash` itself when it never did).
 fn original_of(c: &Connection, hash: &str) -> rusqlite::Result<String> {
     Ok(c.query_row(
         "SELECT original FROM edited_versions WHERE hash = ?1",
@@ -248,7 +248,7 @@ fn original_of(c: &Connection, hash: &str) -> rusqlite::Result<String> {
     .unwrap_or_else(|| hash.to_string()))
 }
 
-/// Every version of the photo with this hash: as it first was and each one Cloudform made, `hash`
+/// Every version of the photo with this hash: as it first was and each one CloudForm made, `hash`
 /// included. Just `[hash]` for a photo that was never edited.
 pub fn versions(c: &Connection, hash: &str) -> anyhow::Result<Vec<String>> {
     let orig = original_of(c, hash)?;
@@ -264,7 +264,7 @@ pub fn versions(c: &Connection, hash: &str) -> anyhow::Result<Vec<String>> {
     Ok(out)
 }
 
-/// Are these the same photo, one of them turned by Cloudform?
+/// Are these the same photo, one of them turned by CloudForm?
 pub fn same_photo(c: &Connection, a: &str, b: &str) -> anyhow::Result<bool> {
     Ok(a == b || original_of(c, a)? == original_of(c, b)?)
 }

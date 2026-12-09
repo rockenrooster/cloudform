@@ -1,4 +1,4 @@
-"""A stand-in for the parts of Immich's API that Cloudform's album import uses (scripts/e2e-smoke.sh).
+"""A stand-in for the parts of Immich's API that CloudForm's album import uses (scripts/e2e-smoke.sh).
 
     python fake-immich.py PORT SPEC.json
 

@@ -100,7 +100,7 @@ grep -qx 0.1.3 "$WORK/data/bad-versions.txt" || fail "0.1.3 not marked bad"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/me") == 200 ]] || fail "accounts and sessions must survive"
 echo "  ok  power cut mid-update: finished on the next start (rolled back, data intact)"
 # A new version that can't even start (antivirus blocking it, a damaged file): the supervisor goes
-# straight back to the old one, instead of leaving the PC without Cloudform until someone restarts it.
+# straight back to the old one, instead of leaving the PC without CloudForm until someone restarts it.
 mkdir -p "$WORK/build/0.1.4"; printf 'not a program' >"$WORK/build/0.1.4/cloudform.exe"
 target/debug/cf-cli release --version 0.1.4 --exe "$WORK/build/0.1.4/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.4" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null

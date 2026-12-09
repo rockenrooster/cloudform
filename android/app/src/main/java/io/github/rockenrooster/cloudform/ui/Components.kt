@@ -551,7 +551,7 @@ fun describe(item: MediaItem): String {
     return "$kind, ${formatDay(item.takenAt, item.tz)}" + if (item.favorite) ", favorite" else ""
 }
 
-/** Cloudform's mark: the launcher icon's own layers (its visible part is the middle 72 of 108 units). */
+/** CloudForm's mark: the launcher icon's own layers (its visible part is the middle 72 of 108 units). */
 @Composable
 fun AppMark(size: Dp, modifier: Modifier = Modifier) {
     Box(

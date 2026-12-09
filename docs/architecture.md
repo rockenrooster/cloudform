@@ -1,14 +1,14 @@
-# Cloudform architecture
+# CloudForm architecture
 
 One Rust service on a Windows PC serves phones (Android app), browsers (web app) and share links.
-The library is plain NTFS folders; Cloudform keeps only a rebuildable cache and a small state database.
+The library is plain NTFS folders; CloudForm keeps only a rebuildable cache and a small state database.
 
 ## Repository
 
 | Path | What |
 | --- | --- |
 | `crates/cf-proto` | API types shared by server, phone core and CLI (`docs/api.md` has the routes) |
-| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service; `cloudform-tray.exe`: tray icon (Win32, GUI subsystem: no console; Cloudform's mark, grey while the server doesn't answer) |
+| `crates/cf-server` | `cloudform.exe`: API, ingest, scanner, auth, sharing, updates, Windows service; `cloudform-tray.exe`: tray icon (Win32, GUI subsystem: no console; CloudForm's mark, grey while the server doesn't answer) |
 | `crates/cf-media` | Media pipeline used inside the isolated worker process: decode, resize, encode, thumbhash, metadata, GPS stripping |
 | `crates/cf-core` | Phone engine: API client, BLAKE3 hashing, resumable uploads, local listing copy (rusqlite) |
 | `crates/cf-ffi` | UniFFI bindings over cf-core for Android |
@@ -28,7 +28,7 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cache\metadata.db              disposable index of every media file (delete → rescan rebuilds)
   cache\thumbs\..                grid thumbnails     cache\previews\<size>\..  viewer previews (LRU capped)
   logs\                          rotating daily logs
-  acme\                          Let's Encrypt account and certificate (when Cloudform handles HTTPS)
+  acme\                          Let's Encrypt account and certificate (when CloudForm handles HTTPS)
   snapshots\                     nightly state snapshots (point this at a folder your backups cover,
                                  outside every library: refused there, as is a cache folder there)
 <install dir>                    default C:\Program Files\Cloudform (Cloudform-Setup.exe, Inno Setup)
@@ -50,7 +50,7 @@ Favorites and curated albums store item `uid`s, so a uid must survive renames, m
 - Some drives present themselves as NTFS but hand out a new file ID on every rename (drive pools such as
   StableBit DrivePool). Each library is probed at startup (a rename test in `.cloudform\tmp` plus the
   volume's capability flags); on such drives the uid is derived from the path the file was first seen at,
-  and renames carry it over: Cloudform's own moves rewrite rows in place, and renames done in Explorer are
+  and renames carry it over: CloudForm's own moves rewrite rows in place, and renames done in Explorer are
   matched by size + modified time (preferring the same name) when the watcher or a rescan sees an old path
   vanish and a new one appear.
 - Every carried-over uid (one that differs from what the path alone gives) is also recorded in the state
@@ -83,7 +83,7 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 6. Nightly (after the rescan) a self-check re-reads the newest backups and a random sample of older
    ones and compares them with the ledger. Content that changed while the file's date did not is
    damage → alert; edits, moves and deletes made in Explorer are not, and neither are photos turned
-   in Cloudform (see Editing photos).
+   in CloudForm (see Editing photos).
 
 On the phone, runs come from a new-media trigger, a periodic safety-net job (every 2 hours by
 default; Settings offers 15 minutes to a day) and "Back up now" (a user-initiated transfer job on
@@ -129,7 +129,7 @@ Files library pictures are drawn on request (`/files/thumb`, cached under the ca
 trimmed hourly to a quarter of the preview space). Opening a file shows it in the tab only when that's
 safe (`media::served_type`): pictures but not SVG, video, audio, PDF, and text kinds as plain text,
 sandboxed; HTML and everything else downloads. A folder link from a Files library opens as a file list
-with subfolders and a zip; share links follow a folder or file renamed or moved in Cloudform. Like
+with subfolders and a zip; share links follow a folder or file renamed or moved in CloudForm. Like
 every link it stops showing anything once its owner can't see the folder, and it leaves out links and
 junctions, so nothing in a shared folder can lead a visitor elsewhere on the PC (zips skip them too).
 
@@ -142,7 +142,7 @@ by the PC and shown in a simple swipe viewer that streams videos), then other fi
 downloads it to the app's cache and hands it to the phone's own apps; selections save to
 Downloads/Cloudform, go to other apps, get a link, or are renamed, moved and deleted (to the PC's
 Trash, with undo). A phone renames, moves and deletes only what its account added, admins' phones
-too, so a lost phone can't empty or rearrange a shared folder; browsers can do it all. Uploads (picked files, or "Share → Cloudform" from
+too, so a lost phone can't empty or rearrange a shared folder; browsers can do it all. Uploads (picked files, or "Share → CloudForm" from
 any app, whose files are first copied into the app because another app's permission doesn't last)
 go through a queue kept on disk (`FileUploads`): one file at a time in 8 MiB chunks, resuming from
 the PC's offset, as a user-initiated data transfer on Android 14+ so leaving the app doesn't stop it.
@@ -178,12 +178,12 @@ account and group in Settings (`GET /admin/libraries` lists them all), but brows
 so another family's photos never show in their timeline, folders, albums, search or Trash. Others'
 albums show to admins only when they hold photos the admin can see, and to everyone else only when
 their maker shares their albums (see Albums). Files stay ordinary files on the PC; groups keep
-Cloudform's views apart, they don't encrypt anything.
+CloudForm's views apart, they don't encrypt anything.
 
 ## Encrypted groups
 
 An admin can encrypt a group's photos (Settings → Groups → Encrypt). Then its files are encrypted on
-disk, so they can't be opened in Explorer or from a stolen drive, and Cloudform opens them only for
+disk, so they can't be opened in Explorer or from a stolen drive, and CloudForm opens them only for
 the group's members.
 
 - **Keys.** Each encrypted group has one random 256-bit key. It's stored only wrapped (AES-256-GCM),
@@ -203,7 +203,7 @@ the group's members.
   its group's own folders (or the thumbnail cache), so a file dragged elsewhere in Explorer stays
   sealed for everyone.
 - **Turning it on or off** encrypts or decrypts every file of the group's folders in place (a
-  background sweep, `private.rs`; the one time Cloudform rewrites originals, and only when an admin
+  background sweep, `private.rs`; the one time CloudForm rewrites originals, and only when an admin
   asks): the converted copy is written to `.cloudform\crypt` and noted
   first, then copied over the original, keeping its file id and modified time, so albums and hearts
   keep it; a copy a crash interrupted is finished at the next start. Files copied in with Explorer
@@ -214,14 +214,14 @@ the group's members.
   up. The recovery code also unlocks it, for when every member lost their way in.
 - **Told.** Every member gets an alert when encryption is turned on or off, when the recovery code
   is used or replaced, and when someone joins.
-- **Share links** made by members work as usual: Cloudform decrypts for the link (locations are
+- **Share links** made by members work as usual: CloudForm decrypts for the link (locations are
   still stripped unless allowed, in "Download all" too). While the group is locked, the link shows
   padlocks and says its photos can't be shown yet.
 - **Not encrypted:** file names, folders, dates, sizes and camera models (the timeline needs them).
   Locations and blurred placeholders aren't kept outside the files, so these photos don't show on
   the map.
 - **Limits.** This keeps photos from casual looking, Explorer and a stolen drive. Someone who
-  controls the PC and changes Cloudform's program could still catch the key while a member is
+  controls the PC and changes CloudForm's program could still catch the key while a member is
   signed in. If every member loses every way in and the recovery code is lost too, the photos
   can't be recovered.
 
@@ -258,7 +258,7 @@ Users, on anything they see in a writable library, whoever's phone it came from.
 - Crash-safe: the new bytes (in-place patches, or the whole new file next to a note) are noted in
   `.cloudform\edits` before the file is touched; the next start finishes a noted edit onto a file
   that's still as noted or visibly half-written, and leaves one someone changed since.
-- Each version's hash is remembered with the hash it had before Cloudform first changed it
+- Each version's hash is remembered with the hash it had before CloudForm first changed it
   (`edited_versions`), so backups (`/backup/check`, commit), Free up space and the self-check
   count every version as the photo the phone sent. Retries can't turn it twice (`op`).
 
@@ -270,7 +270,7 @@ so every path is guarded:
 - Who: admins may delete anything in a writable library. Everyone else may delete only what they
   added: files one of their phones uploaded (the ledger's `added` flag; a phone that only matched a
   file the PC already had doesn't own it) and their browser uploads (`file_owners`). A folder is
-  theirs when every file in it is. Cloudform's own moves and renames carry these records along. The
+  theirs when every file in it is. CloudForm's own moves and renames carry these records along. The
   Trash page shows family accounts only what they deleted, and only they or an admin restore it.
 - Nothing in a library is deleted outright: files go to `.cloudform\trash` on their own drive and
   are removed for good only after the retention period (Settings → Backups, 30 days by default) or
@@ -398,7 +398,7 @@ HTTPS (refused over plain HTTP, even if that port were forwarded). Every respons
 
 Settings → Network chooses who handles HTTPS. With a reverse proxy (default) it holds the
 certificate and requests count as HTTPS when the trusted proxy says so (`X-Forwarded-Proto`), which
-makes cookies `Secure`. With Cloudform, a second listener (port 443 by default) serves a Let's Encrypt
+makes cookies `Secure`. With CloudForm, a second listener (port 443 by default) serves a Let's Encrypt
 certificate obtained through TLS-ALPN-01 on that same port, so only 443 needs forwarding; it renews by
 itself, and a failure raises an alert and shows on the health page. `cloudform install` opens the
 listen port and 443 in Windows Firewall.

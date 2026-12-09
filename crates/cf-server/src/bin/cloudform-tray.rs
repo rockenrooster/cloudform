@@ -1,7 +1,7 @@
-//! Cloudform's tray icon as its own program: a Windows GUI app, so no console window ever opens.
+//! CloudForm's tray icon as its own program: a Windows GUI app, so no console window ever opens.
 //! Setup starts it at every sign-in, and the Start menu shortcut runs it with `--open`.
 //!   cloudform-tray [--port 8420] [--open] [--exit]
-//! `--open` also opens Cloudform in the browser (if the icon is already there, it only does that);
+//! `--open` also opens CloudForm in the browser (if the icon is already there, it only does that);
 //! `--exit` closes a running icon (setup and uninstall, before replacing or removing this file).
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 

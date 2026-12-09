@@ -16,7 +16,7 @@ import io.github.rockenrooster.cloudform.ui.files.SendToScreen
 import io.github.rockenrooster.cloudform.ui.theme.CloudformTheme
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 
-/** "Share → Cloudform" from any app: pick a folder on the PC, and the files go there. */
+/** "Share → CloudForm" from any app: pick a folder on the PC, and the files go there. */
 class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -36,7 +36,7 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    /** What another app shared: content:// links only. A file:// link could name Cloudform's own private files. */
+    /** What another app shared: content:// links only. A file:// link could name CloudForm's own private files. */
     private fun shared(i: Intent?): List<Uri> = when (i?.action) {
         Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java))
         Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()

@@ -2,7 +2,7 @@ use cf_proto::codes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
-    #[error("This phone isn't paired with a Cloudform server yet.")]
+    #[error("This phone isn't paired with a CloudForm server yet.")]
     NotPaired,
     /// The server answered with an error body.
     #[error("{message}")]

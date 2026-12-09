@@ -244,7 +244,7 @@ class Session(private val g: Graph) {
     /** Central handling for errors from the core: a revoked token sends the app back to pairing. */
     fun check(e: Throwable) {
         if (e is FfiException.Unauthorized && isPaired) {
-            signOut("This phone was signed out of Cloudform. Pair it again to keep backing up.")
+            signOut("This phone was signed out of CloudForm. Pair it again to keep backing up.")
         }
     }
 

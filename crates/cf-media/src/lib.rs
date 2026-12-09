@@ -1,4 +1,4 @@
-//! Cloudform media pipeline.
+//! CloudForm media pipeline.
 //!
 //! The server never decodes media in its own process: it runs `cloudform.exe worker`, whose main
 //! calls [`worker::serve`], and talks to those processes through [`pool::WorkerPool`]. The rest of
@@ -56,7 +56,7 @@ fn file_type(path: &Path) -> Option<&'static (&'static str, Kind, &'static str)>
     TYPES.iter().find(|t| t.0.eq_ignore_ascii_case(ext))
 }
 
-/// Media kind by file extension; `None` for files Cloudform does not index.
+/// Media kind by file extension; `None` for files CloudForm does not index.
 pub fn kind_for(path: &Path) -> Option<Kind> {
     file_type(path).map(|t| t.1)
 }

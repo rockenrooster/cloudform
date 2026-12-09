@@ -7,7 +7,7 @@ version = 2
 yanked = "warn"
 unmaintained = "workspace"
 ignore = [
-  # rsa "Marvin" timing attack recovers *private* keys from decryption/signing timing. Cloudform only
+  # rsa "Marvin" timing attack recovers *private* keys from decryption/signing timing. CloudForm only
   # verifies RS256 passkey signatures with public keys, so there is no private key to leak.
   { id = "RUSTSEC-2023-0071", reason = "public-key signature verification only" },
   # chrono is flagged unmaintained (no vulnerability). ponytail: migrate dates to jiff when convenient.

@@ -17,13 +17,13 @@
 	}
 </script>
 
-<svelte:head><title>Set up two-step sign-in · Cloudform</title></svelte:head>
+<svelte:head><title>Set up two-step sign-in · CloudForm</title></svelte:head>
 
 <main class="mx-auto flex min-h-dvh max-w-2xl flex-col px-4 py-8 sm:py-14">
 	<section class="card p-5 sm:p-7">
 		<h1 class="text-headline">Set up two-step sign-in</h1>
 		<p class="mt-2 text-muted">
-			Every Cloudform account signs in with its password and a 6-digit code from an authenticator app, like Google Authenticator.
+			Every CloudForm account signs in with its password and a 6-digit code from an authenticator app, like Google Authenticator.
 			Set it up once to continue, {data.me.user.display_name}.
 		</p>
 		<div class="mt-6">

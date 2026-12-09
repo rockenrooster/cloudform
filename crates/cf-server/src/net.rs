@@ -130,7 +130,7 @@ pub fn client_from(app: &App, peer: IpAddr, headers: &HeaderMap) -> Client {
     c
 }
 
-/// The address people use from outside (Settings → Network, or Cloudform's own HTTPS domain),
+/// The address people use from outside (Settings → Network, or CloudForm's own HTTPS domain),
 /// without a trailing slash.
 pub fn public_url(app: &App) -> Option<String> {
     crate::tls::public_url(&app.settings())

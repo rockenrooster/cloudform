@@ -91,7 +91,7 @@ fn parent_of(rel: &str) -> &str {
     rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
 
-/// Never synced: Cloudform's own folder, hidden files and folders, recycle bins.
+/// Never synced: CloudForm's own folder, hidden files and folders, recycle bins.
 fn skip(name: &str) -> bool {
     name.starts_with('.')
         || name.eq_ignore_ascii_case("$RECYCLE.BIN")
@@ -183,7 +183,7 @@ fn forget(c: &Connection, app: &App, lib_id: i64, rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// A file Cloudform itself just placed, with its checksum known: published at once.
+/// A file CloudForm itself just placed, with its checksum known: published at once.
 fn publish(
     c: &Connection,
     app: &App,
@@ -522,7 +522,7 @@ fn off() -> AppError {
     AppError::new(
         StatusCode::NOT_FOUND,
         codes::MUSIC_SYNC_OFF,
-        "Music sync is turned off on the PC. Turn it on in Cloudform: Settings → Music sync.",
+        "Music sync is turned off on the PC. Turn it on in CloudForm: Settings → Music sync.",
     )
 }
 
@@ -615,7 +615,7 @@ fn sha_arg(s: &str) -> ApiResult<String> {
 }
 
 /// Whether this account may delete or replace a file on the PC: an admin any file, another account
-/// what its phones sent (Cloudform's rule for photos).
+/// what its phones sent (CloudForm's rule for photos).
 async fn may_delete(app: &Arc<App>, caller: &Caller, lib_id: i64, rel: &str) -> ApiResult<bool> {
     Ok(caller.user.is_admin
         || crate::files::added_by(app, lib_id, caller.user.id, rel)

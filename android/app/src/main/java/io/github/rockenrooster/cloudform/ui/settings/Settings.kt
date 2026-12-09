@@ -168,7 +168,7 @@ fun AccountScreen() {
                 Column(Modifier.weight(1f)) {
                     Text(s.userName.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${s.serverName.ifEmpty { "Cloudform" }} · ${s.serverUrl.substringAfter("://")}",
+                        "${s.serverName.ifEmpty { "CloudForm" }} · ${s.serverUrl.substringAfter("://")}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     device?.deviceName?.let {
@@ -248,7 +248,7 @@ fun AccountScreen() {
             NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + if (device?.admin == true) " and your PC" else "") { nav.navigate(Routes.settings(SettingsPage.Storage)) }
             NavRow(
                 Icons.Outlined.Info, "About and updates",
-                "Cloudform ${BuildConfig.VERSION_NAME}" + when (update) {
+                "CloudForm ${BuildConfig.VERSION_NAME}" + when (update) {
                     is Updater.State.Available, is Updater.State.Ready, is Updater.State.Confirm -> " · update ready"
                     else -> ""
                 },
@@ -378,7 +378,7 @@ private fun AboutPage() {
             CardGroup { PcUpdates(pcCheck) }
         }
         Hint("Updates install by themselves: ${Words.current.pc} at night, then this phone after it.")
-        // One button for both: the phone's app and, for an admin, Cloudform on the PC.
+        // One button for both: the phone's app and, for an admin, CloudForm on the PC.
         if (state !is Updater.State.Downloading && state != Updater.State.Installing) {
             OutlinedButton(
                 enabled = state != Updater.State.Checking,
@@ -406,7 +406,7 @@ private fun AppUpdates() {
     LaunchedEffect(state) { if (state != tapped) tapped = null } // it moved on: the next offer is tappable again
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
-        Text("Cloudform ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        Text("CloudForm ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         when (val st = state) {
             is Updater.State.Available -> {
                 Text("Version ${st.update.versionName} is ready (${formatBytes(st.update.size.toLong())}).")
@@ -424,7 +424,7 @@ private fun AppUpdates() {
                     IconLabel(Icons.Outlined.SystemUpdate, "Restart and update")
                 }
             }
-            Updater.State.Installing -> Text("Installing… Cloudform closes for a moment; tap the notification to open it again.")
+            Updater.State.Installing -> Text("Installing… CloudForm closes for a moment; tap the notification to open it again.")
             is Updater.State.Confirm -> {
                 Text((st.update?.let { "Version ${it.versionName}" } ?: "An update") + " is downloaded and waits for your OK to install.")
                 Button(onClick = { Updater.confirm(ctx) }) {
@@ -432,7 +432,7 @@ private fun AppUpdates() {
                 }
             }
             Updater.State.NeedsPermission -> {
-                Text("Android needs your OK once before Cloudform can update itself.")
+                Text("Android needs your OK once before CloudForm can update itself.")
                 Button(onClick = { ctx.startActivity(Updater.unknownSourcesIntent(ctx)) }) { Text("Allow updates") }
             }
             Updater.State.Checking -> Text("Checking…", color = muted)
@@ -443,7 +443,7 @@ private fun AppUpdates() {
     }
 }
 
-/** Admins: the PC's Cloudform version, and updating it from here (it restarts into the new one). [check] > 0 asks again. */
+/** Admins: the PC's CloudForm version, and updating it from here (it restarts into the new one). [check] > 0 asks again. */
 @Composable
 private fun PcUpdates(check: Int) {
     val g = LocalContext.current.graph
@@ -484,7 +484,7 @@ private fun PcUpdates(check: Int) {
                     }
                     if (now != null && now.current != before && now.state != "installing") {
                         st = now
-                        message = "Your PC is on Cloudform ${now.current} now."
+                        message = "Your PC is on CloudForm ${now.current} now."
                         return@launch
                     }
                 }
@@ -502,9 +502,9 @@ private fun PcUpdates(check: Int) {
     Column(Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md), verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
         val u = st
         val muted = MaterialTheme.colorScheme.onSurfaceVariant
-        Text("Cloudform on your PC", style = MaterialTheme.typography.titleMedium)
+        Text("CloudForm on your PC", style = MaterialTheme.typography.titleMedium)
         when {
-            installing || u?.state == "installing" -> Text("Updating your PC… Cloudform there restarts in a moment.")
+            installing || u?.state == "installing" -> Text("Updating your PC… CloudForm there restarts in a moment.")
             u == null || busy -> if (message == null) Text("Checking…", color = muted)
             u.state == "downloading" -> Text("Downloading ${u.latest ?: "the new version"} on your PC…", color = muted)
             u.latest != null -> {
@@ -517,7 +517,7 @@ private fun PcUpdates(check: Int) {
             else -> Text("Version ${u.current} · up to date", color = muted)
         }
         if (u != null && !u.supervised) {
-            Text("Cloudform on your PC was started by hand, so it can't update itself.", style = MaterialTheme.typography.bodySmall, color = muted)
+            Text("CloudForm on your PC was started by hand, so it can't update itself.", style = MaterialTheme.typography.bodySmall, color = muted)
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }

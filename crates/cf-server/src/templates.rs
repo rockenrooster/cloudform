@@ -67,7 +67,7 @@ const SHARE: &str = r##"{% extends "base" %}
   <button class="icon nav next" aria-label="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg></button>
   <div class="stage"></div>
 </div>
-<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+<p class="foot">Shared privately with CloudForm. Only people with this link can see it.</p>
 <script id="items" type="application/json">{{ items_json }}</script>
 <script src="/_cf/share.js?v={{ v }}" defer></script>
 {% endblock %}"##;
@@ -92,7 +92,7 @@ const FILE: &str = r##"{% extends "base" %}
   {% elif kind == "audio" %}<audio src="/s/{{ token }}/file?play=1" controls preload="metadata"></audio>
   {% else %}<img src="/s/{{ token }}/ft?size=1600" alt="{{ name }}">{% endif %}
 </main>
-<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+<p class="foot">Shared privately with CloudForm. Only people with this link can see it.</p>
 {% else %}
 <div class="center"><div class="card">
   <h1>{{ title }}</h1>
@@ -128,7 +128,7 @@ const FOLDER: &str = r##"{% extends "base" %}
   </a></li>
 {% endfor %}
 </ul>
-<p class="foot">Shared privately with Cloudform. Only people with this link can see it.</p>
+<p class="foot">Shared privately with CloudForm. Only people with this link can see it.</p>
 {% endblock %}"##;
 
 const DROP: &str = r##"{% extends "base" %}
@@ -154,7 +154,7 @@ const DROP: &str = r##"{% extends "base" %}
   <p id="error" class="error" role="alert" hidden></p>
   <ul id="sent" class="files" aria-label="Your files" aria-live="polite"></ul>
 </main>
-<p class="foot">Sent privately with Cloudform. Only whoever made this link sees the files.</p>
+<p class="foot">Sent privately with CloudForm. Only whoever made this link sees the files.</p>
 <script id="cfg" type="application/json">{{ cfg_json }}</script>
 <script src="/_cf/drop.js?v={{ v }}" defer></script>
 {% endblock %}"##;
@@ -179,13 +179,13 @@ const MESSAGE: &str = r##"{% extends "base" %}
 const APP: &str = r##"{% extends "base" %}
 {% block body %}
 <div class="center"><div class="card">
-  <h1>Get the Cloudform app</h1>
+  <h1>Get the CloudForm app</h1>
   {% if rel %}
-  <p>Cloudform {{ rel.version_name }} for Android · {{ size }}</p>
+  <p>CloudForm {{ rel.version_name }} for Android · {{ size }}</p>
   <a class="btn btn-primary" href="/app/cloudform-{{ rel.version_name }}.apk">Download the app</a>
   <ol class="steps">
     <li>Open the downloaded file. If Android asks, allow installs from your browser.</li>
-    <li>Open Cloudform and scan the pairing code shown in the web app (Settings → Devices).</li>
+    <li>Open CloudForm and scan the pairing code shown in the web app (Settings → Devices).</li>
     <li>After that the app updates itself.</li>
   </ol>
   {% else %}
@@ -200,23 +200,23 @@ const PAIR: &str = r##"{% extends "base" %}
   <h1>Pair this phone</h1>
   <p>Back up this phone to {{ server }}, and browse your photos and files on it.</p>
   {% if not android %}<p class="pair-note">Open this link on the Android phone you're pairing.</p>{% endif %}
-  {% if missing %}<p class="pair-note" role="alert">Cloudform isn't on this phone yet. Download it below, install it, then tap Open Cloudform again.</p>{% endif %}
-  <a class="btn btn-primary pair-open" href="{{ intent }}">Open Cloudform</a>
+  {% if missing %}<p class="pair-note" role="alert">CloudForm isn't on this phone yet. Download it below, install it, then tap Open CloudForm again.</p>{% endif %}
+  <a class="btn btn-primary pair-open" href="{{ intent }}">Open CloudForm</a>
   <p class="meta">The app shows where it pairs; tap Pair there. The code works once, for 5 minutes from when it was made.</p>
 
   <h2>No app yet?</h2>
   {% if rel %}
-  <a class="btn btn-ghost" href="/app/cloudform-{{ rel.version_name }}.apk">Download Cloudform · {{ size }}</a>
+  <a class="btn btn-ghost" href="/app/cloudform-{{ rel.version_name }}.apk">Download CloudForm · {{ size }}</a>
   <ol class="steps">
     <li>Open the downloaded file. If Android asks, allow installs from your browser.</li>
-    <li>Come back to this page and tap Open Cloudform.</li>
+    <li>Come back to this page and tap Open CloudForm.</li>
   </ol>
   {% else %}
   <p>This server doesn't carry the phone app yet. It arrives with the next server update.</p>
   {% endif %}
 
   <h2>Button didn't open the app?</h2>
-  <p>In Cloudform, tap Enter a pairing code and type these in:</p>
+  <p>In CloudForm, tap Enter a pairing code and type these in:</p>
   <dl class="pair-code">
     <dt>Address</dt><dd>{{ address }}</dd>
     <dt>Code</dt><dd>{{ code }}</dd>
@@ -231,7 +231,7 @@ pub struct PairPage<'a> {
     pub server_url: &'a str,
     pub code: &'a str,
     pub rel: Option<&'a AppRelease>,
-    /// The app wasn't installed when "Open Cloudform" was tapped (Chrome's fallback).
+    /// The app wasn't installed when "Open CloudForm" was tapped (Chrome's fallback).
     pub missing: bool,
     pub android: bool,
 }
@@ -257,7 +257,7 @@ pub fn pair_page(p: &PairPage) -> String {
     render(
         "pair",
         context! {
-            title => "Pair this phone · Cloudform", server => p.server, code => p.code, intent, address,
+            title => "Pair this phone · CloudForm", server => p.server, code => p.code, intent, address,
             missing => p.missing, android => p.android,
             rel => p.rel.map(|r| context! { version_name => r.version_name.clone() }),
             size => p.rel.map(|r| human_size(r.size)),
@@ -489,7 +489,7 @@ pub fn app_page(server: &str, rel: Option<&AppRelease>) -> String {
     render(
         "app",
         context! {
-            title => "Get the Cloudform app", server,
+            title => "Get the CloudForm app", server,
             rel => rel.map(|r| context! { version_name => r.version_name.clone() }),
             size => rel.map(|r| human_size(r.size)),
         },

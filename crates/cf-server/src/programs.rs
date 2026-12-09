@@ -1,4 +1,4 @@
-//! Cloudform's entry in Windows' Programs and Features (Settings → Apps), which Cloudform-Setup.exe
+//! CloudForm's entry in Windows' Programs and Features (Settings → Apps), which Cloudform-Setup.exe
 //! makes. Setup writes the version once; after that the service swaps versions by itself (updates
 //! from the web app or a phone, and rollbacks), so the server keeps the entry's version current:
 //! at each start under the service it writes its own version there.
@@ -23,11 +23,11 @@ pub fn allow(account: &str) -> std::io::Result<()> {
 #[cfg(windows)]
 pub fn sync(version: &str) {
     match win::sync(win::HKEY_LOCAL_MACHINE, ENTRY, version) {
-        Ok(true) => tracing::info!("Programs and Features now shows Cloudform {version}"),
+        Ok(true) => tracing::info!("Programs and Features now shows CloudForm {version}"),
         Ok(false) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => tracing::info!(
-            "Programs and Features still shows an older Cloudform ({e}). Running the newest Cloudform-Setup.exe once lets updates keep it current."
+            "Programs and Features still shows an older CloudForm ({e}). Running the newest Cloudform-Setup.exe once lets updates keep it current."
         ),
     }
 }
@@ -209,7 +209,7 @@ mod win {
             return Ok(false);
         }
         key.set_text("DisplayVersion", version)?;
-        // Setup's name holds the version ("Cloudform 0.1.27", maybe with a mark after it): only
+        // Setup's name holds the version ("CloudForm 0.1.27", maybe with a mark after it): only
         // that part changes, and a name without it (changed by hand) stays.
         if let Some(name) = key
             .text("DisplayName")
@@ -272,22 +272,22 @@ mod tests {
         assert_eq!(made, 0);
         let key = win::Key(h);
         key.set_text("DisplayVersion", "0.1.20").unwrap();
-        key.set_text("DisplayName", "Cloudform 0.1.20").unwrap();
+        key.set_text("DisplayName", "CloudForm 0.1.20").unwrap();
 
         assert!(win::sync(HKEY_CURRENT_USER, &path, "0.1.62").unwrap());
         assert_eq!(key.text("DisplayVersion").as_deref(), Some("0.1.62"));
-        assert_eq!(key.text("DisplayName").as_deref(), Some("Cloudform 0.1.62"));
+        assert_eq!(key.text("DisplayName").as_deref(), Some("CloudForm 0.1.62"));
         assert!(
             !win::sync(HKEY_CURRENT_USER, &path, "0.1.62").unwrap(),
             "nothing to write the second time"
         );
 
-        key.set_text("DisplayName", "Cloudform 0.1.62 (64-bit)")
+        key.set_text("DisplayName", "CloudForm 0.1.62 (64-bit)")
             .unwrap();
         assert!(win::sync(HKEY_CURRENT_USER, &path, "0.1.63").unwrap());
         assert_eq!(
             key.text("DisplayName").as_deref(),
-            Some("Cloudform 0.1.63 (64-bit)"),
+            Some("CloudForm 0.1.63 (64-bit)"),
             "Setup's mark stays"
         );
 

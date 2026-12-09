@@ -293,7 +293,7 @@ private fun PhoneSide() {
             item(key = "media-access") {
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.PhoneAndroid, null) },
-                    headlineContent = { Text("Cloudform can't see this phone's photos") },
+                    headlineContent = { Text("CloudForm can't see this phone's photos") },
                     supportingContent = { Text("Allow Photos and videos in Settings to browse its folders here.") },
                     modifier = Modifier.clickable {
                         ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))

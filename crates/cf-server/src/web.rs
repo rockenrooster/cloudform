@@ -65,7 +65,7 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     let Some(file) = file else {
         return (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            "<!doctype html><title>Cloudform</title><p style=\"font-family:sans-serif\">The web app isn't built into this binary. Run <code>npm run build</code> in <code>web/</code> and rebuild.</p>",
+            "<!doctype html><title>CloudForm</title><p style=\"font-family:sans-serif\">The web app isn't built into this binary. Run <code>npm run build</code> in <code>web/</code> and rebuild.</p>",
         )
             .into_response();
     };

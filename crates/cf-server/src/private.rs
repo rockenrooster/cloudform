@@ -470,7 +470,7 @@ pub async fn encrypt(app: &Arc<App>, caller: &Caller, g: i64) -> ApiResult<Strin
         app,
         g,
         &format!("{name}: photos are now encrypted"),
-        &format!("{} turned on encryption for {name}. Its photos are stored encrypted, and Cloudform opens them only for the group's members.", caller.user.display_name),
+        &format!("{} turned on encryption for {name}. Its photos are stored encrypted, and CloudForm opens them only for the group's members.", caller.user.display_name),
     )
     .await;
     Ok(code)
@@ -856,7 +856,7 @@ async fn run_sweep(app: &Arc<App>, g: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every file of a library, its Trash included; not Cloudform's own working files.
+/// Every file of a library, its Trash included; not CloudForm's own working files.
 fn walk(root: &Path) -> Vec<PathBuf> {
     let skip = root.join(INTERNAL);
     let trash = skip.join("trash");

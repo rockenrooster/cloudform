@@ -256,7 +256,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onEnter: () -> Unit, onS
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg, Alignment.CenterVertically),
     ) {
         AppMark(104.dp)
-        Text("Cloudform", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
+        Text("CloudForm", style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
         Text(
             "Back up this phone to your own Cloud, and browse your whole library here.",
             style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -275,7 +275,7 @@ private fun Welcome(reason: String, onScan: () -> Unit, onEnter: () -> Unit, onS
             }
         }
         Text(
-            "The code is in Cloudform's web app: Settings → Devices → Pair a phone.",
+            "The code is in CloudForm's web app: Settings → Devices → Pair a phone.",
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -307,7 +307,7 @@ private fun ScanStep(onBack: () -> Unit, onEnter: () -> Unit, onCode: (String) -
     }
     Page("Scan the pairing code", onBack, step = 1) {
         Text(
-            "In Cloudform's web app, open Settings → Devices → Pair a phone, then point the camera at the code.",
+            "In CloudForm's web app, open Settings → Devices → Pair a phone, then point the camera at the code.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
@@ -358,7 +358,7 @@ private fun ScanStep(onBack: () -> Unit, onEnter: () -> Unit, onCode: (String) -
             } else {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxSize()) {
                     Column(Modifier.padding(Tokens.Space.lg), verticalArrangement = Arrangement.spacedBy(Tokens.Space.md, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Cloudform needs the camera to read the code.", textAlign = TextAlign.Center)
+                        Text("CloudForm needs the camera to read the code.", textAlign = TextAlign.Center)
                         Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
                     }
                 }
@@ -436,7 +436,7 @@ private fun EnterStep(initial: String, auto: Boolean, onBack: () -> Unit) {
             } catch (e: FfiException) {
                 error = when (e) {
                     is FfiException.Network ->
-                        "Can't reach Cloudform at ${server ?: "that address"}. Check the address, that Cloudform is running, and that this phone is on the same network."
+                        "Can't reach CloudForm at ${server ?: "that address"}. Check the address, that CloudForm is running, and that this phone is on the same network."
                     // A code that expired or was used already: the server says which, and what to do.
                     is FfiException.Unauthorized -> e.reason
                     else -> e.plain()
@@ -449,7 +449,7 @@ private fun EnterStep(initial: String, auto: Boolean, onBack: () -> Unit) {
     LaunchedEffect(Unit) { if (auto && whole != null) pair() }
     Page("Enter the pairing code", onBack, step = 1) {
         Text(
-            "In Cloudform's web app, open Settings → Devices → Pair a phone: the address and code are under the QR code. A pairing link works here too.",
+            "In CloudForm's web app, open Settings → Devices → Pair a phone: the address and code are under the QR code. A pairing link works here too.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
@@ -475,7 +475,7 @@ private fun EnterStep(initial: String, auto: Boolean, onBack: () -> Unit) {
         when {
             problem != null -> Callout(problem, Tone.Error)
             whole != null && host != null && !auto ->
-                Callout("This pairs with Cloudform at $host. Pair only with a Cloudform you trust: this phone's photos back up to it.")
+                Callout("This pairs with CloudForm at $host. Pair only with a CloudForm you trust: this phone's photos back up to it.")
         }
         error?.let { Callout(it, Tone.Error) }
         Button(enabled = !busy && link != null && problem == null, onClick = ::pair, modifier = Modifier.fillMaxWidth().height(52.dp)) {
@@ -521,8 +521,8 @@ private fun SignInStep(onBack: () -> Unit) {
                 handle(block())
             } catch (e: FfiException) {
                 error = when {
-                    e is FfiException.Network -> "Can't reach Cloudform at ${server.trim()}. Check the address, and that this phone is on the same network."
-                    e is FfiException.Server && e.code == "mfa_setup_required" -> "Set up two-step sign-in in Cloudform's web app first, or pair with the QR code while at home."
+                    e is FfiException.Network -> "Can't reach CloudForm at ${server.trim()}. Check the address, and that this phone is on the same network."
+                    e is FfiException.Server && e.code == "mfa_setup_required" -> "Set up two-step sign-in in CloudForm's web app first, or pair with the QR code while at home."
                     else -> e.plain()
                 }
             } finally {
@@ -619,7 +619,7 @@ private fun PermissionsStep(onNext: () -> Unit) {
     val allGood = access == MediaAccess.Full && location && notifications
     fun openAppSettings() = ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
 
-    Page("Let Cloudform see your photos", step = 2) {
+    Page("Let CloudForm see your photos", step = 2) {
         PermissionRow(
             Icons.Outlined.PhotoLibrary, "Photos and videos", "Needed to back them up.",
             when (access) { MediaAccess.Full -> "Allowed"; MediaAccess.Partial -> "Only some"; MediaAccess.None -> "Not allowed" },
@@ -627,7 +627,7 @@ private fun PermissionsStep(onNext: () -> Unit) {
         )
         if (access == MediaAccess.Partial) {
             Callout(
-                "Cloudform can only see the photos you picked. New photos won't be backed up. " +
+                "CloudForm can only see the photos you picked. New photos won't be backed up. " +
                     "Tap Allow and choose \"Allow all\".",
                 Tone.Warning,
             )

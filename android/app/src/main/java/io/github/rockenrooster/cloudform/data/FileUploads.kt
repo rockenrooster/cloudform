@@ -41,7 +41,7 @@ import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.core.FfiException
 
 /**
- * Files going up to the PC from this phone: picked in Files, or shared to Cloudform from another app.
+ * Files going up to the PC from this phone: picked in Files, or shared to CloudForm from another app.
  * Kept on disk so they carry on after the app closes, and each one resumes where the PC says it got to.
  * On Android 14+ they run as a user-initiated transfer, so leaving the app doesn't stop them.
  */

@@ -43,7 +43,7 @@ pub fn check_code(user_id: i64, secret_hex: &str, code: &str) -> bool {
     let Ok(secret) = hex::decode(secret_hex) else {
         return false;
     };
-    let Ok(t) = totp(secret, "x", "Cloudform") else {
+    let Ok(t) = totp(secret, "x", "CloudForm") else {
         return false;
     };
     let now = (now_ms() / 1000) as u64;
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn totp_accepts_current_code_once() {
         let secret = new_secret();
-        let t = totp(secret.clone(), "alice", "Cloudform").unwrap();
+        let t = totp(secret.clone(), "alice", "CloudForm").unwrap();
         let code = t.generate((now_ms() / 1000) as u64);
         let hexs = hex::encode(&secret);
         assert!(check_code(7, &hexs, &code));

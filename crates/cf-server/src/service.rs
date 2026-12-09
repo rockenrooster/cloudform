@@ -100,7 +100,7 @@ mod imp {
         {
             // Nobody asked it to stop: end without saying "stopped", which Windows takes as a
             // failure and answers with the service's restart actions (a clean stop gets none,
-            // and the PC would be without Cloudform until someone restarted it).
+            // and the PC would be without CloudForm until someone restarted it).
             tracing::error!("supervisor failed: {e:#}; ending so Windows restarts the service");
             std::thread::sleep(Duration::from_millis(500));
             std::process::exit(1);
@@ -134,7 +134,7 @@ mod imp {
             .unwrap_or(false)
     }
 
-    /// Lets phones on the home network, a reverse proxy on another machine, and (when Cloudform
+    /// Lets phones on the home network, a reverse proxy on another machine, and (when CloudForm
     /// handles HTTPS itself) the internet on 443 reach the service. Nothing answers on 443 unless
     /// that's turned on, so opening it up front is harmless.
     fn open_firewall(listen: SocketAddr) {
@@ -277,7 +277,7 @@ mod imp {
     pub fn grant(path: &Path, write: bool) -> Result<()> {
         icacls(path, if write { "(OI)(CI)M" } else { "(OI)(CI)RX" })?;
         println!(
-            "Cloudform can now {} {}",
+            "CloudForm can now {} {}",
             if write { "read and write" } else { "read" },
             path.display()
         );
@@ -309,7 +309,7 @@ mod imp {
         .context("open the service manager (run this in an administrator terminal)")?;
         let info = ServiceInfo {
             name: SERVICE_NAME.into(),
-            display_name: "Cloudform".into(),
+            display_name: "CloudForm".into(),
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
@@ -383,11 +383,11 @@ mod imp {
         }
         match started {
             Ok(()) => println!(
-                "Cloudform is installed and running. Open http://localhost:{}/ to finish setup.",
+                "CloudForm is installed and running. Open http://localhost:{}/ to finish setup.",
                 listen.port()
             ),
             Err(e) => println!(
-                "Cloudform is installed but didn't start yet ({e}). Start it from Services or reboot."
+                "CloudForm is installed but didn't start yet ({e}). Start it from Services or reboot."
             ),
         }
         Ok(())
@@ -401,7 +401,7 @@ mod imp {
         netsh(&["delete", "rule", "name=Cloudform"]);
         tray_at_sign_in(None);
         println!(
-            "Cloudform service removed. Your folders and its data folder were left untouched."
+            "CloudForm service removed. Your folders and its data folder were left untouched."
         );
         Ok(())
     }

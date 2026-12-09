@@ -29,7 +29,7 @@
 	}
 </script>
 
-<svelte:head><title>Welcome · Cloudform</title></svelte:head>
+<svelte:head><title>Welcome · CloudForm</title></svelte:head>
 
 <main class="grid min-h-dvh place-items-center px-4 py-10">
 	<div class="w-full max-w-sm">
@@ -37,7 +37,7 @@
 			<Logo size={56} class="mb-4" />
 			{#if data.link}
 				<h1 class="text-headline">Welcome, {data.link.display_name}</h1>
-				<p class="mt-1 text-muted">Your Cloudform account is ready. Two quick steps and you're in.</p>
+				<p class="mt-1 text-muted">Your CloudForm account is ready. Two quick steps and you're in.</p>
 			{:else}
 				<h1 class="text-headline">This link doesn't work</h1>
 			{/if}

@@ -1,4 +1,4 @@
-# Signed releases for the seamless updater (README "Releases and updates"). Every push to main (and a run by hand,
+# Signed releases for the seamless updater (docs/development.md, "Releases and updates"). Every push to main (and a run by hand,
 # which scripts\release-key.ps1 starts) builds the web app, the Android app and the Windows server, and publishes them
 # as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = one more than the latest release's (its
 # tag v<major>.<minor>.<n>), so it only grows whatever happens to main's history. People install with
@@ -166,7 +166,7 @@ jobs:
         run: |
           prev=$(git tag --list 'v*' --sort=-version:refname | grep -vx "v$VERSION" | head -n 1 || true)
           {
-            echo "Cloudform $VERSION, build $BUILD: commit \`$(git rev-parse --short=7 HEAD)\`, built $(date -u '+%Y-%m-%d %H:%M') UTC."
+            echo "CloudForm $VERSION, build $BUILD: commit \`$(git rev-parse --short=7 HEAD)\`, built $(date -u '+%Y-%m-%d %H:%M') UTC."
             echo
             echo "**Install:** download \`Cloudform-Setup.exe\` and run it on the PC. Installed servers update themselves at a quiet hour (from \`cloudform-$VERSION-windows-x64.zip\`, which you don't need), and phones update from their server afterwards."
             echo
@@ -224,14 +224,14 @@ jobs:
                          "versions\$env:VERSION\cloudform.apk", "versions\$env:VERSION\ffmpeg\ffmpeg.exe") {
             if (-not (Test-Path "$app\$f")) { throw "setup left no $f" }
           }
-          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Cloudform.lnk")) { throw 'no Start menu shortcut' }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\CloudForm.lnk")) { throw 'no Start menu shortcut' }
           $health = $null
           foreach ($i in 1..60) {
             try { $health = Invoke-RestMethod http://127.0.0.1:8420/health; if ($health.status -eq 'ok') { break } } catch {}
             Start-Sleep -Seconds 2
           }
           if ($health.version -ne $env:VERSION) { throw "the installed service doesn't answer as $env:VERSION ($health)" }
-          Write-Host "installed, and the service answers as Cloudform $($health.version)"
+          Write-Host "installed, and the service answers as CloudForm $($health.version)"
           Wait-Exit (Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall'
           # (The uninstaller hands over to a copy of itself in TEMP, which deletes unins000.exe last.)
           foreach ($i in 1..180) { if (-not (Test-Path "$app\unins000.exe")) { break }; Start-Sleep -Seconds 1 }
@@ -263,7 +263,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$VERSION"
-          title="Cloudform $VERSION (build $BUILD)"
+          title="CloudForm $VERSION (build $BUILD)"
           if gh release view "$tag" > /dev/null 2>&1; then
             # A draft a failed run left (a draft has no tag yet, so the build number came round again): finish it here.
             gh release upload "$tag" dist/* --clobber

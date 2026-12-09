@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::AppError;
 
-/// Hidden folder inside each library root for Cloudform's own files.
+/// Hidden folder inside each library root for CloudForm's own files.
 pub const INTERNAL: &str = ".cloudform";
 
 /// What a library holds. Only photo libraries are scanned into the gallery.
@@ -96,7 +96,7 @@ impl Library {
         let body = serde_json::json!({
             "marker": self.marker_id,
             "server": server_id,
-            "note": "Cloudform keeps backups in progress and its trash here. Safe to leave alone."
+            "note": "CloudForm keeps backups in progress and its trash here. Safe to leave alone."
         });
         crate::fsutil::write_atomic(
             &self.marker(),
@@ -187,7 +187,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Library> {
 }
 
 /// Validates a client-supplied relative path and joins it to `root`. Rejects `..`, absolute paths,
-/// drive letters, alternate data streams and Cloudform's internal folder, by any name Windows
+/// drive letters, alternate data streams and CloudForm's internal folder, by any name Windows
 /// opens it under: one ending in dots or spaces (`.cloudform.` is `.cloudform`) or a short name.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
     let mut out = root.to_path_buf();
@@ -197,7 +197,7 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
             return Err(AppError::bad("That path isn't allowed."));
         }
         if i == 0 && (seg.eq_ignore_ascii_case(INTERNAL) || short_name_of_internal(root, seg)) {
-            return Err(AppError::bad("That folder is Cloudform's own."));
+            return Err(AppError::bad("That folder is CloudForm's own."));
         }
         out.push(seg);
     }

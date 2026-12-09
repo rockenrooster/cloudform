@@ -63,7 +63,7 @@ export async function rotate(it: ItemSummary, degrees: number) {
 export async function rotateItems(items: ItemSummary[], degrees: number) {
 	const can = items.filter(canRotate);
 	if (!can.length) {
-		toast("These can't be turned here: only JPEG, HEIC and AVIF photos and MP4 or MOV videos in folders Cloudform can change.", { kind: 'error' });
+		toast("These can't be turned here: only JPEG, HEIC and AVIF photos and MP4 or MOV videos in folders CloudForm can change.", { kind: 'error' });
 		return;
 	}
 	const errors = await pool(can, 2, (it) => rotate(it, degrees));
@@ -117,7 +117,7 @@ export const NOT_YOURS = 'You can delete only photos and files you added. An adm
 export async function trashItems(items: ItemSummary[]) {
 	const writable = items.filter((it) => isWritable(it.library_id));
 	if (!writable.length) {
-		toast("These are in read-only folders, so they can't be deleted from Cloudform.", { kind: 'error' });
+		toast("These are in read-only folders, so they can't be deleted from CloudForm.", { kind: 'error' });
 		return false;
 	}
 	const mine: ItemSummary[] = [];

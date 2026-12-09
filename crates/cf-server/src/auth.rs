@@ -79,7 +79,7 @@ pub fn https_or_home(c: &net::Client) -> ApiResult<()> {
         Ok(())
     } else {
         Err(AppError::forbidden(
-            "From outside your home network, sign in through Cloudform's https:// address.",
+            "From outside your home network, sign in through CloudForm's https:// address.",
         ))
     }
 }
@@ -426,7 +426,7 @@ impl FromRequestParts<Arc<App>> for Caller {
                 let path = path.strip_prefix("/api/v1").unwrap_or(path);
                 if !TRUEFORM_PATHS.iter().any(|p| path.starts_with(p)) {
                     return Err(AppError::forbidden(
-                        "TrueForm can only sync music with Cloudform.",
+                        "TrueForm can only sync music with CloudForm.",
                     ));
                 }
             }

@@ -57,7 +57,7 @@ impl AppError {
         Self::new(
             StatusCode::FORBIDDEN,
             codes::READ_ONLY,
-            "That folder is read-only in Cloudform.",
+            "That folder is read-only in CloudForm.",
         )
     }
     pub fn rate_limited(secs: u64) -> Self {

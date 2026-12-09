@@ -13,7 +13,7 @@
 
 	const steps = ['Name', 'Folders', 'Account', 'Security', 'Phone'];
 	let step = $state(0);
-	let serverName = $state('Cloudform');
+	let serverName = $state('CloudForm');
 	let libraries = $state<NewLibrary[]>([]);
 	let picking = $state(false);
 	let displayName = $state('');
@@ -56,12 +56,12 @@
 	}
 </script>
 
-<svelte:head><title>Set up Cloudform</title></svelte:head>
+<svelte:head><title>Set up CloudForm</title></svelte:head>
 
 <main class="mx-auto flex min-h-dvh max-w-2xl flex-col px-4 py-8 sm:py-14">
 	<div class="mb-8 flex items-center gap-3">
 		<Logo size={40} />
-		<span class="text-title">Set up Cloudform</span>
+		<span class="text-title">Set up CloudForm</span>
 	</div>
 
 	<ol class="mb-8 grid grid-cols-5 gap-2" aria-label="Setup steps">
@@ -75,11 +75,11 @@
 
 	<section class="card flex-1 p-5 sm:p-8">
 		{#if !data.info.home}
-			<EmptyState icon="lock" tone="warn" title="Set up from home" body="For safety, Cloudform can only be set up from a browser on the same network as this PC. Open this page on the PC itself, or on a device on your home Wi-Fi." />
+			<EmptyState icon="lock" tone="warn" title="Set up from home" body="For safety, CloudForm can only be set up from a browser on the same network as this PC. Open this page on the PC itself, or on a device on your home Wi-Fi." />
 		{:else if step === 0}
 			<h1 class="text-headline">Welcome</h1>
 			<p class="mt-2 text-muted">
-				Cloudform backs up your family's phones into folders on this PC, shows everything as one gallery, and makes share links for
+				CloudForm backs up your family's phones into folders on this PC, shows everything as one gallery, and makes share links for
 				friends. Setup takes about two minutes.
 			</p>
 			<form
@@ -91,7 +91,7 @@
 			>
 				<label class="block">
 					<span class="label">Name this server</span>
-					<input class="input" bind:value={serverName} maxlength="60" placeholder="Cloudform" />
+					<input class="input" bind:value={serverName} maxlength="60" placeholder="CloudForm" />
 					<span class="hint mt-1 block">Shown on the sign-in page, in the phone app and on share pages.</span>
 				</label>
 				<div class="flex justify-end"><button class="btn btn-primary">Get started <Icon name="chevron-right" size={18} /></button></div>
@@ -99,7 +99,7 @@
 		{:else if step === 1}
 			<h1 class="text-headline">Where are your photos?</h1>
 			<p class="mt-2 text-muted">
-				Add the folders that hold your photos and videos. Cloudform reads them in place; nothing is copied or moved.
+				Add the folders that hold your photos and videos. CloudForm reads them in place; nothing is copied or moved.
 			</p>
 			<ul class="mt-6 space-y-3">
 				{#each libraries as l, i (l.path)}
@@ -118,7 +118,7 @@
 										<span class="hint">
 											{l.writable
 												? 'Phones back up into it, and you can upload, rename and delete files here.'
-												: 'Cloudform only reads it: browse and share, never changes a file.'}
+												: 'CloudForm only reads it: browse and share, never changes a file.'}
 										</span>
 									</span>
 									<input type="checkbox" role="switch" class="switch" bind:checked={l.writable} aria-label="Writable" />
@@ -170,7 +170,7 @@
 		{:else if step === 3}
 			<h1 class="text-headline">Protect your account</h1>
 			<p class="mt-2 text-muted">
-				Every Cloudform account signs in with its password and a 6-digit code from an authenticator app on your phone, like Google
+				Every CloudForm account signs in with its password and a 6-digit code from an authenticator app on your phone, like Google
 				Authenticator.
 			</p>
 			<div class="mt-6">

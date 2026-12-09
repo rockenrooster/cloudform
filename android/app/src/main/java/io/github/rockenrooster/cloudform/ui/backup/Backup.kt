@@ -248,7 +248,7 @@ fun BackupStatusScreen() {
         mark?.let { m -> pace(p.bytesDone.toLong() - m.second, SystemClock.elapsedRealtime() - m.first, (p.bytesTotal.toLong() - p.bytesDone.toLong()).coerceAtLeast(0)) }
     }
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
-    // Android shows Cloudform only the photos picked under "Select photos": the way to allow them all
+    // Android shows CloudForm only the photos picked under "Select photos": the way to allow them all
     // (it asks again, with "Allow all"). Checked again whenever the screen comes back.
     var partial by remember { mutableStateOf(PhoneMedia.access(ctx) == MediaAccess.Partial) }
     val allowAll = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -298,7 +298,7 @@ fun BackupStatusScreen() {
             // Backups stall when Android stops the app: say so up here, with the way to fix it.
             if (!isBatteryExempt(ctx)) {
                 Callout(
-                    "Background use is limited for Cloudform, so new photos can wait until you open the app.",
+                    "Background use is limited for CloudForm, so new photos can wait until you open the app.",
                     Tone.Warning, title = "Android may stop backups", icon = Icons.Outlined.BatteryAlert, action = "Fix",
                 ) { nav.navigate(Routes.BATTERY) }
             }

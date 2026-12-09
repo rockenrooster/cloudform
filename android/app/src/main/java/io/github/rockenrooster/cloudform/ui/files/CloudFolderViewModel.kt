@@ -293,7 +293,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
             val refused = g.core.refusedDeletes(libraryId, list.map(::pathOf))
             when {
                 refused.isEmpty() -> then()
-                refused.size == list.size -> say("From a phone you can $what only what you added. Do the others in Cloudform in a browser.")
+                refused.size == list.size -> say("From a phone you can $what only what you added. Do the others in CloudForm in a browser.")
                 else -> say("${plural(refused.size, "of these isn't", "of these aren't")} yours: from a phone you can $what only what you added. Pick just yours, or use a browser.")
             }
         } catch (e: Exception) {
@@ -310,7 +310,7 @@ internal class CloudFolderViewModel(app: Application, val libraryId: Long, val d
         try {
             val refused = g.core.refusedDeletes(libraryId, list.map(::pathOf)).toSet()
             val ok = list.filter { pathOf(it) !in refused }
-            if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in Cloudform in a browser.")
+            if (ok.isEmpty()) say("From a phone you can delete only what you added. Delete the others in CloudForm in a browser.")
             else dialog = FolderDialog.Delete(ok)
         } catch (e: Exception) {
             say(e.plain())

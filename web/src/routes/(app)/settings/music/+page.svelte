@@ -81,7 +81,7 @@
 		try {
 			await api.addLibrary({ name: newName.trim(), path: newPath, writable: newWritable, music: true });
 			addOpen = false;
-			toast(`Added ${newName.trim()}. Cloudform is reading its files now.`);
+			toast(`Added ${newName.trim()}. CloudForm is reading its files now.`);
 			await invalidateAll();
 		} catch (err) {
 			report(err);
@@ -124,7 +124,7 @@
 	{#if m.enabled}
 		<h2 class="px-1 pt-3 text-title">Music folders</h2>
 		{#if !m.libraries.length}
-			<EmptyState icon="music" title="No music folders yet" body="Add the folder that holds your music. Nothing is copied or changed; Cloudform reads it where it is.">
+			<EmptyState icon="music" title="No music folders yet" body="Add the folder that holds your music. Nothing is copied or changed; CloudForm reads it where it is.">
 				<button type="button" class="btn btn-primary" onclick={openAdd}><Icon name="folder-plus" size={18} /> Add music folder</button>
 			</EmptyState>
 		{/if}
@@ -157,7 +157,7 @@
 						<span class="hint">
 							{l.writable
 								? 'After its owner confirms on the phone: new music lands here, and deleted music goes to the Trash.'
-								: 'Read-only: phones only copy from it. Cloudform never changes a file here.'}
+								: 'Read-only: phones only copy from it. CloudForm never changes a file here.'}
 						</span>
 					</span>
 					<input type="checkbox" role="switch" class="switch" checked={l.writable} onchange={(e) => setWritable(l, e.currentTarget.checked)} />

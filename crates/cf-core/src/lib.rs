@@ -1,4 +1,4 @@
-//! Cloudform phone engine. The same code backs the Android app (through cf-ffi) and cf-cli,
+//! CloudForm phone engine. The same code backs the Android app (through cf-ffi) and cf-cli,
 //! so the backup engine can be tested on a PC before it runs on a phone.
 
 pub mod backup;

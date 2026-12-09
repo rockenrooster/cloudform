@@ -600,7 +600,7 @@ async fn move_item(
     Ok(new_rel)
 }
 
-/// Keeps the ledger and hash cache pointing at files after Cloudform moves them. Every move calls
+/// Keeps the ledger and hash cache pointing at files after CloudForm moves them. Every move calls
 /// this first. Nothing was at `to` before (moves never replace), so records still kept there
 /// belong to a file that's gone: they go, so whoever added that file can't delete this one.
 pub async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> anyhow::Result<()> {
@@ -753,7 +753,7 @@ async fn own_curated(app: &Arc<App>, caller: &Caller, n: i64, shared: bool) -> A
         Some((owner, _)) if owner == caller.user.id => Ok(()),
         Some((_, true)) if shared => Ok(()),
         _ => Err(AppError::forbidden(
-            "From a phone you can change only albums you made, or ones their owner lets you change. Change this one in Cloudform in a browser.",
+            "From a phone you can change only albums you made, or ones their owner lets you change. Change this one in CloudForm in a browser.",
         )),
     }
 }
@@ -809,7 +809,7 @@ async fn patch(
             // Renaming a folder album renames the folder on disk: that waits for a browser.
             if caller.is_device() {
                 return Err(AppError::forbidden(
-                    "Rename folder albums in Cloudform in a browser.",
+                    "Rename folder albums in CloudForm in a browser.",
                 ));
             }
             let lib = writable_lib(&app, lib_id).await?;
@@ -990,7 +990,7 @@ async fn remove(State(app): S, caller: Caller, Path(id): Path<String>) -> ApiRes
             // Dissolving moves the photos back to their year folders on disk: that waits for a browser.
             if caller.is_device() {
                 return Err(AppError::forbidden(
-                    "Delete folder albums in Cloudform in a browser.",
+                    "Delete folder albums in CloudForm in a browser.",
                 ));
             }
             dissolve_folder(&app, &caller, lib, &dir).await?;

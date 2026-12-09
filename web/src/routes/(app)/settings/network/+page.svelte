@@ -24,7 +24,7 @@
 		<Field label="Server name" hint="Shown on the sign-in page, share pages and in the phone app." for="name">
 			<input id="name" class="input" bind:value={f.draft.server_name} maxlength="60" />
 		</Field>
-		<Field label="Public address" hint="The https:// address people use from outside. Share links and pairing QR codes use it. Empty uses this PC's own address (or Cloudform's HTTPS domain, below)." for="url">
+		<Field label="Public address" hint="The https:// address people use from outside. Share links and pairing QR codes use it. Empty uses this PC's own address (or CloudForm's HTTPS domain, below)." for="url">
 			<input
 				id="url"
 				class="input font-code"
@@ -41,11 +41,11 @@
 		<Field
 			label="Who handles the HTTPS certificate"
 			hint={https.provider === 'reverse_proxy'
-				? 'Your reverse proxy (Nginx Proxy Manager, Caddy, Traefik…) holds the certificate and passes requests to Cloudform.'
-				: "Cloudform gets a free Let's Encrypt certificate and renews it. Forward port 443 to this PC."}
+				? 'Your reverse proxy (Nginx Proxy Manager, Caddy, Traefik…) holds the certificate and passes requests to CloudForm.'
+				: "CloudForm gets a free Let's Encrypt certificate and renews it. Forward port 443 to this PC."}
 		>
 			<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Who handles the HTTPS certificate">
-				{#each [['reverse_proxy', 'My reverse proxy'], ['cloudform', 'Cloudform']] as [v, label] (v)}
+				{#each [['reverse_proxy', 'My reverse proxy'], ['cloudform', 'CloudForm']] as [v, label] (v)}
 					<button type="button" class="chip" role="radio" aria-checked={https.provider === v} onclick={() => (https.provider = v as HttpsProvider)}>{label}</button>
 				{/each}
 			</div>
@@ -53,7 +53,7 @@
 		{#if https.provider === 'reverse_proxy'}
 			<Field
 				label="Trusted proxies"
-				hint="Your reverse proxy's address, one per line. Only these may tell Cloudform a visitor's real address. Allow 8 MB request bodies and long timeouts in the proxy."
+				hint="Your reverse proxy's address, one per line. Only these may tell CloudForm a visitor's real address. Allow 8 MB request bodies and long timeouts in the proxy."
 				for="proxies"
 			>
 				<textarea

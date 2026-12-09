@@ -16,7 +16,7 @@ use ed25519_dalek::Signer;
 #[command(
     name = "cf-cli",
     version,
-    about = "Cloudform test client and release tool"
+    about = "CloudForm test client and release tool"
 )]
 struct Cli {
     /// Folder holding this client's pairing and local database.

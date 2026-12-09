@@ -66,7 +66,7 @@
 	<EmptyState
 		icon="trash"
 		title="Trash is empty"
-		body="Files you delete in Cloudform wait here, on their own drive, so you can restore them. Each is removed for good when its time runs out."
+		body="Files you delete in CloudForm wait here, on their own drive, so you can restore them. Each is removed for good when its time runs out."
 	/>
 {:else}
 	<p class="hint px-4 pt-3 sm:px-6">Deleted files wait here on their own drive. Restore puts them back where they were.</p>

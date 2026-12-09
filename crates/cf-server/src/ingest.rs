@@ -137,7 +137,7 @@ pub(crate) async fn device_dest(app: &Arc<App>, device_id: i64) -> ApiResult<Dev
                 return Err(AppError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     codes::READ_ONLY,
-                    format!("Backups are paused: this phone's folder, \"{}\", belongs to a group this account isn't in. An admin can choose your group's folder in Cloudform's Settings → Groups.", l.name),
+                    format!("Backups are paused: this phone's folder, \"{}\", belongs to a group this account isn't in. An admin can choose your group's folder in CloudForm's Settings → Groups.", l.name),
                 )
                 .into());
             }
@@ -316,7 +316,7 @@ fn find_existing(
     if mine.is_some() {
         return Ok(mine);
     }
-    // The photo as the phone has it, and every version Cloudform made of it (turned).
+    // The photo as the phone has it, and every version CloudForm made of it (turned).
     let versions = app
         .state
         .read_blocking(|c| crate::edit::versions(c, hash))?;
@@ -1105,7 +1105,7 @@ async fn place(
     if let Some(hash) = hash {
         let (app2, lib2, dir2) = (app.clone(), lib.clone(), dest_dir.clone());
         let h2 = hash.to_string();
-        // This photo and the versions Cloudform made of it (turned, maybe another size).
+        // This photo and the versions CloudForm made of it (turned, maybe another size).
         let want = app
             .state
             .read(move |c| crate::edit::versions(c, &h2))
@@ -1140,7 +1140,7 @@ async fn place(
             return Ok((CommitStatus::Duplicate, rel));
         }
     }
-    // An encrypted group's folder gets the file sealed (its plaintext only sat in Cloudform's
+    // An encrypted group's folder gets the file sealed (its plaintext only sat in CloudForm's
     // own tmp folder while it arrived). Locked: the phone tries again later.
     let key = crate::private::upload_key(app, lib.id).await?;
     let tmp2 = tmp.to_path_buf();
@@ -1208,7 +1208,7 @@ pub async fn verify(
         let mut ok = vec![];
         for it in req.items {
             let hash = it.hash.to_ascii_lowercase();
-            // The photo as the phone has it, or a version Cloudform made of it (turned).
+            // The photo as the phone has it, or a version CloudForm made of it (turned).
             let versions = app2
                 .state
                 .read_blocking(|c| crate::edit::versions(c, &hash))?;
@@ -1302,7 +1302,7 @@ pub async fn self_check(app: &Arc<App>) -> anyhow::Result<SelfCheckResult> {
                 // An encrypted group that's locked: checked another time.
                 Err(e) if crate::crypto::is_locked(&e) => res.checked -= 1,
                 Ok(h) if h == hash => {}
-                // Turned in Cloudform.
+                // Turned in CloudForm.
                 Ok(h) if app2
                     .state
                     .read_blocking(|c| crate::edit::same_photo(c, &hash, &h))
@@ -1408,7 +1408,7 @@ pub async fn restore_dates(app: &Arc<App>) -> anyhow::Result<usize> {
     let rows: Vec<Row> = app
         .state
         .read(|c| {
-            // The ledger follows moves Cloudform makes (albums), so it knows where the photo is now.
+            // The ledger follows moves CloudForm makes (albums), so it knows where the photo is now.
             let mut st = c.prepare(
                 "SELECT COALESCE(l.library_id, u.library_id), COALESCE(l.rel_path, u.result_path), u.size, u.modified_at,
                         u.created_at, u.committed_at

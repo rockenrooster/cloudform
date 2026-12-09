@@ -50,14 +50,14 @@
 	}
 
 	async function rename(l: LibraryInfo) {
-		const name = await promptDialog({ title: 'Rename library', input: { label: 'Name', value: l.name, hint: 'Only the name in Cloudform changes; the folder on the PC keeps its name.' }, confirm: 'Rename' });
+		const name = await promptDialog({ title: 'Rename library', input: { label: 'Name', value: l.name, hint: 'Only the name in CloudForm changes; the folder on the PC keeps its name.' }, confirm: 'Rename' });
 		if (name && name !== l.name) act(() => api.patchLibrary(l.id, { name }), 'Renamed');
 	}
 
 	async function remove(l: LibraryInfo) {
 		const ok = await confirmDialog({
 			title: `Remove ${l.name}?`,
-			body: 'Cloudform stops showing it and phones stop backing up into it. The folder and every file in it stay exactly as they are.',
+			body: 'CloudForm stops showing it and phones stop backing up into it. The folder and every file in it stay exactly as they are.',
 			confirm: 'Remove library',
 			danger: true
 		});
@@ -70,7 +70,7 @@
 		try {
 			await api.addLibrary({ name: newName.trim(), path: newPath, writable: newWritable, files: newFiles });
 			addOpen = false;
-			toast(newFiles ? `Added ${newName.trim()}. It's in Files now.` : `Added ${newName.trim()}. Cloudform is scanning it now.`);
+			toast(newFiles ? `Added ${newName.trim()}. It's in Files now.` : `Added ${newName.trim()}. CloudForm is scanning it now.`);
 			await invalidateAll();
 		} catch (err) {
 			report(err);
@@ -80,7 +80,7 @@
 	}
 </script>
 
-<PageHeader title="Libraries" subtitle="Folders on this PC that Cloudform reads" back="/settings">
+<PageHeader title="Libraries" subtitle="Folders on this PC that CloudForm reads" back="/settings">
 	<button
 		type="button"
 		class="btn btn-primary"
@@ -94,7 +94,7 @@
 
 <div class="mx-auto max-w-3xl space-y-3 px-3 py-4 sm:px-5">
 	{#if !data.libraries.length}
-		<EmptyState icon="hard-drive" title="No library folders" body="Add the folders that hold your photos and files. Nothing is copied; Cloudform reads them where they are." />
+		<EmptyState icon="hard-drive" title="No library folders" body="Add the folders that hold your photos and files. Nothing is copied; CloudForm reads them where they are." />
 	{/if}
 	{#each data.libraries as l (l.id)}
 		<section class="card p-4">
@@ -158,7 +158,7 @@
 							? l.kind === 'files'
 								? 'Uploads, renames, moves and deletes (to Trash) work here.'
 								: 'Phones back up into it; uploads, renames and deletes (to Trash) work here.'
-							: 'Read-only: browse and share only. Cloudform never changes a file here.'}
+							: 'Read-only: browse and share only. CloudForm never changes a file here.'}
 					</span>
 				</span>
 				<input type="checkbox" role="switch" class="switch" checked={l.writable} onchange={(e) => setWritable(l, e.currentTarget.checked)} />
@@ -168,7 +168,7 @@
 
 	<section class="card divide-y divide-outline px-5">
 		<h2 class="pt-5 pb-1 text-title">Scanning and albums</h2>
-		<Field label="Nightly rescan" hint="Catches changes made while Cloudform was stopped. Changes in Explorer show up right away anyway." for="rescan">
+		<Field label="Nightly rescan" hint="Catches changes made while CloudForm was stopped. Changes in Explorer show up right away anyway." for="rescan">
 			<select id="rescan" class="input" bind:value={f.draft.rescan_hour}>
 				{#each hours as h (h.value)}<option value={h.value}>{h.label}</option>{/each}
 			</select>
@@ -217,7 +217,7 @@
 						? newFiles
 							? 'Files can be uploaded, renamed, moved and deleted.'
 							: 'Phones can back up here, and files can be uploaded, renamed and deleted.'
-						: 'Read-only: Cloudform only reads it.'}</span
+						: 'Read-only: CloudForm only reads it.'}</span
 				>
 			</span>
 			<input type="checkbox" role="switch" class="switch" bind:checked={newWritable} />

@@ -341,7 +341,7 @@ pub fn served_type(path: &Path) -> (String, bool) {
     }
 }
 
-/// A file shown in a tab never runs as one of Cloudform's pages: no scripts, no forms, its own
+/// A file shown in a tab never runs as one of CloudForm's pages: no scripts, no forms, its own
 /// origin. PDFs are left out (browsers won't show a PDF in a sandbox); their viewers don't run a
 /// document's scripts with the site's rights.
 fn sandbox(h: &mut HeaderMap, mime: &str) {

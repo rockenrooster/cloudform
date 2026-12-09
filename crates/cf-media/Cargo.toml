@@ -1,6 +1,6 @@
 [package]
 name = "cf-media"
-description = "Cloudform media pipeline: metadata, thumbnails, thumbhash, GPS stripping, isolated worker pool"
+description = "CloudForm media pipeline: metadata, thumbnails, thumbhash, GPS stripping, isolated worker pool"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

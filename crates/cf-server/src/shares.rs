@@ -1367,7 +1367,7 @@ pub(crate) fn zip_response(
         .map_err(|e| AppError::internal(e.to_string()))
 }
 
-/// `p` after Cloudform moved `from` to `to` (a file or folder in the same library), if `p` is it
+/// `p` after CloudForm moved `from` to `to` (a file or folder in the same library), if `p` is it
 /// or inside it.
 fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
     if p == from {
@@ -1377,7 +1377,7 @@ fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
     Some(format!("{to}/{rest}"))
 }
 
-/// Links to a folder or file follow it when it's renamed or moved in Cloudform.
+/// Links to a folder or file follow it when it's renamed or moved in CloudForm.
 pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> ApiResult<()> {
     let (from, to) = (from.to_string(), to.to_string());
     if from.is_empty() || from == to {

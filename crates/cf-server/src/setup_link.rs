@@ -32,7 +32,7 @@ fn gone() -> AppError {
     AppError::new(
         StatusCode::UNAUTHORIZED,
         codes::EXPIRED,
-        "This setup link expired or was already used. Ask whoever runs Cloudform for a new one.",
+        "This setup link expired or was already used. Ask whoever runs CloudForm for a new one.",
     )
 }
 

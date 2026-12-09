@@ -5,7 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 /**
  * The app's words for the PC, by who holds the phone. Everyone reads "Cloud" for where files are
  * kept. Only an admin, who looks after the computer, reads "your PC" for the computer itself (is it
- * on, its drives, "open Cloudform on…"); everyone else reads "Cloud" there too.
+ * on, its drives, "open CloudForm on…"); everyone else reads "Cloud" there too.
  */
 data class Words(val admin: Boolean) {
     /** Where files are kept: "Cloud", for everyone. */

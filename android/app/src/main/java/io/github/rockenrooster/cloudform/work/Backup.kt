@@ -224,9 +224,9 @@ class BackupRunner(private val g: Graph) {
         val s = g.settings
         val failed = queue.value?.failed ?: 0uL
         return when {
-            PhoneMedia.access(g.app) == MediaAccess.None -> "Cloudform can't see your photos. Allow Photos and videos in Settings." to true
+            PhoneMedia.access(g.app) == MediaAccess.None -> "CloudForm can't see your photos. Allow Photos and videos in Settings." to true
             PhoneMedia.access(g.app) == MediaAccess.Partial ->
-                "Android lets Cloudform see only the photos you picked, so new ones don't back up. Allow all photos and videos on the Backup screen." to true
+                "Android lets CloudForm see only the photos you picked, so new ones don't back up. Allow all photos and videos on the Backup screen." to true
             s.buckets.isEmpty() && !s.autoFolders -> "No phone folders are chosen, so nothing backs up. Choose them under Phone folders." to true
             s.buckets.isEmpty() -> "There are no photos on this phone yet. New ones back up on their own." to false
             s.pausedReason.isNotEmpty() -> "${Words.current.pcStart} has paused backups. ${s.pausedReason}" to true
@@ -606,8 +606,8 @@ object Notifications {
         NotificationCompat.Builder(ctx, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_photo)
             .setContentTitle("Backups have stalled")
-            .setContentText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background.")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Nothing has backed up for 3 days. Your phone may be stopping Cloudform in the background. Tap to check the battery settings."))
+            .setContentText("Nothing has backed up for 3 days. Your phone may be stopping CloudForm in the background.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Nothing has backed up for 3 days. Your phone may be stopping CloudForm in the background. Tap to check the battery settings."))
             .setContentIntent(openApp(ctx, "battery"))
             .setAutoCancel(true)
             .build(),
@@ -618,8 +618,8 @@ object Notifications {
         NotificationCompat.Builder(ctx, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_photo)
             .setContentTitle("New photos aren't backing up")
-            .setContentText("Android lets Cloudform see only the photos you picked.")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Android lets Cloudform see only the photos you picked, so new photos don't back up. Tap to allow all photos and videos."))
+            .setContentText("Android lets CloudForm see only the photos you picked.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Android lets CloudForm see only the photos you picked, so new photos don't back up. Tap to allow all photos and videos."))
             .setContentIntent(openApp(ctx, "backup"))
             .setAutoCancel(true)
             .build(),

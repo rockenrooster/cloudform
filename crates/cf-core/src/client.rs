@@ -1,4 +1,4 @@
-//! Typed HTTP client for the Cloudform API.
+//! Typed HTTP client for the CloudForm API.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -162,7 +162,7 @@ impl Client {
         let ours = match resp.json::<HomeProof>().await {
             Ok(p) => blake3::Hash::from_hex(p.proof.as_bytes())
                 .is_ok_and(|h| h == home_proof::answer(&key, &nonce)),
-            Err(_) => false, // refused, or not Cloudform at all
+            Err(_) => false, // refused, or not CloudForm at all
         };
         if ours {
             self.checked
@@ -313,7 +313,7 @@ impl Client {
         }
         Err(last.unwrap_or_else(|| {
             CoreError::Network(if strangers > 0 {
-                "Cloudform can't be reached from this network.".into()
+                "CloudForm can't be reached from this network.".into()
             } else {
                 "no server address".into()
             })
@@ -841,16 +841,16 @@ const WHERE_PAIRING_LINKS_ARE: &str = "In the web app, open Settings → Devices
 pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
     let not_pairing = |what: &str| CoreError::Other(format!("{what} {WHERE_PAIRING_LINKS_ARE}"));
     let u =
-        Url::parse(link.trim()).map_err(|_| not_pairing("That isn't a Cloudform pairing link."))?;
+        Url::parse(link.trim()).map_err(|_| not_pairing("That isn't a CloudForm pairing link."))?;
     match u.scheme() {
         "cloudform" => {}
         "http" | "https" => return parse_pair_page(&u),
         "trueform" => {
             return Err(not_pairing(
-                "That code is for TrueForm, the music app, not Cloudform.",
+                "That code is for TrueForm, the music app, not CloudForm.",
             ));
         }
-        _ => return Err(not_pairing("That isn't a Cloudform pairing link.")),
+        _ => return Err(not_pairing("That isn't a CloudForm pairing link.")),
     }
     let mut server = None;
     let mut code = None;
@@ -893,7 +893,7 @@ fn parse_pair_page(u: &Url) -> Result<(String, String)> {
         Some("pair") => CoreError::Other(
             "That pairing link has no code in it. Copy the whole link from the web app.".into(),
         ),
-        _ => not_pairing("That isn't a Cloudform pairing link."),
+        _ => not_pairing("That isn't a CloudForm pairing link."),
     })
 }
 

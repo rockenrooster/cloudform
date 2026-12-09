@@ -1,4 +1,4 @@
-# Cloudform HTTP API (v1)
+# CloudForm HTTP API (v1)
 
 Types are defined in `crates/cf-proto/src/lib.rs` (the source of truth). All JSON is snake_case,
 timestamps are milliseconds since the Unix epoch (UTC), errors are `ApiError { error, message, detail? }`.
@@ -121,7 +121,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | PATCH | `/api/v1/devices/{id}` | W | `DevicePatch` → `DeviceInfo` |
 | DELETE | `/api/v1/devices/{id}` | W | → 204 (revokes the token) |
 | GET | `/api/v1/device/me` | D | → `DeviceStatus` (heartbeat: updates last seen; `admin` when its account is one) |
-| GET | `/api/v1/device/server-update` | D | → `UpdateStatus` (an admin's phone: Cloudform on the PC and its update) |
+| GET | `/api/v1/device/server-update` | D | → `UpdateStatus` (an admin's phone: CloudForm on the PC and its update) |
 | GET | `/api/v1/device/storage` | D | → `CacheUsage` (an admin's phone: the PC's cache folder) |
 | POST | `/api/v1/device/server-update/check` | D | → `UpdateStatus` (looks for a newer release now) |
 | POST | `/api/v1/device/server-update/install` | D | → `UpdateStatus` (installs the newest signed release now; the server restarts into it, and rolls back by itself if it fails) |
@@ -212,7 +212,7 @@ folder. Who added a file follows it through renames and moves.
 | GET | `/api/v1/files?library_id=&path=` | → `FileListing` |
 | GET | `/api/v1/files/download?library_id=&path=&inline=1` | → file: an attachment, or with `inline=1` shown in the tab when that's safe (pictures but not SVG, video, audio, PDF; text kinds as `text/plain`), sandboxed by its Content-Security-Policy except PDFs |
 | GET | `/api/v1/files/thumb?library_id=&path=&size=&v=` | → image of a photo or video anywhere in a library (Files libraries aren't scanned): made on first request, cached by path, size and time; `v` is the file's time so a changed file gets a new URL |
-| GET | `/api/v1/files/zip?library_id=&path=&names=` | → a zip of the folder `path`, or of the `names` in it (one a line); subfolders included, Cloudform's own folder never |
+| GET | `/api/v1/files/zip?library_id=&path=&names=` | → a zip of the folder `path`, or of the `names` in it (one a line); subfolders included, CloudForm's own folder never |
 | POST | `/api/v1/files/mkdir` | `MkdirRequest` → 204 |
 | POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
 | POST | `/api/v1/files/move` | `MoveRequest` → 204 |
@@ -289,7 +289,7 @@ Errors that pause one library: 503 `library_offline`, 507 `disk_full` (uploads).
 | `/app` | Landing page with a big download button (first install) |
 | `/app/cloudform.apk` | The APK this server carries |
 | `/api/v1/app/latest` | `AppRelease` (P) |
-| `/pair/{code}` | What a pairing link opens on the phone: an Open Cloudform button (an `intent://` link to `cloudform://pair?...`, falling back to this page with `?missing=1` when the app isn't installed), the app's download, and the address and code to type. The code isn't checked or used here. |
+| `/pair/{code}` | What a pairing link opens on the phone: an Open CloudForm button (an `intent://` link to `cloudform://pair?...`, falling back to this page with `?missing=1` when the app isn't installed), the app's download, and the address and code to type. The code isn't checked or used here. |
 
 ## Web app routing
 

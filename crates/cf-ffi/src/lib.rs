@@ -227,7 +227,7 @@ pub struct DeviceState {
     pub app_update: Option<AppUpdate>,
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
-    /// This phone's account is an admin: it may update Cloudform on the PC.
+    /// This phone's account is an admin: it may update CloudForm on the PC.
     pub admin: bool,
     /// The server's other addresses (store them for the next `set_session`).
     pub alt_urls: Vec<String>,
@@ -274,7 +274,7 @@ impl From<p::CacheUsage> for PcCache {
     }
 }
 
-/// Cloudform on the PC, as an admin's phone sees it.
+/// CloudForm on the PC, as an admin's phone sees it.
 #[derive(uniffi::Record)]
 pub struct ServerUpdate {
     /// The version running now.
@@ -1328,17 +1328,17 @@ impl CloudformCore {
         Ok(self.core.client()?.cache_usage().await?.into())
     }
 
-    /// Cloudform on the PC: its version and any update (admins only).
+    /// CloudForm on the PC: its version and any update (admins only).
     pub async fn server_update(&self) -> R<ServerUpdate> {
         Ok(self.core.client()?.server_update().await?.into())
     }
 
-    /// Looks for a newer Cloudform for the PC now (admins only).
+    /// Looks for a newer CloudForm for the PC now (admins only).
     pub async fn server_update_check(&self) -> R<ServerUpdate> {
         Ok(self.core.client()?.server_update_check().await?.into())
     }
 
-    /// Installs the newest Cloudform on the PC now; it restarts in a moment (admins only).
+    /// Installs the newest CloudForm on the PC now; it restarts in a moment (admins only).
     pub async fn server_update_install(&self) -> R<ServerUpdate> {
         Ok(self.core.client()?.server_update_install().await?.into())
     }

@@ -1,4 +1,4 @@
-//! Wire types for the Cloudform HTTP API (`/api/v1`).
+//! Wire types for the CloudForm HTTP API (`/api/v1`).
 //!
 //! Conventions:
 //! - JSON field names are snake_case.
@@ -687,7 +687,7 @@ pub struct DeviceStatus {
     /// The backup destination is reachable and has room.
     pub backup_ready: bool,
     pub backup_blocked_reason: Option<String>,
-    /// This phone's account is an admin: it may update Cloudform on the PC
+    /// This phone's account is an admin: it may update CloudForm on the PC
     /// (`/api/v1/device/server-update`).
     #[serde(default)]
     pub admin: bool,
@@ -1068,11 +1068,11 @@ pub struct ImmichAlbumResult {
     pub name: String,
     /// Photos and videos in the Immich album.
     pub total: u64,
-    /// Of those, found in Cloudform's libraries.
+    /// Of those, found in CloudForm's libraries.
     pub matched: u64,
     /// File names of some that weren't found (at most 20).
     pub missing: Vec<String>,
-    /// The Cloudform album they're in; `None` on a dry run or when none were found.
+    /// The CloudForm album they're in; `None` on a dry run or when none were found.
     pub album_id: Option<String>,
     /// The album was there already (an earlier import): it only gained the photos it lacked.
     pub existing: bool,
@@ -1351,7 +1351,7 @@ pub struct ThumbSettings {
     pub quality: u8,
     pub preview_cap_gb: u32,
     /// Folder for thumbnails, previews and the metadata index (best on an SSD); empty means
-    /// `cache` in Cloudform's data folder. Takes effect after a restart; the cache rebuilds there.
+    /// `cache` in CloudForm's data folder. Takes effect after a restart; the cache rebuilds there.
     pub cache_dir: Option<String>,
 }
 
@@ -1463,10 +1463,10 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HttpsProvider {
-    /// A reverse proxy in front of Cloudform (the usual setup); Cloudform itself speaks HTTP.
+    /// A reverse proxy in front of CloudForm (the usual setup); CloudForm itself speaks HTTP.
     #[default]
     ReverseProxy,
-    /// Cloudform gets and renews a Let's Encrypt certificate and serves HTTPS itself.
+    /// CloudForm gets and renews a Let's Encrypt certificate and serves HTTPS itself.
     Cloudform,
 }
 
@@ -1474,11 +1474,11 @@ pub enum HttpsProvider {
 #[serde(default)]
 pub struct HttpsSettings {
     pub provider: HttpsProvider,
-    /// With `Cloudform`: the host name whose DNS points at this PC's public address.
+    /// With `CloudForm`: the host name whose DNS points at this PC's public address.
     pub domain: String,
     /// Optional contact address for the certificate authority.
     pub email: String,
-    /// Port Cloudform's HTTPS listens on; outside, port 443 must reach it.
+    /// Port CloudForm's HTTPS listens on; outside, port 443 must reach it.
     pub port: u16,
     /// ACME directory URL; Let's Encrypt when empty (set the staging URL to test).
     pub acme_directory: Option<String>,
@@ -1499,7 +1499,7 @@ impl Default for HttpsSettings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            server_name: "Cloudform".into(),
+            server_name: "CloudForm".into(),
             public_url: None,
             home_networks: vec![
                 "127.0.0.0/8".into(),

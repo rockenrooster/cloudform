@@ -11,7 +11,7 @@
 	}: { title: string; subtitle?: string; back?: string; children?: Snippet; below?: Snippet } = $props();
 </script>
 
-<svelte:head><title>{title} · Cloudform</title></svelte:head>
+<svelte:head><title>{title} · CloudForm</title></svelte:head>
 
 <header class="sticky top-0 z-20 border-b border-outline/60 bg-bg/90 backdrop-blur-md">
 	<div class="flex min-h-14 items-center gap-2 px-3 sm:px-5">

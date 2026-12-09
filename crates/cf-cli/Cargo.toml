@@ -1,6 +1,6 @@
 [package]
 name = "cf-cli"
-description = "Cloudform test client (same backup engine as the phone) and release tooling"
+description = "CloudForm test client (same backup engine as the phone) and release tooling"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -106,7 +106,7 @@
 		<span class="grid size-11 shrink-0 place-items-center rounded-lg bg-surface3"><Icon name="shield" /></span>
 		<div class="min-w-0 flex-1 basis-60">
 			<h2 class="font-semibold">Backup check</h2>
-			<p class="hint">Every night Cloudform re-reads a sample of backed-up files and compares them with what the phones sent.</p>
+			<p class="hint">Every night CloudForm re-reads a sample of backed-up files and compares them with what the phones sent.</p>
 		</div>
 		<button type="button" class="btn" disabled={checking} onclick={checkBackups}>
 			{#if checking}<span class="spinner"></span> Checking…{:else}<Icon name="refresh" size={16} /> Check now{/if}

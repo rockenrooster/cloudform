@@ -59,7 +59,7 @@ fun headlineOf(f: BackupFacts, w: Words): BackupHeadline {
     val u = f.upload
     return when {
         !f.seesPhotos -> BackupHeadline(
-            BackupHeadline.Icon.NoAccess, "Cloudform can't see your photos",
+            BackupHeadline.Icon.NoAccess, "CloudForm can't see your photos",
             "Allow Photos and videos in Settings so backups can run.", BackupHeadline.Tone.Problem,
         )
         u != null -> BackupHeadline(
@@ -80,13 +80,13 @@ fun headlineOf(f: BackupFacts, w: Words): BackupHeadline {
         f.running -> BackupHeadline(BackupHeadline.Icon.Syncing, "Checking for new photos", "Looking through your chosen folders.", BackupHeadline.Tone.Busy)
         f.partial -> BackupHeadline(
             BackupHeadline.Icon.NoAccess, "Only photos you picked back up",
-            "Android lets Cloudform see only the photos you chose, so new ones don't back up. Allow all photos and videos.",
+            "Android lets CloudForm see only the photos you chose, so new ones don't back up. Allow all photos and videos.",
             BackupHeadline.Tone.Problem,
         )
         f.pausedReason.isNotEmpty() -> BackupHeadline(BackupHeadline.Icon.Paused, "Paused by ${w.pc}", f.pausedReason, BackupHeadline.Tone.Problem)
         f.sinceRun > STALL_MS -> BackupHeadline(
             BackupHeadline.Icon.Battery, "Backups have stalled",
-            "Cloudform hasn't been able to run for ${f.sinceRun / DAY} days. Check the battery settings.", BackupHeadline.Tone.Problem,
+            "CloudForm hasn't been able to run for ${f.sinceRun / DAY} days. Check the battery settings.", BackupHeadline.Tone.Problem,
         )
         f.noFolders && !f.autoFolders -> BackupHeadline(
             BackupHeadline.Icon.Folder, "No phone folders chosen", "Nothing on this phone backs up until you choose folders.", BackupHeadline.Tone.Problem,
@@ -99,7 +99,7 @@ fun headlineOf(f: BackupFacts, w: Words): BackupHeadline {
         )
         f.pending > 0 && f.lastRunError.isNotEmpty() -> BackupHeadline(
             BackupHeadline.Icon.Offline, "Couldn't back up",
-            "${grouped(f.pending)} waiting. ${f.lastRunError} Cloudform tries again by itself.", BackupHeadline.Tone.Problem,
+            "${grouped(f.pending)} waiting. ${f.lastRunError} CloudForm tries again by itself.", BackupHeadline.Tone.Problem,
         )
         f.pending > 0 -> BackupHeadline(
             BackupHeadline.Icon.Upload, "${grouped(f.pending)} waiting to back up", "$size. Starts shortly, or tap Back up now.", BackupHeadline.Tone.Waiting,

@@ -24,7 +24,7 @@ class HeadlineTest {
         assertEquals(BackupHeadline.Tone.Good, h.tone)
     }
 
-    @Test fun cantSeePhotos() = assertEquals("Cloudform can't see your photos", title(ok.copy(seesPhotos = false, running = true)))
+    @Test fun cantSeePhotos() = assertEquals("CloudForm can't see your photos", title(ok.copy(seesPhotos = false, running = true)))
 
     @Test fun uploading() {
         val h = headlineOf(ok.copy(upload = Upload(3, 10, 50, 100, hashing = false, checking = false, current = "IMG_1.jpg")), admin)

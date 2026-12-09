@@ -145,15 +145,15 @@ fun ShareSheet(uids: List<String>, albumId: String?, single: MediaItem?, onDismi
                 if (homeOnly(made.url)) {
                     Text(
                         "This link works only on your home network, and phones ask for \"nearby devices\" access to open it. " +
-                            if (Words.current.admin) "Set your Public address in Cloudform on your PC (Settings → Network) so links work anywhere."
-                            else "Ask the person who runs Cloudform to set a Public address so links work anywhere.",
+                            if (Words.current.admin) "Set your Public address in CloudForm on your PC (Settings → Network) so links work anywhere."
+                            else "Ask the person who runs CloudForm to set a Public address so links work anywhere.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     FilledTonalButton(onClick = {
-                        scope.launch { clipboard.setClipEntry(ClipData.newPlainText("Cloudform link", made.url).toClipEntry()) }
+                        scope.launch { clipboard.setClipEntry(ClipData.newPlainText("CloudForm link", made.url).toClipEntry()) }
                         copied = true
                     }) {
                         Icon(Icons.Outlined.ContentCopy, null)
