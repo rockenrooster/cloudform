@@ -47,7 +47,7 @@ export interface ServerInfo {
 	/** True when the caller is on the home network or VPN. */
 	home: boolean;
 	min_app_version_code: number;
-	/** Music sync for Trueform phones is on (Settings → Music sync). */
+	/** Music sync for TrueForm phones is on (Settings → Music sync). */
 	music_sync?: boolean;
 }
 
@@ -118,7 +118,7 @@ export interface NewLibrary {
 	/** Absolute folder path on the PC. */
 	path: string;
 	writable: boolean;
-	/** A music library for Trueform phones: never shown in Photos. */
+	/** A music library for TrueForm phones: never shown in Photos. */
 	music?: boolean;
 	/** A Files library: any files, never scanned into Photos, never a backup destination. */
 	files?: boolean;
@@ -376,9 +376,9 @@ export interface GroupPatch {
 export interface PairCode {
 	code: string;
 	expires_at: number;
-	/** The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for Trueform). */
+	/** The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for TrueForm). */
 	pair_url: string;
-	/** The link to send to a phone, `<server_url>/pair/<code>`; the QR code holds it too. Empty for Trueform. */
+	/** The link to send to a phone, `<server_url>/pair/<code>`; the QR code holds it too. Empty for TrueForm. */
 	web_url: string;
 	server_url: string;
 	qr_svg: string;
@@ -877,7 +877,7 @@ export interface Settings {
 	rescan_hour: number;
 	albums_move_by_default: boolean;
 	https: HttpsSettings;
-	/** Music sync for Trueform phones. */
+	/** Music sync for TrueForm phones. */
 	music_sync: boolean;
 }
 

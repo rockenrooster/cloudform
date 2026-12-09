@@ -14,7 +14,7 @@ pub const INTERNAL: &str = ".cloudform";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Photos,
-    /// Music for Trueform phones (music.rs).
+    /// Music for TrueForm phones (music.rs).
     Music,
     /// Any files, browsed in Files; never in Photos, never a backup destination.
     Files,

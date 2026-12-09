@@ -2169,12 +2169,12 @@ fn pair_code_text() -> String {
 
 #[derive(Deserialize)]
 struct PairCodeQ {
-    /// `trueform`: a code for Trueform's music sync; otherwise Cloudform's app.
+    /// `trueform`: a code for TrueForm's music sync; otherwise Cloudform's app.
     #[serde(default)]
     app: Option<String>,
 }
 
-/// Where Trueform's app comes from (Cloudform carries only its own).
+/// Where TrueForm's app comes from (Cloudform carries only its own).
 const TRUEFORM_APP_URL: &str = "https://github.com/rockenrooster/trueform/releases/latest";
 
 async fn pair_code(
@@ -2254,7 +2254,7 @@ async fn new_pair_code(
     );
     // Cloudform's QR code holds the page link: a phone's own camera app opens web links (not
     // cloudform:// ones), the page hands the code to the app, and the shorter text makes a QR
-    // code with bigger squares. Trueform reads only its own app link.
+    // code with bigger squares. TrueForm reads only its own app link.
     let web_url = if trueform {
         String::new()
     } else {
@@ -2337,7 +2337,7 @@ async fn create_device(
     let token = random_token(32);
     let th = hash_token(&token);
     let s = app.settings();
-    // The account's own backup folder, else its group's, else the server's default. Trueform
+    // The account's own backup folder, else its group's, else the server's default. TrueForm
     // phones only sync music: they never back up.
     let (lib, template) = if kind == "trueform" {
         (None, String::new())

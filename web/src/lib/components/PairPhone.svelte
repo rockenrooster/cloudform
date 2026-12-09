@@ -7,7 +7,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 
 	/**
-	 * `trueform`: pair Trueform for music sync instead of Cloudform's app.
+	 * `trueform`: pair TrueForm for music sync instead of Cloudform's app.
 	 * `user`: an admin pairs that account's phone; it backs up and browses as them.
 	 */
 	let { app, user }: { app?: 'trueform'; user?: { id: number; name: string } } = $props();
@@ -83,14 +83,14 @@
 			{#if app === 'trueform'}
 				<ol class="list-decimal space-y-2 pl-5">
 					<li>
-						<span class="font-semibold">Install Trueform on the phone.</span>
+						<span class="font-semibold">Install TrueForm on the phone.</span>
 						<span class="block text-muted">
 							It comes from
 							{#if code}<a class="font-code font-semibold break-all text-primary" href={code.app_url} target="_blank" rel="noopener">{code.app_url}</a>{:else}its GitHub releases{/if}.
 						</span>
 					</li>
 					<li>
-						<span class="font-semibold">In Trueform, open Settings → Sync → Sync with your PC, tap Scan the code and point the phone at this code.</span>
+						<span class="font-semibold">In TrueForm, open Settings → Sync → Sync with your PC, tap Scan the code and point the phone at this code.</span>
 						<span class="block text-muted">The phone pairs on its own; nothing to type.</span>
 					</li>
 				</ol>

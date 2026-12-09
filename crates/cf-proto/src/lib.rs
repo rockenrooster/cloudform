@@ -52,7 +52,7 @@ pub mod codes {
     pub const PASSWORD_REQUIRED: &str = "password_required";
     pub const EXPIRED: &str = "expired";
     pub const INTERNAL: &str = "internal";
-    /// Music sync for Trueform is turned off on the PC (Settings → Music sync).
+    /// Music sync for TrueForm is turned off on the PC (Settings → Music sync).
     pub const MUSIC_SYNC_OFF: &str = "music_sync_off";
     /// A different file is already at that path on the PC; `detail.sha256` is its checksum.
     pub const EXISTS: &str = "exists";
@@ -120,7 +120,7 @@ pub struct ServerInfo {
     pub home: bool,
     /// Oldest Android app build the server still accepts.
     pub min_app_version_code: i64,
-    /// Music sync for Trueform phones is on (Settings → Music sync): `/api/v1/music/*` answers.
+    /// Music sync for TrueForm phones is on (Settings → Music sync): `/api/v1/music/*` answers.
     #[serde(default)]
     pub music_sync: bool,
 }
@@ -220,7 +220,7 @@ pub struct NewLibrary {
     pub path: String,
     /// Writable folders can receive backups, uploads, renames and moves.
     pub writable: bool,
-    /// A music library for Trueform phones (Settings → Music sync): never shown in Photos, never
+    /// A music library for TrueForm phones (Settings → Music sync): never shown in Photos, never
     /// a backup destination.
     #[serde(default)]
     pub music: bool,
@@ -610,11 +610,11 @@ pub struct GroupPatch {
 pub struct PairCode {
     pub code: String,
     pub expires_at: i64,
-    /// The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for Trueform).
+    /// The app link, `cloudform://pair?server=<url>&code=<code>` (`trueform://` for TrueForm).
     pub pair_url: String,
     /// The link to send to a phone, `<server_url>/pair/<code>`: a page that opens the app, or
     /// offers it when it isn't installed yet. The QR code holds this one, so a phone's own camera
-    /// app can open it too. Trueform codes have none (their QR code holds `pair_url`).
+    /// app can open it too. TrueForm codes have none (their QR code holds `pair_url`).
     #[serde(default)]
     pub web_url: String,
     pub server_url: String,
@@ -1455,7 +1455,7 @@ pub struct Settings {
     pub albums_move_by_default: bool,
     /// Who handles HTTPS and its certificate.
     pub https: HttpsSettings,
-    /// Music sync for Trueform phones (off: nothing is indexed and the music routes answer 404).
+    /// Music sync for TrueForm phones (off: nothing is indexed and the music routes answer 404).
     pub music_sync: bool,
 }
 
@@ -1528,9 +1528,9 @@ impl Default for Settings {
 }
 
 // ---------------------------------------------------------------------------
-// Music sync for Trueform (a Trueform phone's device token; Settings → Music sync). The PC keeps the
+// Music sync for TrueForm (a TrueForm phone's device token; Settings → Music sync). The PC keeps the
 // master copy in music libraries; phones follow its index, and send or delete only what their
-// owner confirmed. Design: docs/plan/12-sync.md in the Trueform repository.
+// owner confirmed. Design: docs/plan/12-sync.md in the TrueForm repository.
 // ---------------------------------------------------------------------------
 
 /// `GET /api/v1/music/libraries`.

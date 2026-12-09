@@ -91,7 +91,7 @@
 							{#if !d.revoked && d.app !== 'trueform' && d.app_version_code < minCode}<span class="badge badge-warn">Update the app</span>{/if}
 						</p>
 						{#if d.app === 'trueform'}
-							<p class="hint mt-0.5">Seen {ago(d.last_seen_at)} · Trueform {d.app_version}</p>
+							<p class="hint mt-0.5">Seen {ago(d.last_seen_at)} · TrueForm {d.app_version}</p>
 							<p class="mt-1 flex items-center gap-1.5 text-label text-muted">
 								<Icon name="music" size={14} /> Syncs music only (<a class="text-primary" href="/settings/music">Settings → Music sync</a>)
 							</p>

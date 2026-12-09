@@ -257,26 +257,26 @@ and shows its photo (`/s/{token}/ft?size=`); other files get a download card. `/
 downloads the file. With `play=1` (there and on `/f`) a video or song streams in the browser instead,
 even with downloads off, like a photo link's videos, and isn't counted as a download.
 
-## Music sync for Trueform
+## Music sync for TrueForm
 
 Optional: Settings → Music sync (`Settings.music_sync`, off by default; `ServerInfo.music_sync` says
-whether it is on). Off, every route below answers 404 `music_sync_off`. A Trueform phone pairs with
+whether it is on). Off, every route below answers 404 `music_sync_off`. A TrueForm phone pairs with
 `POST /api/v1/devices/pair-code?app=trueform` (link `trueform://pair?server=…&code=…`); its token is a
 device token that may call only `/music/*`, `/device/me` and `/trash*` (403 elsewhere). Music
 libraries are added with `NewLibrary.music: true` and never show in the photo routes. Design:
-`docs/plan/12-sync.md` in the Trueform repository.
+`docs/plan/12-sync.md` in the TrueForm repository.
 
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
-| GET | `/api/v1/music/libraries` | Trueform | → `MusicLibraries` (the account's music libraries, `cache_id`, `alt_urls`) |
-| GET | `/api/v1/music/folders?library=` | Trueform | → `MusicFolder[]` (each folder's own files and bytes) |
-| GET | `/api/v1/music/changes?library=&cache_id=&since=&limit=` | Trueform | → `MusicChanges` (≤ 5000; `reset` when `cache_id` differs: start over; `deletable`: this account may delete or replace the file) |
-| GET | `/api/v1/music/file?library=&path=` | Trueform | → the file, Range supported; only files the index lists |
-| POST | `/api/v1/music/uploads` | Trueform | `MusicUploadStart` → `UploadState` (resumes the same file; 409 `exists` with `detail.sha256` when a different file is there and `replaces` doesn't name it; 403 when this account may not replace it, as for deletes; 400 `bad_name`) |
-| PUT | `/api/v1/music/uploads/{id}?offset=N` | Trueform | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
-| POST | `/api/v1/music/uploads/{id}/commit` | Trueform | → `MusicCommitResult` (422 `hash_mismatch`: send again; a replaced copy goes to the Trash) |
-| POST | `/api/v1/music/delete` | Trueform | `MusicDeleteRequest` (1–200) → `MusicDeleteResult` (to the Trash; refused: `not_yours`, `changed`, `gone`; an alert per batch) |
-| PUT | `/api/v1/music/status` | Trueform | `MusicStatus` → 204 |
+| GET | `/api/v1/music/libraries` | TrueForm | → `MusicLibraries` (the account's music libraries, `cache_id`, `alt_urls`) |
+| GET | `/api/v1/music/folders?library=` | TrueForm | → `MusicFolder[]` (each folder's own files and bytes) |
+| GET | `/api/v1/music/changes?library=&cache_id=&since=&limit=` | TrueForm | → `MusicChanges` (≤ 5000; `reset` when `cache_id` differs: start over; `deletable`: this account may delete or replace the file) |
+| GET | `/api/v1/music/file?library=&path=` | TrueForm | → the file, Range supported; only files the index lists |
+| POST | `/api/v1/music/uploads` | TrueForm | `MusicUploadStart` → `UploadState` (resumes the same file; 409 `exists` with `detail.sha256` when a different file is there and `replaces` doesn't name it; 403 when this account may not replace it, as for deletes; 400 `bad_name`) |
+| PUT | `/api/v1/music/uploads/{id}?offset=N` | TrueForm | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
+| POST | `/api/v1/music/uploads/{id}/commit` | TrueForm | → `MusicCommitResult` (422 `hash_mismatch`: send again; a replaced copy goes to the Trash) |
+| POST | `/api/v1/music/delete` | TrueForm | `MusicDeleteRequest` (1–200) → `MusicDeleteResult` (to the Trash; refused: `not_yours`, `changed`, `gone`; an alert per batch) |
+| PUT | `/api/v1/music/status` | TrueForm | `MusicStatus` → 204 |
 | GET | `/api/v1/admin/music` | A | → `MusicAdmin` |
 | PUT | `/api/v1/admin/music/libraries/{id}/accounts` | A | `MusicAccounts` → 204 (non-admin accounts that may sync it) |
 

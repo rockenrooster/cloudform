@@ -119,7 +119,7 @@ them from a browser. Albums say what the caller may do: `editable` (name, cover,
 A library is one of three kinds (`libraries.kind`). **Photos** libraries are scanned into the
 gallery: the timeline, search, albums, memories, and phone backups land in them. **Files** libraries
 hold any files and are never scanned: nothing in them shows in Photos, and phones never back up into
-them. **Music** libraries are for Trueform phones (Music sync below). Settings → Libraries asks Photos
+them. **Music** libraries are for TrueForm phones (Music sync below). Settings → Libraries asks Photos
 or Files when a folder is added.
 
 Files is the one place to browse folders, on the web and the phone: every library you can see, as
@@ -303,23 +303,23 @@ so every path is guarded:
   story style: a bar per item fills while it shows (photos 5 s, videos to their end), tap right or
   left to step, hold to pause, swipe sideways for another year, swipe down to close.
 
-## Music sync for Trueform
+## Music sync for TrueForm
 
 An optional part of the service (Settings → Music sync, off by default; `music.rs`) that replaces
-Syncthing for music: the PC keeps the master copy, Trueform phones keep a copy of the folders their
-owner picks (design: `docs/plan/12-sync.md` in the Trueform repository).
+Syncthing for music: the PC keeps the master copy, TrueForm phones keep a copy of the folders their
+owner picks (design: `docs/plan/12-sync.md` in the TrueForm repository).
 
 - **Music libraries** are libraries of kind `music`: the photo scanner never reads them, they never
   show in Photos, Albums, search or the photo library lists, they are never a backup destination and
   never in a group. Admins sync every one; other accounts those ticked for them (`library_grants`,
   set on the Music sync page, kept apart from the Users page's photo grants).
-- **Index** (`music` table in the cache database): audio files (Trueform's list) and artwork (jpg,
+- **Index** (`music` table in the cache database): audio files (TrueForm's list) and artwork (jpg,
   jpeg, png, webp in a folder that holds audio), with SHA-256 read in the background. A file joins
   the change feed (`seq`) once its checksum is known; a published file that goes away stays as a
   tombstone; a changed file keeps its old row until it is read again. A watcher walks a library again
   3 s after it changes; nightly rescans walk them too; an offline drive is never walked, so phones
   keep what they have. A deleted cache gives a new `cache_id` and phones read everything again.
-- **Trueform devices** pair with `app=trueform` and may call only the music routes, their heartbeat
+- **TrueForm devices** pair with `app=trueform` and may call only the music routes, their heartbeat
   and the Trash. Uploads land at the phone's path and never over another file; "send the changed
   copy" names the checksum it replaces, and that copy goes to the Trash first. Deletes go to the
   Trash only while the PC's file still has the checksum the phone knew; admins' phones may delete any

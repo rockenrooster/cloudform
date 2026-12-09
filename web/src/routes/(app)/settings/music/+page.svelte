@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Music sync for Trueform phones: the switch, the music folders and who may sync them, and the phones.
+	// Music sync for TrueForm phones: the switch, the music folders and who may sync them, and the phones.
 	import { invalidateAll } from '$app/navigation';
 	import { api } from '#lib/api.ts';
 	import { ago, fmtBytes, fmtNum, plural } from '#lib/format.ts';
@@ -39,7 +39,7 @@
 			!on &&
 			!(await confirmDialog({
 				title: 'Turn off music sync?',
-				body: 'Trueform phones stop syncing until it is on again. The music already on them stays, and nothing on this PC changes.',
+				body: 'TrueForm phones stop syncing until it is on again. The music already on them stays, and nothing on this PC changes.',
 				confirm: 'Turn off'
 			}))
 		) {
@@ -97,7 +97,7 @@
 	}
 </script>
 
-<PageHeader title="Music sync" subtitle="Trueform phones keep a copy of your music folders" back="/settings">
+<PageHeader title="Music sync" subtitle="TrueForm phones keep a copy of your music folders" back="/settings">
 	{#if m.enabled}
 		<button type="button" class="btn" onclick={() => (pairOpen = true)}><Icon name="qr" size={18} /> Pair a phone</button>
 		<button type="button" class="btn btn-primary" onclick={openAdd}><Icon name="folder-plus" size={18} /> Add music folder</button>
@@ -111,7 +111,7 @@
 				<Icon name="music" />
 			</span>
 			<span class="min-w-0 flex-1">
-				<span class="block font-semibold">Music sync for Trueform</span>
+				<span class="block font-semibold">Music sync for TrueForm</span>
 				<span class="hint">
 					This PC keeps the master copy. Phones copy the folders their owner picks and stay in step by themselves. Music added to
 					or deleted on a phone reaches this PC only after its owner confirms it there, and deleted files wait in the Trash.
@@ -181,7 +181,7 @@
 
 		<h2 class="px-1 pt-3 text-title">Phones</h2>
 		{#if !m.phones.length}
-			<EmptyState icon="phone" title="No Trueform phones yet" body="Pair a phone and choose its folders in Trueform: Settings → Sync.">
+			<EmptyState icon="phone" title="No TrueForm phones yet" body="Pair a phone and choose its folders in TrueForm: Settings → Sync.">
 				<button type="button" class="btn btn-primary" onclick={() => (pairOpen = true)}><Icon name="qr" size={18} /> Pair a phone</button>
 			</EmptyState>
 		{:else}
@@ -246,7 +246,7 @@
 	}}
 />
 
-<Dialog bind:open={pairOpen} title="Pair a phone with Trueform" size="lg">
+<Dialog bind:open={pairOpen} title="Pair a phone with TrueForm" size="lg">
 	<PairPhone app="trueform" />
 	{#snippet footer()}<button type="button" class="btn btn-primary" onclick={() => ((pairOpen = false), invalidateAll())}>Done</button>{/snippet}
 </Dialog>

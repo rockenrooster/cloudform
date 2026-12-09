@@ -1,4 +1,4 @@
-//! Music sync for Trueform phones: an optional part of the service (Settings → Music sync).
+//! Music sync for TrueForm phones: an optional part of the service (Settings → Music sync).
 //!
 //! Music libraries are ordinary folders on the PC, kept apart from photos: the photo scanner never
 //! reads them, they are never a backup destination and never in a group. Their audio files and
@@ -6,7 +6,7 @@
 //! index through a change feed and download with Range. Phone-side changes reach the PC only after
 //! their owner confirmed them on the phone: uploads never overwrite (a replaced copy goes to the
 //! Trash first), and deletes go to the Trash, by admins' phones for any file and by other accounts'
-//! phones only for files their phones sent. Design: docs/plan/12-sync.md in the Trueform repository.
+//! phones only for files their phones sent. Design: docs/plan/12-sync.md in the TrueForm repository.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -36,7 +36,7 @@ use crate::library::{self, Library, human_bytes, norm_rel, safe_join, sanitize_n
 
 type S = State<Arc<App>>;
 
-/// The audio files Trueform plays (its scanner's list, docs/plan/03-library-scanner.md T3).
+/// The audio files TrueForm plays (its scanner's list, docs/plan/03-library-scanner.md T3).
 const AUDIO: &[&str] = &[
     "mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wma", "wav", "aif", "aiff", "ape",
     "wv", "mpc", "tta", "dsf", "dff", "mka", "ac3", "dts", "amr", "mp2", "caf", "w64",
@@ -526,7 +526,7 @@ fn off() -> AppError {
     )
 }
 
-/// A Trueform phone, while music sync is on.
+/// A TrueForm phone, while music sync is on.
 pub struct Phone(pub Caller);
 
 impl FromRequestParts<Arc<App>> for Phone {
@@ -534,7 +534,7 @@ impl FromRequestParts<Arc<App>> for Phone {
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, AppError> {
         let c = Caller::from_request_parts(parts, app).await?;
         if !c.trueform {
-            return Err(AppError::forbidden("Only Trueform phones sync music."));
+            return Err(AppError::forbidden("Only TrueForm phones sync music."));
         }
         if !app.settings().music_sync {
             return Err(off());

@@ -847,7 +847,7 @@ pub fn parse_pair_url(link: &str) -> Result<(String, String)> {
         "http" | "https" => return parse_pair_page(&u),
         "trueform" => {
             return Err(not_pairing(
-                "That code is for Trueform, the music app, not Cloudform.",
+                "That code is for TrueForm, the music app, not Cloudform.",
             ));
         }
         _ => return Err(not_pairing("That isn't a Cloudform pairing link.")),
@@ -1300,7 +1300,7 @@ mod tests {
         assert!(msg("https://example.com/s/abc").contains("share link"));
         assert!(msg("https://example.com/pair").contains("no code"));
         assert!(msg("https://example.com/pair/AB%20CD").contains("damaged"));
-        assert!(msg("trueform://pair?server=x&code=y").contains("Trueform"));
+        assert!(msg("trueform://pair?server=x&code=y").contains("TrueForm"));
         for bad in ["https://example.com/", "hello", "", "ABCD-1234"] {
             assert!(msg(bad).contains("Pair a phone"), "{bad}");
         }

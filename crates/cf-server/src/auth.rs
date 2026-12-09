@@ -346,11 +346,11 @@ pub struct Caller {
     pub session_id: Option<String>,
     pub client: net::Client,
     pub libs: Vec<i64>,
-    /// A Trueform phone: music sync only (see [`TRUEFORM_PATHS`]).
+    /// A TrueForm phone: music sync only (see [`TRUEFORM_PATHS`]).
     pub trueform: bool,
 }
 
-/// All a Trueform phone may call: music sync, its heartbeat, and the Trash (to undo its deletes).
+/// All a TrueForm phone may call: music sync, its heartbeat, and the Trash (to undo its deletes).
 const TRUEFORM_PATHS: &[&str] = &["/music/", "/device/me", "/trash"];
 
 impl Caller {
@@ -426,7 +426,7 @@ impl FromRequestParts<Arc<App>> for Caller {
                 let path = path.strip_prefix("/api/v1").unwrap_or(path);
                 if !TRUEFORM_PATHS.iter().any(|p| path.starts_with(p)) {
                     return Err(AppError::forbidden(
-                        "Trueform can only sync music with Cloudform.",
+                        "TrueForm can only sync music with Cloudform.",
                     ));
                 }
             }

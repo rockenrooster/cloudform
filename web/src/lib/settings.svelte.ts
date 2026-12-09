@@ -11,7 +11,7 @@ export const settingsNav: { href: string; label: string; icon: IconName; desc: s
 	{ href: '/settings/account', label: 'Account', icon: 'user', desc: 'Password, two-step sign-in and where you are signed in' },
 	{ href: '/settings/devices', label: 'Devices', icon: 'phone', desc: 'Pair phones and choose where their backups land' },
 	{ href: '/settings/libraries', label: 'Libraries', icon: 'hard-drive', desc: 'The folders Cloudform reads and writes', admin: true },
-	{ href: '/settings/music', label: 'Music sync', icon: 'music', desc: 'Keep Trueform phones in step with your music folders', admin: true },
+	{ href: '/settings/music', label: 'Music sync', icon: 'music', desc: 'Keep TrueForm phones in step with your music folders', admin: true },
 	{ href: '/settings/users', label: 'Users', icon: 'users', desc: 'Family accounts and which folders they see', admin: true },
 	{ href: '/settings/groups', label: 'Groups', icon: 'shield', desc: "Keep each family's photos to itself", admin: true },
 	{ href: '/settings/immich', label: 'Immich albums', icon: 'album', desc: 'Bring your albums over from Immich', admin: true },

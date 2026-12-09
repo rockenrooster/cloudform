@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Music sync for Trueform, end to end against a local dev server (Git Bash on Windows, or any bash).
+# Music sync for TrueForm, end to end against a local dev server (Git Bash on Windows, or any bash).
 #   scripts/e2e-music.sh [work-dir] [port]
 # Builds nothing: run `cargo build -p cf-server` first. Needs curl and python.
 set -euo pipefail
@@ -44,8 +44,8 @@ next_code
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$CODE\"}" >/dev/null || fail "authenticator setup"
 pass "owner signed in"
 
-# Off by default: no Trueform pairing, no music routes.
-[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/devices/pair-code?app=trueform") == 400 ]] || fail "pairing Trueform while sync is off"
+# Off by default: no TrueForm pairing, no music routes.
+[[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/devices/pair-code?app=trueform") == 400 ]] || fail "pairing TrueForm while sync is off"
 curl -sf "$S/api/v1/info" | J "assert d['music_sync'] is False" || fail "info says off"
 curl -sf "${C[@]}" "$S/api/v1/admin/settings" | J "d['music_sync']=True; print(json.dumps(d))" >"$WORK/settings.json"
 curl -sf "${C[@]}" "${JSON[@]}" -X PUT "$S/api/v1/admin/settings" --data-binary "@$WORK/settings.json" >/dev/null
@@ -61,15 +61,15 @@ curl -sf "${C[@]}" "$S/api/v1/admin/libraries" | J "assert [l['name'] for l in d
 pass "two music libraries added, kept out of Photos"
 
 LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code?app=trueform" | J "print(d['pair_url'])" | tr -d '\r')
-[[ "$LINK" == trueform://pair* ]] || fail "Trueform pairing link: $LINK"
+[[ "$LINK" == trueform://pair* ]] || fail "TrueForm pairing link: $LINK"
 CODE8=$(python -c "import sys,urllib.parse as u; print(u.parse_qs(u.urlparse(sys.argv[1]).query)['code'][0])" "$LINK" | tr -d '\r')
 TOK=$(curl -sf "${JSON[@]}" -H "x-cloudform: 1" -X POST "$S/api/v1/pair" \
   -d "{\"code\":\"$CODE8\",\"device\":{\"name\":\"Test Phone\",\"platform\":\"android\",\"app_version\":\"t\",\"app_version_code\":1}}" | J "print(d['token'])" | tr -d '\r')
 P=(-H "authorization: Bearer $TOK")
-[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "$S/api/v1/libraries") == 403 ]] || fail "a Trueform phone must not reach photos"
-[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "a Trueform phone must not reach the timeline"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "$S/api/v1/libraries") == 403 ]] || fail "a TrueForm phone must not reach photos"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${P[@]}" "$S/api/v1/timeline/buckets") == 403 ]] || fail "a TrueForm phone must not reach the timeline"
 curl -sf "${C[@]}" "$S/api/v1/devices" | J "assert [x['app'] for x in d]==['trueform'], d" || fail "device app"
-pass "Trueform phone paired, music only"
+pass "TrueForm phone paired, music only"
 
 for _ in $(seq 1 40); do
   READY=$(curl -sf "${P[@]}" "$S/api/v1/music/libraries" | J "l={x['name']:x for x in d['libraries']}; print(int(l['Music']['files']==4 and l['Music']['indexing']==0 and l['HiRes']['files']==1))" | tr -d '\r')
