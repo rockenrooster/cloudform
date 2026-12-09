@@ -1,4 +1,4 @@
-# The release keys (README "Releases and updates"). Creates keys\cloudform-release.keystore (gitignored, never
+# The release keys (docs/development.md, "Releases and updates"). Creates keys\cloudform-release.keystore (gitignored, never
 # committed) with a random password that is never shown or written in clear: it is kept encrypted with Windows DPAPI
 # for this user in keys\cloudform-release.password, so only this Windows account on this PC can read it back
 # (-ShowPassword, for the owner's backup). Gives the release workflow its five secrets (the four keystore ones and
