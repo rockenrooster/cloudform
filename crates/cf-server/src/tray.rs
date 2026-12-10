@@ -220,8 +220,9 @@ fn open(path: &str) {
         PORT.get().copied().unwrap_or(8420)
     ));
     let verb = wide("open");
+    // At normal priority: a browser this starts would otherwise inherit the tray's lowest one.
     // SAFETY: null-terminated strings that live through the call.
-    unsafe {
+    crate::priority::normal_for(|| unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
@@ -230,7 +231,7 @@ fn open(path: &str) {
             std::ptr::null(),
             SW_SHOWNORMAL,
         );
-    }
+    });
 }
 
 fn menu(hwnd: HWND) {

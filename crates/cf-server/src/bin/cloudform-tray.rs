@@ -6,6 +6,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+#[path = "../priority.rs"]
+mod priority;
+#[cfg(windows)]
 #[path = "../tray.rs"]
 mod tray;
 
@@ -17,6 +20,7 @@ fn main() {
             tray::close_running();
             return;
         }
+        priority::lower();
         let port = args
             .iter()
             .position(|a| a == "--port")

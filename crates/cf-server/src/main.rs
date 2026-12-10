@@ -22,6 +22,7 @@ mod media;
 mod mfa;
 mod music;
 mod net;
+mod priority;
 mod private;
 mod programs;
 mod scanner;
@@ -193,6 +194,13 @@ fn main() -> Result<()> {
         },
         cache_dir: None,
     });
+    // The server's own work runs at the lowest priority (priority.rs); setup and the rest are interactive.
+    if matches!(
+        cmd,
+        Cmd::Worker | Cmd::Serve { .. } | Cmd::Supervise { .. } | Cmd::Service { .. }
+    ) {
+        priority::lower();
+    }
     match cmd {
         Cmd::Worker => cf_media::worker::serve(),
         Cmd::Serve { common, cache_dir } => {
