@@ -24,7 +24,8 @@
 	let logOpen = $state(false);
 	let log = $state.raw<ShareUpload[] | null>(null);
 	const isDrop = (s: ShareInfo) => s.target.type === 'drop';
-	const folderHref = (s: ShareInfo) => (s.target.type === 'drop' ? `/files/${s.target.library_id}${s.target.dir ? '/' + encPath(s.target.dir) : ''}` : '/files');
+	const folderHref = (s: ShareInfo) =>
+		s.target.type === 'drop' || s.target.type === 'folder' ? `/files/${s.target.library_id}${s.target.dir ? '/' + encPath(s.target.dir) : ''}` : '/files';
 
 	async function showLog(s: ShareInfo) {
 		logOf = s;
@@ -120,6 +121,7 @@
 							{#if s.last_received_at}<span class="badge">Last file {ago(s.last_received_at)}</span>{/if}
 							{#if s.per_person}<span class="badge">A folder per person</span>{/if}
 						{:else}
+							{#if s.allow_upload}<span class="badge badge-primary"><Icon name="upload" size={12} /> People can add files</span>{/if}
 							{#if !s.allow_download}<span class="badge">Downloads off</span>{/if}
 							{#if s.show_location}<span class="badge badge-warn">Shows location</span>{/if}
 							<span class="badge"><Icon name="download" size={12} /> {fmtNum(s.downloads)}</span>
@@ -128,7 +130,7 @@
 					</div>
 				</div>
 				<div class="flex items-center gap-1">
-					{#if isDrop(s)}
+					{#if isDrop(s) || s.allow_upload}
 						<button type="button" class="btn btn-sm" onclick={() => showLog(s)}><Icon name="inbox" size={16} /> What came in</button>
 					{/if}
 					{#if !s.revoked}

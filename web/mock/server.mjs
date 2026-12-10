@@ -280,7 +280,7 @@ function shareInfo(s) {
 	return { ...rest, url: `${origin()}/s/${s.token}`, has_password: !!password, count: s.target.type === 'file' ? 1 : its.length, cover: its[0]?.uid ?? null, cover_thumb_v: its[0] ? 1 : null };
 }
 function addShare(u, b) {
-	const s = { id: nextShare++, token: token(16), target: b.target, title: b.title || defaultTitle(b.target), password: b.password || '', expires_at: b.expires_at ?? null, allow_download: b.allow_download ?? true, show_location: b.show_location ?? false, created_at: Date.now(), views: 0, downloads: 0, revoked: false, owner: u.username };
+	const s = { id: nextShare++, token: token(16), target: b.target, title: b.title || defaultTitle(b.target), password: b.password || '', expires_at: b.expires_at ?? null, allow_download: b.allow_download ?? true, show_location: b.show_location ?? false, allow_upload: b.allow_upload ?? false, created_at: Date.now(), views: 0, downloads: 0, revoked: false, owner: u.username };
 	shares.push(s);
 	return s;
 }
@@ -1025,6 +1025,7 @@ on('PATCH', `${A}/shares/(\\d+)`, ({ u, m, body }) => {
 	if (body.password != null) s.password = body.password;
 	if (body.expires_at != null) s.expires_at = body.expires_at === 0 ? null : body.expires_at;
 	if (body.allow_download != null) s.allow_download = body.allow_download;
+	if (body.allow_upload != null) s.allow_upload = body.allow_upload && s.target.type === 'folder';
 	if (body.show_location != null) s.show_location = body.show_location;
 	return shareInfo(s);
 });

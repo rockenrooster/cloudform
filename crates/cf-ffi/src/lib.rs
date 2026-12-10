@@ -1292,6 +1292,7 @@ impl CloudformCore {
                 note: None,
                 max_bytes: None,
                 per_person: false,
+                allow_upload: false,
             })
             .await?;
         Ok(ShareLink {
@@ -1455,6 +1456,7 @@ impl CloudformCore {
                 note: None,
                 max_bytes: None,
                 per_person: false,
+                allow_upload: false,
             })
             .await?
             .url)
@@ -1487,6 +1489,7 @@ impl CloudformCore {
                 note,
                 max_bytes,
                 per_person,
+                allow_upload: false,
             })
             .await?
             .url)

@@ -1259,6 +1259,9 @@ pub struct ShareCreate {
     pub allow_download: bool,
     #[serde(default)]
     pub show_location: bool,
+    /// Folder links: people may also add files to the folder (never change or delete any).
+    #[serde(default)]
+    pub allow_upload: bool,
 }
 
 fn yes() -> bool {
@@ -1282,6 +1285,9 @@ pub struct SharePatch {
     pub max_bytes: Option<u64>,
     #[serde(default)]
     pub per_person: Option<bool>,
+    /// Folder links: people may add files too.
+    #[serde(default)]
+    pub allow_upload: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1317,6 +1323,9 @@ pub struct ShareInfo {
     pub received_bytes: u64,
     #[serde(default)]
     pub last_received_at: Option<i64>,
+    /// Folder links: people may add files too (read and write).
+    #[serde(default)]
+    pub allow_upload: bool,
 }
 
 /// `GET /api/v1/shares/{id}/uploads`: one file that came in through an upload link.

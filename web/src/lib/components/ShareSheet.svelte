@@ -123,7 +123,9 @@
 		</div>
 	{:else if link}
 		<div class="space-y-4">
-			<p class="text-muted">Anyone with this link can see {what} in a browser. They don't need an account.</p>
+			<p class="text-muted">
+				Anyone with this link can see {what}{link.allow_upload ? ' and add files to it' : ''} in a browser. They don't need an account.
+			</p>
 			<div class="flex gap-2">
 				<input
 					class="input font-code text-label"
@@ -151,6 +153,7 @@
 			<div class="flex flex-wrap gap-1.5">
 				<span class="badge">{link.expires_at ? `Expires ${fmtDay(link.expires_at)}` : 'Never expires'}</span>
 				{#if link.has_password}<span class="badge badge-primary"><Icon name="lock" size={12} /> Password</span>{/if}
+				{#if link.allow_upload}<span class="badge badge-primary"><Icon name="upload" size={12} /> People can add files</span>{/if}
 				{#if !link.allow_download}<span class="badge">Downloads off</span>{/if}
 				{#if link.show_location}<span class="badge badge-warn">Shows location</span>{/if}
 			</div>
@@ -221,6 +224,25 @@
 							onchange={(e) => update({ allow_download: e.currentTarget.checked })}
 						/>
 					</label>
+					{#if link.target.type === 'folder'}
+						<label class="flex items-start gap-3">
+							<span class="min-w-0 flex-1">
+								<span class="block font-semibold">Let people add files</span>
+								<span class="hint">Read and write: they can upload files into this folder and its subfolders, but never change or delete anything.</span>
+							</span>
+							<input
+								type="checkbox"
+								role="switch"
+								class="switch"
+								checked={link.allow_upload ?? false}
+								onchange={(e) => {
+									const box = e.currentTarget;
+									// A refusal (a read-only folder) puts the switch back.
+									update({ allow_upload: box.checked }).then(() => (box.checked = link?.allow_upload ?? false));
+								}}
+							/>
+						</label>
+					{/if}
 					<label class="flex items-start gap-3">
 						<span class="min-w-0 flex-1">
 							<span class="block font-semibold">Show location</span>

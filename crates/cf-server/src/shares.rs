@@ -73,6 +73,8 @@ struct Share {
     received_files: u64,
     received_bytes: u64,
     last_received_at: Option<i64>,
+    /// Folder links: people may add files too.
+    allow_upload: bool,
 }
 
 fn row_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
@@ -97,11 +99,12 @@ fn row_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
         received_files: r.get::<_, i64>(16)? as u64,
         received_bytes: r.get::<_, i64>(17)? as u64,
         last_received_at: r.get(18)?,
+        allow_upload: r.get(19)?,
     })
 }
 
 const SHARE_COLS: &str = "id, token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, revoked_at, views, downloads,
-    note, max_bytes, per_person, received_files, received_bytes, last_received_at";
+    note, max_bytes, per_person, received_files, received_bytes, last_received_at, allow_upload";
 
 /// The owner's view of the library: a share never shows more than its owner could see.
 async fn owner_caller(app: &Arc<App>, owner_id: i64) -> ApiResult<Option<Caller>> {
@@ -289,6 +292,7 @@ async fn share_info(
         received_files: s.received_files,
         received_bytes: s.received_bytes,
         last_received_at: s.last_received_at,
+        allow_upload: s.allow_upload,
     })
 }
 
@@ -412,6 +416,9 @@ async fn create(
             }
         }
     }
+    if req.allow_upload {
+        check_uploads(&app, &req.target).await?;
+    }
     let title = match title {
         Some(t) => t.trim().chars().take(120).collect(),
         None => default_title(&req.target),
@@ -432,9 +439,11 @@ async fn create(
         .write(move |c| {
             let tx = c.transaction()?;
             tx.execute(
-                "INSERT INTO shares(token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, note, max_bytes, per_person)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![t2, owner, target, ti2, pw, req.expires_at, req.allow_download, req.show_location, now_ms(), note, max_bytes, req.per_person],
+                "INSERT INTO shares(token, owner_id, target, title, password_hash, expires_at, allow_download, show_location, created_at, note, max_bytes, per_person,
+                                    allow_upload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![t2, owner, target, ti2, pw, req.expires_at, req.allow_download, req.show_location, now_ms(), note, max_bytes, req.per_person,
+                        req.allow_upload],
             )?;
             let id = tx.last_insert_rowid();
             for u in &uids {
@@ -514,7 +523,10 @@ async fn update(
     Path(id): Path<i64>,
     Json(p): Json<SharePatch>,
 ) -> ApiResult<Json<ShareInfo>> {
-    my_share(&app, &caller, id).await?;
+    let s = my_share(&app, &caller, id).await?;
+    if p.allow_upload == Some(true) {
+        check_uploads(&app, &s.target).await?;
+    }
     let pw = match p.password.as_deref() {
         Some("") => Some(None),
         Some(x) => Some(Some(hash_password(x)?)),
@@ -570,11 +582,36 @@ async fn update(
                     params![id, pp],
                 )?;
             }
+            if let Some(u) = p.allow_upload {
+                c.execute(
+                    "UPDATE shares SET allow_upload = ?2 WHERE id = ?1",
+                    params![id, u],
+                )?;
+            }
             Ok(())
         })
         .await?;
     let s = load_share(&app, id).await?;
     Ok(Json(share_info(&app, &s, &headers, &caller.client).await?))
+}
+
+/// Only a folder link whose folder can be written to may take files.
+async fn check_uploads(app: &Arc<App>, target: &ShareTarget) -> ApiResult<()> {
+    let ShareTarget::Folder { library_id, .. } = target else {
+        return Err(AppError::bad("Only links to a folder can take files."));
+    };
+    let lib_id = *library_id;
+    let writable = app
+        .state
+        .read(move |c| library::load(c, lib_id))
+        .await?
+        .is_some_and(|l| l.writable);
+    if !writable {
+        return Err(AppError::bad(
+            "That folder is read-only, so nobody can add files to it.",
+        ));
+    }
+    Ok(())
 }
 
 async fn revoke(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
@@ -772,6 +809,7 @@ async fn folder_listing(
     lib: &library::Library,
     dir: &str,
     sub: &str,
+    secure: bool,
 ) -> ApiResult<Response> {
     let sub = library::norm_rel(sub);
     let here = safe_join(&lib.path, &inside(dir, &sub))?;
@@ -864,6 +902,11 @@ async fn folder_listing(
             format!("/s/{t}/zip?p={}", enc(&sub))
         },
         server: &server,
+        add: s.allow_upload.then_some(templates::AddFiles {
+            token: t,
+            p: &sub,
+            secure,
+        }),
     });
     Ok(private_headers(Html(html).into_response()))
 }
@@ -1044,7 +1087,7 @@ async fn page(
             .await?;
     }
     if let Some((lib, dir)) = files_folder(&app, &s, &owner).await? {
-        return folder_listing(&app, &s, &lib, &dir, &q.p).await;
+        return folder_listing(&app, &s, &lib, &dir, &q.p, client.home || client.https).await;
     }
     let base = net::base_url(&app, &headers, &client);
     let server = app.settings().server_name;
@@ -1090,6 +1133,11 @@ async fn page(
         og_image: og_image.as_deref(),
         og: s.password_hash.is_none(),
         server: &server,
+        add: s.allow_upload.then_some(templates::AddFiles {
+            token: &s.token,
+            p: "",
+            secure: client.home || client.https,
+        }),
     });
     Ok(private_headers(Html(html).into_response()))
 }
@@ -1591,7 +1639,8 @@ fn clean_sender(s: &str) -> String {
         .to_string()
 }
 
-/// An open upload link for a sender's request: the link, its owner, the library and the folder.
+/// An open link that takes files (an upload link, or a folder link that lets people add files) for
+/// a sender's request: the link, its owner, the library and the link's folder.
 async fn drop_open(
     app: &Arc<App>,
     token: &str,
@@ -1608,11 +1657,12 @@ async fn drop_open(
         ));
     }
     let (s, owner) = open(app, token, headers).await?;
-    let ShareTarget::Drop { library_id, dir } = &s.target else {
-        return Err(AppError::not_found("Not an upload link."));
+    let (lib_id, dir) = match &s.target {
+        ShareTarget::Drop { library_id, dir } => (*library_id, dir),
+        ShareTarget::Folder { library_id, dir } if s.allow_upload => (*library_id, dir),
+        _ => return Err(AppError::not_found("This link doesn't take files.")),
     };
-    owner.check_lib(*library_id)?;
-    let lib_id = *library_id;
+    owner.check_lib(lib_id)?;
     let lib = app
         .state
         .read(move |c| library::load(c, lib_id))
@@ -1636,6 +1686,9 @@ struct DropStart {
     /// The file's own modified time (ms), from the sender's browser.
     #[serde(default)]
     modified_at: Option<i64>,
+    /// Folder links: the subfolder being looked at, relative to the shared folder.
+    #[serde(default)]
+    p: String,
 }
 
 async fn drop_start(
@@ -1698,7 +1751,18 @@ async fn drop_start(
             "That's a lot of files at once. Send the rest in an hour.",
         ));
     }
-    let dest = if s.per_person {
+    let dest = if let ShareTarget::Folder { .. } = &s.target {
+        // A folder link: the folder the page shows, inside the shared one.
+        let here = inside(&dir, &r.p);
+        let at = safe_join(&lib.path, &here)?;
+        if !at.is_dir() {
+            return Err(AppError::not_found(
+                "That folder isn't in this link anymore.",
+            ));
+        }
+        stays_inside(&lib, &at)?;
+        here
+    } else if s.per_person {
         let me = library::sanitize_name(&sender);
         if dir.is_empty() {
             me
@@ -1829,9 +1893,14 @@ async fn received(
                 Level::Ok,
                 &format!("Files arrived: {}", s.title),
                 &format!(
-                    "{who} sent {n} file{} ({}) through your upload link.",
+                    "{who} sent {n} file{} ({}) {}.",
                     if n == 1 { "" } else { "s" },
-                    templates::human_size(bytes as u64)
+                    templates::human_size(bytes as u64),
+                    if matches!(s.target, ShareTarget::Drop { .. }) {
+                        "through your upload link"
+                    } else {
+                        "to the folder you shared"
+                    }
                 ),
             )
             .await;
@@ -1990,6 +2059,7 @@ mod tests {
                 expires_at: None,
                 allow_download,
                 show_location: false,
+                allow_upload: false,
             };
             create(
                 State(e.app.clone()),
@@ -2066,5 +2136,181 @@ mod tests {
             fetch(&e.app, &f.token, Some("notes.txt"), true).await.0,
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// Sends one file through a link the way its page does; the name it landed under.
+    async fn send(
+        app: &Arc<App>,
+        token: &str,
+        p: &str,
+        name: &str,
+        body: &'static [u8],
+    ) -> ApiResult<String> {
+        let client = net::Client {
+            ip: [127, 0, 0, 1].into(),
+            home: true,
+            https: false,
+        };
+        let mut h = HeaderMap::new();
+        h.insert("x-cloudform", HeaderValue::from_static("1"));
+        let start = DropStart {
+            name: name.into(),
+            size: body.len() as u64,
+            sender: "Sam".into(),
+            modified_at: None,
+            p: p.into(),
+        };
+        let st = drop_start(
+            State(app.clone()),
+            ClientInfo(client),
+            Path(token.into()),
+            h.clone(),
+            Json(start),
+        )
+        .await?
+        .0;
+        let at = (token.to_string(), st.upload_id.clone());
+        let q = Query(library_api::OffsetQ { offset: 0 });
+        let got = drop_chunk(
+            State(app.clone()),
+            ClientInfo(client),
+            Path(at.clone()),
+            q,
+            h.clone(),
+            bytes::Bytes::from_static(body),
+        )
+        .await?;
+        assert_eq!(got.0.offset, body.len() as u64);
+        let r = drop_commit(State(app.clone()), ClientInfo(client), Path(at), h)
+            .await?
+            .0;
+        Ok(r["name"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// A folder link that lets people add files takes them into the folder its page shows, never
+    /// over a file that's there; without the switch, outside the folder or into a read-only one,
+    /// it takes none.
+    #[tokio::test]
+    async fn folder_links_take_files_when_allowed_and_change_none() {
+        let e = crate::ingest::props::env().await;
+        let root = e.lib.path.clone();
+        std::fs::create_dir_all(root.join("Shared/Sub")).unwrap();
+        std::fs::create_dir_all(root.join("Private")).unwrap();
+        std::fs::write(root.join("Shared/Sub/a.txt"), b"old").unwrap();
+        let lib = e.lib.id;
+        e.app
+            .state
+            .write(move |c| {
+                Ok(c.execute("UPDATE libraries SET kind = 'files' WHERE id = ?1", [lib])?)
+            })
+            .await
+            .unwrap();
+        let link = |target: ShareTarget, allow_upload| {
+            let req = ShareCreate {
+                target,
+                note: None,
+                max_bytes: None,
+                per_person: false,
+                title: None,
+                password: None,
+                expires_at: None,
+                allow_download: true,
+                show_location: false,
+                allow_upload,
+            };
+            create(
+                State(e.app.clone()),
+                e.caller.clone(),
+                HeaderMap::new(),
+                Json(req),
+            )
+        };
+        let folder = || ShareTarget::Folder {
+            library_id: lib,
+            dir: "Shared".into(),
+        };
+        let rw = link(folder(), true).await.unwrap().0;
+        let ro = link(folder(), false).await.unwrap().0;
+        assert!(rw.allow_upload && !ro.allow_upload);
+        assert!(page_of(&e.app, &rw.token).await.contains("Add files"));
+        assert!(!page_of(&e.app, &ro.token).await.contains("Add files"));
+
+        // Into the subfolder being looked at, beside (not over) what's there.
+        assert_eq!(
+            send(&e.app, &rw.token, "Sub", "a.txt", b"new")
+                .await
+                .unwrap(),
+            "a (2).txt"
+        );
+        assert_eq!(
+            std::fs::read(root.join("Shared/Sub/a.txt")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(root.join("Shared/Sub/a (2).txt")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            send(&e.app, &rw.token, "", "b.txt", b"b").await.unwrap(),
+            "b.txt"
+        );
+        assert!(root.join("Shared/b.txt").is_file());
+
+        // Not through the read-only link, and never outside the shared folder.
+        assert!(send(&e.app, &ro.token, "", "c.txt", b"c").await.is_err());
+        assert!(
+            send(&e.app, &rw.token, "../Private", "x.txt", b"x")
+                .await
+                .is_err()
+        );
+        assert!(!root.join("Shared/c.txt").exists() && !root.join("Private/x.txt").exists());
+
+        // Only folder links take files, and only from a folder that can be written to.
+        std::fs::write(root.join("Shared/f.txt"), b"f").unwrap();
+        let file = link(
+            ShareTarget::File {
+                library_id: lib,
+                path: "Shared/f.txt".into(),
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .0;
+        let on = || SharePatch {
+            allow_upload: Some(true),
+            ..Default::default()
+        };
+        assert!(
+            update(
+                State(e.app.clone()),
+                e.caller.clone(),
+                HeaderMap::new(),
+                Path(file.id),
+                Json(on())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            update(
+                State(e.app.clone()),
+                e.caller.clone(),
+                HeaderMap::new(),
+                Path(ro.id),
+                Json(on())
+            )
+            .await
+            .is_ok()
+        );
+        e.app
+            .state
+            .write(
+                move |c| Ok(c.execute("UPDATE libraries SET writable = 0 WHERE id = ?1", [lib])?),
+            )
+            .await
+            .unwrap();
+        assert!(link(folder(), true).await.is_err());
+        assert!(send(&e.app, &rw.token, "", "d.txt", b"d").await.is_err());
     }
 }

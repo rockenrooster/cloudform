@@ -1,6 +1,7 @@
-// Upload link page: the sender's name, a drop zone, and each file sent in resumable chunks.
-// Retries on bad connections pick up where the server says it got to; nothing here ever reads
-// what's already in the folder.
+// Upload link page (and the "Add files" panel of a folder link that takes files): the sender's
+// name, a drop zone, and each file sent in resumable chunks. Retries on bad connections pick up
+// where the server says it got to. On a folder link (`cfg.reload`) the page shows the folder again
+// once every file arrived, so the new ones are in its list.
 (function () {
 	'use strict';
 	var cfg = JSON.parse(document.getElementById('cfg').textContent);
@@ -13,6 +14,8 @@
 	var queue = [];
 	var running = 0;
 	var active = 0;
+	var sent = 0;
+	var failed = 0;
 
 	try {
 		nameBox.value = localStorage.getItem('cf-sender') || '';
@@ -93,6 +96,11 @@
 		running--;
 		active--;
 		pump();
+		if (cfg.reload && !active && !queue.length && sent && !failed) {
+			setTimeout(function () {
+				location.reload();
+			}, 1200);
+		}
 	}
 
 	// One request, with the reply's JSON (or its error message) back.
@@ -144,7 +152,7 @@
 			});
 		}
 		return again(function () {
-			return call('POST', base, { name: f.name, size: f.size, sender: job.sender, modified_at: f.lastModified || undefined });
+			return call('POST', base, { name: f.name, size: f.size, sender: job.sender, modified_at: f.lastModified || undefined, p: cfg.p || '' });
 		})
 			.then(function (st) {
 				var id = st.upload_id;
@@ -177,8 +185,10 @@
 				job.fill.style.width = '100%';
 				job.st.className = 'st ok';
 				job.st.textContent = r && r.name && r.name !== f.name ? 'Sent as ' + r.name : 'Sent';
+				sent++;
 			})
 			.catch(function (e) {
+				failed++;
 				job.st.className = 'st bad';
 				job.st.textContent = 'Not sent';
 				job.why.textContent = e.message;

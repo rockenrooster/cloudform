@@ -101,6 +101,12 @@ a.file[href]:active { background: var(--c-surface3); transform: scale(0.99); }
 .file .st.ok { color: var(--c-success); } .file .st.bad { color: var(--c-danger); }
 .file .why { margin-top: 4px; color: var(--c-danger); font-size: var(--t-label-size); overflow-wrap: anywhere; }
 .top.narrow { max-width: 672px; margin: 0 auto; }
+/* A folder link that takes files: "Add files" opens the drop zone above the list. */
+.add-files { max-width: 960px; margin: 0 auto var(--s-sm); padding: 0 var(--s-md); }
+.add-files > summary { list-style: none; width: fit-content; }
+.add-files > summary::-webkit-details-marker { display: none; }
+.add-files[open] > summary { background: var(--c-surface3); border-color: var(--c-outline-strong); }
+.add-files .drop { padding: var(--s-md) 0 var(--s-sm); max-width: 640px; margin: 0; }
 .file .grow { flex: 1; min-width: 0; }
 
 /* The page a pairing link opens on the phone. */

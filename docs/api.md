@@ -257,6 +257,13 @@ and shows its photo (`/s/{token}/ft?size=`); other files get a download card. `/
 downloads the file. With `play=1` (there and on `/f`) a video or song streams in the browser instead,
 even with downloads off, like a photo link's videos, and isn't counted as a download.
 
+A folder link with `allow_upload` (in `ShareCreate` or `SharePatch`; its library must be writable)
+is read and write: its page (file list or gallery) adds an "Add files" panel that sends files the
+way an upload link does (`POST /s/{token}/u`, chunks, commit, the sender's name required), with `p`
+in the start request naming the subfolder the page shows. Files land there under a free name, so
+nothing is overwritten, and nothing can be renamed or deleted through any link. `ShareInfo` counts
+what came in, and the owner gets the same alert as for an upload link.
+
 ## Music sync for TrueForm
 
 Optional: Settings → Music sync (`Settings.music_sync`, off by default; `ServerInfo.music_sync` says

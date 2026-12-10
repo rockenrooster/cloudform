@@ -387,6 +387,10 @@ CREATE TABLE edited_versions (
 );
 CREATE INDEX edited_versions_original ON edited_versions(original);
 "#,
+    r#"
+-- Folder links that take files too (shares.rs): people add files, never change or delete any.
+ALTER TABLE shares ADD COLUMN allow_upload INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.

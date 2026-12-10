@@ -52,6 +52,10 @@ const SHARE: &str = r##"{% extends "base" %}
   </a>
   {% endif %}
 </header>
+{% if zone %}<details class="add-files">
+  <summary class="btn btn-ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg> Add files</summary>
+  <div class="drop">{% if add_secure %}{% include "dropzone" %}{% else %}<p class="drop-note">This page came over plain HTTP, so files sent from it wouldn't be private. Open the link starting with https:// to add files.</p>{% endif %}</div>
+</details>{% endif %}
 {% if count == 0 %}<p class="empty">Nothing here yet.</p>{% endif %}
 {% if locked %}<p class="empty">Some of these photos can't be shown right now. Try again in a little while.</p>{% endif %}
 <main id="grid" class="grid" aria-label="Photos and videos"></main>
@@ -118,6 +122,10 @@ const FOLDER: &str = r##"{% extends "base" %}
   </a>
   {% endif %}
 </header>
+{% if zone %}<details class="add-files">
+  <summary class="btn btn-ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg> Add files</summary>
+  <div class="drop">{% if add_secure %}{% include "dropzone" %}{% else %}<p class="drop-note">This page came over plain HTTP, so files sent from it wouldn't be private. Open the link starting with https:// to add files.</p>{% endif %}</div>
+</details>{% endif %}
 {% if not entries %}<p class="empty">This folder is empty.</p>{% endif %}
 <ul class="files" aria-label="Files">
 {% for e in entries %}
@@ -141,23 +149,27 @@ const DROP: &str = r##"{% extends "base" %}
 </header>
 <main class="drop">
   {% if note %}<p class="drop-note">{{ note }}</p>{% endif %}
-  <label class="drop-name">
+  {% include "dropzone" %}
+</main>
+<p class="foot">Sent privately with CloudForm. Only whoever made this link sees the files.</p>
+{% endblock %}"##;
+
+/// A sender's name, a drop zone and their files as they go (drop.js): upload links' pages, and
+/// folder links that let people add files. `zone` holds the script's settings and the hint.
+const DROPZONE: &str = r##"<label class="drop-name">
     <span>Your name</span>
     <input id="sender" class="field" maxlength="60" autocomplete="name" placeholder="So they know who sent these">
   </label>
   <div id="zone" class="zone" role="button" tabindex="0" aria-describedby="zone-hint">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg>
     <strong>Drop files here or choose them</strong>
-    <span id="zone-hint" class="meta">{% if per_person %}They go in a folder with your name.{% else %}They go straight to the folder this link is for.{% endif %} You won't see anyone else's files.</span>
+    <span id="zone-hint" class="meta">{{ zone.hint }}</span>
     <input id="pick" type="file" multiple hidden>
   </div>
   <p id="error" class="error" role="alert" hidden></p>
   <ul id="sent" class="files" aria-label="Your files" aria-live="polite"></ul>
-</main>
-<p class="foot">Sent privately with CloudForm. Only whoever made this link sees the files.</p>
-<script id="cfg" type="application/json">{{ cfg_json }}</script>
-<script src="/_cf/drop.js?v={{ v }}" defer></script>
-{% endblock %}"##;
+  <script id="cfg" type="application/json">{{ zone.cfg_json }}</script>
+  <script src="/_cf/drop.js?v={{ v }}" defer></script>"##;
 
 const PASSWORD: &str = r##"{% extends "base" %}
 {% block body %}
@@ -286,6 +298,7 @@ fn env() -> &'static Environment<'static> {
             ("file", FILE),
             ("folder", FOLDER),
             ("drop", DROP),
+            ("dropzone", DROPZONE),
             ("password", PASSWORD),
             ("message", MESSAGE),
             ("app", APP),
@@ -327,6 +340,38 @@ pub struct SharePage<'a> {
     pub og_image: Option<&'a str>,
     pub og: bool,
     pub server: &'a str,
+    /// The link lets people add files to its folder.
+    pub add: Option<AddFiles<'a>>,
+}
+
+/// A folder link's "Add files" panel.
+pub struct AddFiles<'a> {
+    pub token: &'a str,
+    /// The folder the page shows, relative to the shared one: files go there.
+    pub p: &'a str,
+    /// False when the page came over plain HTTP from outside: files sent from it wouldn't be
+    /// private, so the panel says to open the https:// link instead.
+    pub secure: bool,
+}
+
+/// What the drop zone needs: drop.js's settings (`<` escaped so they can't close the script tag)
+/// and the hint under it.
+fn zone(cfg: serde_json::Value, hint: &str) -> minijinja::Value {
+    let json = cfg
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+    context! { cfg_json => minijinja::Value::from_safe_string(json), hint }
+}
+
+fn add_zone(a: Option<&AddFiles<'_>>) -> Option<minijinja::Value> {
+    a.map(|a| {
+        zone(
+            serde_json::json!({ "token": a.token, "p": a.p, "reload": true }),
+            "They're added to this folder. Nothing already here can be changed or deleted.",
+        )
+    })
 }
 
 /// JSON for the page script; `<` is escaped so it can't close the script tag.
@@ -381,6 +426,7 @@ pub fn share_page(p: &SharePage<'_>) -> String {
             summary => summary, server => p.server, allow_download => p.allow_download,
             count => p.items.len(), size => (total > 0).then(|| human_size(total)), locked => p.locked,
             items_json => minijinja::Value::from_safe_string(items_json(p)),
+            zone => add_zone(p.add.as_ref()), add_secure => p.add.as_ref().is_some_and(|a| a.secure),
         },
     )
 }
@@ -429,6 +475,7 @@ pub struct FolderPage<'a> {
     pub allow_download: bool,
     pub zip: String,
     pub server: &'a str,
+    pub add: Option<AddFiles<'a>>,
 }
 
 /// A folder shared from a Files library: its files as a list, with subfolders to open.
@@ -447,6 +494,7 @@ pub fn folder_page(p: FolderPage<'_>) -> String {
         context! {
             title => p.heading, heading => p.heading, crumbs => p.crumbs, entries => p.entries,
             summary, files, allow_download => p.allow_download, zip => p.zip, server => p.server,
+            zone => add_zone(p.add.as_ref()), add_secure => p.add.as_ref().is_some_and(|a| a.secure),
         },
     )
 }
@@ -463,16 +511,16 @@ pub struct DropPage<'a> {
 
 /// An upload link's page: a name, a drop zone and the sender's own files as they go.
 pub fn drop_page(p: &DropPage<'_>) -> String {
-    let cfg = serde_json::json!({ "token": p.token, "left": p.left })
-        .to_string()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
+    let hint = if p.per_person {
+        "They go in a folder with your name. You won't see anyone else's files."
+    } else {
+        "They go straight to the folder this link is for. You won't see anyone else's files."
+    };
     render(
         "drop",
         context! {
-            title => p.title, note => p.note, per_person => p.per_person, server => p.server,
-            left => p.left.map(human_size), cfg_json => minijinja::Value::from_safe_string(cfg),
+            title => p.title, note => p.note, server => p.server, left => p.left.map(human_size),
+            zone => zone(serde_json::json!({ "token": p.token, "left": p.left }), hint),
         },
     )
 }
@@ -513,6 +561,7 @@ mod tests {
             og_image: Some("https://x/s/tok/p/1"),
             og: true,
             server: "Home",
+            add: None,
         });
         assert!(html.contains("&lt;b&gt;Beach&lt;") && !html.contains("<b>Beach"));
         assert!(!html.contains("can't be shown right now"));
@@ -530,6 +579,7 @@ mod tests {
                 og_image: None,
                 og: false,
                 server: "s",
+                add: None,
             }
         });
         assert!(!locked.contains("og:title"));

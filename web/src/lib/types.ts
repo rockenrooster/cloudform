@@ -775,6 +775,8 @@ export interface ShareCreate {
 	max_bytes?: number | null;
 	/** Upload links: each sender's files go in a folder named after them. */
 	per_person?: boolean;
+	/** Folder links: people may add files too (never change or delete any). */
+	allow_upload?: boolean;
 }
 
 /** `password: ""` removes the password; `expires_at: 0` removes the expiry. */
@@ -789,6 +791,8 @@ export interface SharePatch {
 	/** Upload links. `0` removes the limit. */
 	max_bytes?: number | null;
 	per_person?: boolean | null;
+	/** Folder links: people may add files too. */
+	allow_upload?: boolean | null;
 }
 
 export interface ShareInfo {
@@ -815,6 +819,8 @@ export interface ShareInfo {
 	received_files?: number;
 	received_bytes?: number;
 	last_received_at?: number | null;
+	/** Folder links: people may add files too (read and write). */
+	allow_upload?: boolean;
 }
 
 /** One file that came in through an upload link. */
