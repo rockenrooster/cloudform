@@ -474,4 +474,15 @@ CREATE TABLE music (
 CREATE INDEX music_seq ON music(library_id, seq);
 CREATE INDEX music_pending ON music(sha256, deleted, hash_error);
 "#,
+    r#"
+-- A music file's change time (fsutil::Stamp: NTFS ChangeTime, ctime elsewhere), as the last walk
+-- saw it. It moves even when a tag editor keeps the file's size and modified time.
+ALTER TABLE music ADD COLUMN ctime INTEGER;
+-- 1: a published file changed (or a Rescan asked) and is read again. From here on a changed file
+-- no longer loses its checksum as said above: it keeps its checksum and seq meanwhile, so phones go
+-- on listing it, and takes a new seq only if its checksum, size or modified time turn out changed.
+-- Rows from before have no ctime: the next walk marks every file once, which catches edits made
+-- before.
+ALTER TABLE music ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

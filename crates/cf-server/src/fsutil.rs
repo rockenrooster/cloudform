@@ -216,6 +216,141 @@ pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// What tells a file's versions apart without reading it: its size, modified time (ms) and change
+/// time. The change time moves on every write and every change to the file's metadata, even when a
+/// program puts the modified time back (a tag editor that keeps file dates). It is NTFS ChangeTime
+/// (100 ns ticks) on Windows and ctime (ns) elsewhere, and is only ever compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub mtime: i64,
+    pub ctime: i64,
+}
+
+/// A file's stamp. On Windows the file is opened for its attributes only, which works even while
+/// another program holds it open.
+#[cfg(windows)]
+pub fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)?;
+    let md = f.metadata()?;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            f.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Stamp {
+        size: md.len(),
+        mtime: mtime_ms(&md),
+        ctime: info.ChangeTime,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    let md = std::fs::metadata(path)?;
+    Ok(Stamp {
+        size: md.len(),
+        mtime: mtime_ms(&md),
+        ctime: ctime(&md),
+    })
+}
+
+#[cfg(not(windows))]
+fn ctime(md: &std::fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    md.ctime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(md.ctime_nsec())
+}
+
+/// The change time (as in `Stamp`) of every entry in a folder, by name. On Windows it is read from
+/// the folder's own listing, a batch of entries per call, so no file is opened.
+#[cfg(windows)]
+pub fn change_times(
+    dir: &Path,
+) -> std::io::Result<std::collections::HashMap<std::ffi::OsString, i64>> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FileFullDirectoryInfo,
+        GetFileInformationByHandleEx,
+    };
+    let d = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?;
+    // 64 KiB, 8-byte aligned like the entries Windows writes into it.
+    let mut buf = vec![0u64; 8 * 1024];
+    let mut out = std::collections::HashMap::new();
+    loop {
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                d.as_raw_handle(),
+                FileFullDirectoryInfo,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+            )
+        };
+        if ok == 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                return Ok(out);
+            }
+            return Err(e);
+        }
+        let base = buf.as_ptr().cast::<u8>();
+        let mut at = 0usize;
+        loop {
+            // SAFETY: Windows filled the buffer with whole entries, each at an 8-byte boundary,
+            // chained by NextEntryOffset (0 on the last); a name runs FileNameLength bytes past
+            // FileName, inside the buffer.
+            let (next, ctime, name) = unsafe {
+                let e = base.add(at).cast::<FILE_FULL_DIR_INFO>();
+                let name = std::slice::from_raw_parts(
+                    (&raw const (*e).FileName).cast::<u16>(),
+                    (*e).FileNameLength as usize / 2,
+                );
+                ((*e).NextEntryOffset, (*e).ChangeTime, name)
+            };
+            out.insert(std::ffi::OsString::from_wide(name), ctime);
+            if next == 0 {
+                break;
+            }
+            at += next as usize;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn change_times(
+    dir: &Path,
+) -> std::io::Result<std::collections::HashMap<std::ffi::OsString, i64>> {
+    let mut out = std::collections::HashMap::new();
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if let Ok(md) = e.metadata() {
+            out.insert(e.file_name(), ctime(&md));
+        }
+    }
+    Ok(out)
+}
+
 /// One physical disk's health, as Windows reports it (`Get-PhysicalDisk`; no admin rights needed).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiskHealth {
@@ -318,6 +453,50 @@ mod tests {
         write_atomic(&p, b"one").unwrap();
         write_atomic(&p, b"two").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
+    }
+
+    /// What music sync relies on to see tag edits: a write that keeps the size, with the modified
+    /// time put back afterwards (SetFileTime), still moves the change time, both in the file's own
+    /// stamp and in its folder's listing. Reading the file or only looking at it moves nothing.
+    #[test]
+    fn change_time_moves_when_the_date_is_put_back() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("song.mp3");
+        std::fs::write(&p, vec![b'x'; 64 * 1024]).unwrap();
+        let listed = |p: &Path| change_times(d.path()).unwrap()[p.file_name().unwrap()];
+        let first = stamp(&p).unwrap();
+        assert_eq!(listed(&p), first.ctime);
+        // Room for the clock to tick: NTFS stamps change times with the system time.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::fs::read(&p).unwrap();
+        assert_eq!(stamp(&p).unwrap(), first);
+        assert_eq!(listed(&p), first.ctime);
+
+        // A tag editor's edit: new bytes inside the tag's padding, then the old date back.
+        let modified = std::fs::metadata(&p).unwrap().modified().unwrap();
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.seek(SeekFrom::Start(100)).unwrap();
+            f.write_all(b"New title").unwrap();
+            f.set_modified(modified).unwrap();
+        }
+        let edited = stamp(&p).unwrap();
+        assert_eq!((edited.size, edited.mtime), (first.size, first.mtime));
+        assert_ne!(edited.ctime, first.ctime, "change time didn't move");
+        assert_eq!(listed(&p), edited.ctime);
+
+        // Only an attribute: the change time moves too (the contents don't).
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm.clone()).unwrap();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&p, perm).unwrap();
+        let touched = stamp(&p).unwrap();
+        assert_ne!(touched.ctime, edited.ctime);
+        assert_eq!(listed(&p), touched.ctime);
     }
 
     #[cfg(windows)]

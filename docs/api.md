@@ -81,7 +81,7 @@ request isn't a browser at home (where it gets a session that can only set one u
 | POST | `/api/v1/admin/libraries` | A | `NewLibrary` → `LibraryInfo` |
 | PATCH | `/api/v1/admin/libraries/{id}` | A | `LibraryPatch` → `LibraryInfo` |
 | DELETE | `/api/v1/admin/libraries/{id}` | A | → 204 (files untouched) |
-| POST | `/api/v1/admin/libraries/{id}/rescan` | A | → 202 |
+| POST | `/api/v1/admin/libraries/{id}/rescan` | A | → 202 (a music library: every file is also read again for its checksum) |
 | GET | `/api/v1/admin/users` | A | → `AdminUser[]` |
 | POST | `/api/v1/admin/users` | A | `NewUser` → `AdminUser` |
 | PATCH | `/api/v1/admin/users/{id}` | A | `UserPatch` → `AdminUser` (`backup_dir`: any folder for their phones, paired ones too, `""` = default; outside the libraries it becomes a new library granted to them; `can_edit_photos`: they may turn photos they see, whoever's phone they came from) |
@@ -286,6 +286,10 @@ libraries are added with `NewLibrary.music: true` and never show in the photo ro
 | PUT | `/api/v1/music/status` | TrueForm | `MusicStatus` → 204 |
 | GET | `/api/v1/admin/music` | A | → `MusicAdmin` |
 | PUT | `/api/v1/admin/music/libraries/{id}/accounts` | A | `MusicAccounts` → 204 (non-admin accounts that may sync it) |
+
+A file that changes on the PC (its size, modified time or change time: a tag editor that keeps file
+dates counts) stays in `changes` with its old `sha256` until it has been read again. Then it comes
+again with a new `seq`, but only if its checksum, size or `mtime` changed.
 
 Errors that pause one library: 503 `library_offline`, 507 `disk_full` (uploads).
 

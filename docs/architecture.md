@@ -316,9 +316,14 @@ owner picks (design: `docs/plan/12-sync.md` in the TrueForm repository).
 - **Index** (`music` table in the cache database): audio files (TrueForm's list) and artwork (jpg,
   jpeg, png, webp in a folder that holds audio), with SHA-256 read in the background. A file joins
   the change feed (`seq`) once its checksum is known; a published file that goes away stays as a
-  tombstone; a changed file keeps its old row until it is read again. A watcher walks a library again
-  3 s after it changes; nightly rescans walk them too; an offline drive is never walked, so phones
-  keep what they have. A deleted cache gives a new `cache_id` and phones read everything again.
+  tombstone. A walk sees a file changed when its size, modified time or change time (NTFS
+  ChangeTime, read a folder at a time) differs, so a tag editor that keeps file dates is caught too.
+  A changed file stays listed with its old checksum until it has been read again (`recheck`), and
+  takes a new `seq` only if its checksum, size or date changed. A watcher walks a library again 3 s
+  after it changes; nightly rescans walk them too; "Read again" on the Music sync page (the library
+  rescan route) also reads every file of the library for its checksum. An offline drive is never
+  walked, so phones keep what they have. A deleted cache gives a new `cache_id` and phones read
+  everything again.
 - **TrueForm devices** pair with `app=trueform` and may call only the music routes, their heartbeat
   and the Trash. Uploads land at the phone's path and never over another file; "send the changed
   copy" names the checksum it replaces, and that copy goes to the Trash first. Deletes go to the

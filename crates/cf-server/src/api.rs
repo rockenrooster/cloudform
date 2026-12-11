@@ -1554,7 +1554,8 @@ async fn rescan_library(
     let a = app.clone();
     tokio::spawn(async move {
         let r = match lib.kind {
-            library::Kind::Music => crate::music::index(&a, &lib).await,
+            // Every file read again for its checksum, not only the walk.
+            library::Kind::Music => crate::music::rescan(&a, &lib).await,
             library::Kind::Photos => scanner::full_scan(&a, &lib).await,
             library::Kind::Files => Ok(()),
         };

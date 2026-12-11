@@ -3,7 +3,11 @@
 //! Music libraries are ordinary folders on the PC, kept apart from photos: the photo scanner never
 //! reads them, they are never a backup destination and never in a group. Their audio files and
 //! artwork (images in a folder that holds audio) are indexed here with SHA-256; phones follow the
-//! index through a change feed and download with Range. Phone-side changes reach the PC only after
+//! index through a change feed and download with Range. A walk notices a changed file by its size,
+//! modified time and change time (`fsutil::Stamp`), so a tag editor that keeps file dates is caught
+//! too. A published file that changed stays listed with its old checksum until it is read again,
+//! and takes a new place in the feed only if its checksum, size or date changed (`rescan` reads a
+//! whole library again the same way). Phone-side changes reach the PC only after
 //! their owner confirmed them on the phone: uploads never overwrite (a replaced copy goes to the
 //! Trash first), and deletes go to the Trash, by admins' phones for any file and by other accounts'
 //! phones only for files their phones sent. Design: docs/plan/12-sync.md in the TrueForm repository.
@@ -32,6 +36,7 @@ use crate::app::{App, random_hex};
 use crate::auth::{Admin, Caller};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
+use crate::fsutil::Stamp;
 use crate::library::{self, Library, human_bytes, norm_rel, safe_join, sanitize_name};
 
 type S = State<Arc<App>>;
@@ -101,6 +106,8 @@ fn skip(name: &str) -> bool {
 struct Found {
     size: u64,
     mtime: i64,
+    /// None when its folder's change times couldn't be read: size and date decide alone then.
+    ctime: Option<i64>,
 }
 
 /// A library's syncable files by relative path: audio, and artwork in folders that hold audio.
@@ -108,8 +115,12 @@ fn walk(root: &Path) -> HashMap<String, Found> {
     let mut audio_dirs = HashSet::new();
     let mut art = vec![];
     let mut out = HashMap::new();
+    // Change times are read a folder at a time; a folder's files come before its subfolders, so
+    // each folder is read once.
+    let mut ctimes: (PathBuf, HashMap<std::ffi::OsString, i64>) = Default::default();
     let entries = walkdir::WalkDir::new(root)
         .follow_links(false)
+        .sort_by(|a, b| a.file_type().is_dir().cmp(&b.file_type().is_dir()))
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !skip(&e.file_name().to_string_lossy()));
     for e in entries.filter_map(|e| e.ok()) {
@@ -124,9 +135,15 @@ fn walk(root: &Path) -> HashMap<String, Found> {
         let (Some(rel), Ok(md)) = (library::rel_of(root, e.path()), e.metadata()) else {
             continue;
         };
+        let folder = e.path().parent().unwrap_or(root);
+        if ctimes.0 != folder {
+            let read = crate::fsutil::change_times(folder).unwrap_or_default();
+            ctimes = (folder.to_path_buf(), read);
+        }
         let f = Found {
             size: md.len(),
             mtime: crate::fsutil::mtime_ms(&md),
+            ctime: ctimes.1.get(e.file_name()).copied(),
         };
         let dir = parent_of(&rel).to_string();
         if audio {
@@ -158,16 +175,13 @@ fn sha256_file(p: &Path) -> std::io::Result<String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// A file's SHA-256 with the size and date it had while read; None when it changed meanwhile.
-fn hash_stable(p: &Path) -> std::io::Result<Option<(String, u64, i64)>> {
-    let before = std::fs::metadata(p)?;
+/// A file's SHA-256 with the stamp it had while read; None when it changed meanwhile (its size,
+/// modified time or change time moved).
+fn hash_stable(p: &Path) -> std::io::Result<Option<(String, Stamp)>> {
+    let before = crate::fsutil::stamp(p)?;
     let sha = sha256_file(p)?;
-    let after = std::fs::metadata(p)?;
-    let (size, mtime) = (after.len(), crate::fsutil::mtime_ms(&after));
-    if size != before.len() || mtime != crate::fsutil::mtime_ms(&before) {
-        return Ok(None);
-    }
-    Ok(Some((sha, size, mtime)))
+    let after = crate::fsutil::stamp(p)?;
+    Ok((after == before).then_some((sha, after)))
 }
 
 /// A file left a library: phones that had it learn so (a row they saw stays as a tombstone).
@@ -184,20 +198,14 @@ fn forget(c: &Connection, app: &App, lib_id: i64, rel: &str) -> Result<()> {
 }
 
 /// A file CloudForm itself just placed, with its checksum known: published at once.
-fn publish(
-    c: &Connection,
-    app: &App,
-    lib_id: i64,
-    rel: &str,
-    size: u64,
-    mtime: i64,
-    sha: &str,
-) -> Result<()> {
+fn publish(c: &Connection, app: &App, lib_id: i64, rel: &str, st: Stamp, sha: &str) -> Result<()> {
     c.execute(
-        "INSERT INTO music(library_id, path, size, mtime, sha256, seq, deleted, hash_error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)
+        "INSERT INTO music(library_id, path, size, mtime, ctime, sha256, seq, deleted, hash_error, recheck)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0)
          ON CONFLICT(library_id, path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime,
-           sha256 = excluded.sha256, seq = excluded.seq, deleted = 0, hash_error = 0",
-        params![lib_id, rel, size as i64, mtime, sha, app.music.next_seq()],
+           ctime = excluded.ctime, sha256 = excluded.sha256, seq = excluded.seq, deleted = 0,
+           hash_error = 0, recheck = 0",
+        params![lib_id, rel, st.size as i64, st.mtime, st.ctime, sha, app.music.next_seq()],
     )?;
     Ok(())
 }
@@ -302,18 +310,33 @@ pub async fn index(app: &Arc<App>, lib: &Library) -> Result<()> {
     let root = lib.path.clone();
     let found = tokio::task::spawn_blocking(move || walk(&root)).await?;
     let (lib_id, app2) = (lib.id, app.clone());
-    let changed = app
+    let (changed, again) = app
         .cache
         .write(move |c| {
-            // size, mtime, published, deleted
-            let known: HashMap<String, (u64, i64, bool, bool)> = {
+            struct Known {
+                size: u64,
+                mtime: i64,
+                ctime: Option<i64>,
+                hashed: bool,
+                recheck: bool,
+                deleted: bool,
+            }
+            let known: HashMap<String, Known> = {
                 let mut st = c.prepare(
-                    "SELECT path, size, mtime, seq > 0, deleted FROM music WHERE library_id = ?1",
+                    "SELECT path, size, mtime, ctime, sha256 IS NOT NULL, recheck, deleted FROM music
+                     WHERE library_id = ?1",
                 )?;
                 let rows = st.query_map([lib_id], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?, r.get(4)?),
+                        Known {
+                            size: r.get::<_, i64>(1)? as u64,
+                            mtime: r.get(2)?,
+                            ctime: r.get(3)?,
+                            hashed: r.get(4)?,
+                            recheck: r.get(5)?,
+                            deleted: r.get(6)?,
+                        },
                     ))
                 })?;
                 rows.collect::<Result<_, _>>()?
@@ -324,117 +347,198 @@ pub async fn index(app: &Arc<App>, lib: &Library) -> Result<()> {
                 "UPDATE music SET hash_error = 0 WHERE library_id = ?1 AND hash_error = 1",
                 [lib_id],
             )?;
-            let mut n = 0u64;
+            // New, back, gone or changed before being read; published files to read again.
+            let (mut changed, mut again) = (0u64, 0u64);
             for (path, f) in &found {
-                match known.get(path) {
-                    Some(&(size, mtime, _, false)) if size == f.size && mtime == f.mtime => {}
-                    Some(_) => {
-                        tx.execute(
-                            "UPDATE music SET size = ?3, mtime = ?4, sha256 = NULL, deleted = 0 WHERE library_id = ?1 AND path = ?2",
-                            params![lib_id, path, f.size as i64, f.mtime],
-                        )?;
-                        n += 1;
-                    }
-                    None => {
-                        tx.execute(
-                            "INSERT INTO music(library_id, path, size, mtime) VALUES (?1, ?2, ?3, ?4)",
-                            params![lib_id, path, f.size as i64, f.mtime],
-                        )?;
-                        n += 1;
-                    }
-                }
+                let Some(k) = known.get(path) else {
+                    tx.execute(
+                        "INSERT INTO music(library_id, path, size, mtime, ctime) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![lib_id, path, f.size as i64, f.mtime, f.ctime],
+                    )?;
+                    changed += 1;
+                    continue;
+                };
+                // Rows from before change times were kept have none: each is read once again.
+                let same_ctime = f.ctime.is_none() || f.ctime == k.ctime;
+                let same = k.size == f.size && k.mtime == f.mtime && same_ctime;
+                let sql = if k.deleted {
+                    // Back after it went away: read like a new file.
+                    "UPDATE music SET size = ?3, mtime = ?4, ctime = COALESCE(?5, ctime), sha256 = NULL,
+                       recheck = 0, deleted = 0 WHERE library_id = ?1 AND path = ?2"
+                } else if same || (k.hashed && k.recheck && same_ctime) {
+                    // Unchanged, or already waiting to be read again.
+                    continue;
+                } else if !k.hashed {
+                    "UPDATE music SET size = ?3, mtime = ?4, ctime = COALESCE(?5, ctime)
+                     WHERE library_id = ?1 AND path = ?2"
+                } else {
+                    // Published: phones keep its checksum, size and date until it has been read
+                    // again. Without a checksum it would drop out of a listing from scratch, and a
+                    // phone would take its copy for one deleted on the PC.
+                    again += 1;
+                    tx.execute(
+                        "UPDATE music SET recheck = 1, ctime = COALESCE(?3, ctime) WHERE library_id = ?1 AND path = ?2",
+                        params![lib_id, path, f.ctime],
+                    )?;
+                    continue;
+                };
+                tx.execute(sql, params![lib_id, path, f.size as i64, f.mtime, f.ctime])?;
+                changed += 1;
             }
-            for (path, &(_, _, _, deleted)) in &known {
-                if !deleted && !found.contains_key(path) {
+            for (path, k) in &known {
+                if !k.deleted && !found.contains_key(path) {
                     forget(&tx, &app2, lib_id, path)?;
-                    n += 1;
+                    changed += 1;
                 }
             }
             tx.commit()?;
-            Ok(n)
+            Ok((changed, again))
         })
         .await?;
-    if changed > 0 {
-        tracing::info!("music: {} changed in {}", changed, lib.name);
+    if changed + again > 0 {
+        tracing::info!(
+            "music: {changed} changed and {again} to read again in {}",
+            lib.name
+        );
         app.music.hash_wake.notify_one();
     }
+    Ok(())
+}
+
+/// Settings → Music sync → Read again: a walk, then every file of the library read again for its
+/// checksum, for changes that left no trace in a file's size and dates. Phones hear only of files
+/// whose checksum, size or date changed.
+pub async fn rescan(app: &Arc<App>, lib: &Library) -> Result<()> {
+    index(app, lib).await?;
+    if !lib.music() || !app.settings().music_sync || !lib.online() {
+        return Ok(());
+    }
+    let lib_id = lib.id;
+    let n = app
+        .cache
+        .write(move |c| {
+            Ok(c.execute(
+                "UPDATE music SET recheck = 1 WHERE library_id = ?1 AND deleted = 0 AND sha256 IS NOT NULL",
+                [lib_id],
+            )?)
+        })
+        .await?;
+    tracing::info!("music: reading all {n} files of {} again", lib.name);
+    app.music.hash_wake.notify_one();
     Ok(())
 }
 
 /// Reads the checksum of every new or changed file; each one joins the change feed when done.
 async fn hash_loop(app: Arc<App>) {
     loop {
-        let work: Vec<(i64, String)> = if app.settings().music_sync {
-            app.cache
-                .read(|c| {
-                    let mut st = c.prepare(
-                        "SELECT library_id, path FROM music WHERE sha256 IS NULL AND deleted = 0 AND hash_error = 0 LIMIT 200",
-                    )?;
-                    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                    Ok(rows.collect::<Result<Vec<_>, _>>()?)
-                })
-                .await
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
-        if work.is_empty() {
-            tokio::select! {
-                _ = app.music.hash_wake.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(600)) => {}
-                _ = app.shutdown.cancelled() => return,
-            }
-            continue;
-        }
-        let libs: HashMap<i64, Library> = app
-            .state
-            .read(library::music)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|l| (l.id, l))
-            .collect();
-        for (lib_id, rel) in work {
+        if app.settings().music_sync && hash_batch(&app).await > 0 {
             if app.shutdown.is_cancelled() {
                 return;
             }
-            let path = libs
-                .get(&lib_id)
-                .and_then(|l| safe_join(&l.path, &rel).ok());
-            let r = match path {
-                Some(p) => tokio::task::spawn_blocking(move || hash_stable(&p))
-                    .await
-                    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string()))),
-                None => Err(std::io::Error::other("library gone")),
-            };
-            let app2 = app.clone();
-            let _ = app
-                .cache
-                .write(move |c| {
-                    match r {
-                        Ok(Some((sha, size, mtime))) => {
-                            c.execute(
-                                "UPDATE music SET sha256 = ?3, size = ?4, mtime = ?5, seq = ?6
-                                 WHERE library_id = ?1 AND path = ?2 AND sha256 IS NULL AND deleted = 0",
-                                params![lib_id, rel, sha, size as i64, mtime, app2.music.next_seq()],
-                            )?;
-                        }
-                        // Changed while being read: read again on the next round.
-                        Ok(None) => {}
-                        // Unreadable or gone: left alone until the next walk.
-                        Err(e) => {
-                            tracing::info!("music: can't read {rel}: {e}");
-                            c.execute(
-                                "UPDATE music SET hash_error = 1 WHERE library_id = ?1 AND path = ?2",
-                                params![lib_id, rel],
-                            )?;
-                        }
-                    }
-                    Ok(())
-                })
-                .await;
+            continue;
+        }
+        tokio::select! {
+            _ = app.music.hash_wake.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(600)) => {}
+            _ = app.shutdown.cancelled() => return,
         }
     }
+}
+
+/// Reads up to 200 files waiting for their checksum: new ones first, then published ones marked to
+/// be read again. Returns how many it took.
+async fn hash_batch(app: &Arc<App>) -> usize {
+    let work: Vec<(i64, String, Option<i64>)> = app
+        .cache
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT library_id, path, ctime FROM music
+                 WHERE (sha256 IS NULL OR recheck = 1) AND deleted = 0 AND hash_error = 0
+                 ORDER BY sha256 IS NOT NULL LIMIT 200",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap_or_default();
+    if work.is_empty() {
+        return 0;
+    }
+    let took = work.len();
+    let libs: HashMap<i64, Library> = app
+        .state
+        .read(library::music)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| (l.id, l))
+        .collect();
+    for (lib_id, rel, seen) in work {
+        if app.shutdown.is_cancelled() {
+            break;
+        }
+        let path = libs
+            .get(&lib_id)
+            .and_then(|l| safe_join(&l.path, &rel).ok());
+        let r = match path {
+            Some(p) => tokio::task::spawn_blocking(move || hash_stable(&p))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string()))),
+            None => Err(std::io::Error::other("library gone")),
+        };
+        let app2 = app.clone();
+        let _ = app
+            .cache
+            .write(move |c| {
+                match r {
+                    Ok(Some((sha, st))) => {
+                        // The row as the walk left it. When a walk saw the file change again
+                        // meanwhile (another change time), it is read once more next round.
+                        let row: Option<(Option<String>, i64, i64)> = c
+                            .query_row(
+                                "SELECT sha256, size, mtime FROM music WHERE library_id = ?1 AND path = ?2
+                                   AND deleted = 0 AND (sha256 IS NULL OR recheck = 1) AND ctime IS ?3",
+                                params![lib_id, rel, seen],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            )
+                            .optional()?;
+                        match row {
+                            None => {}
+                            // Read again and the same: nothing for phones.
+                            Some((Some(old), size, mtime))
+                                if old == sha && size == st.size as i64 && mtime == st.mtime =>
+                            {
+                                c.execute(
+                                    "UPDATE music SET recheck = 0 WHERE library_id = ?1 AND path = ?2",
+                                    params![lib_id, rel],
+                                )?;
+                            }
+                            Some(_) => {
+                                c.execute(
+                                    "UPDATE music SET sha256 = ?3, size = ?4, mtime = ?5, seq = ?6, recheck = 0
+                                     WHERE library_id = ?1 AND path = ?2",
+                                    params![lib_id, rel, sha, st.size as i64, st.mtime, app2.music.next_seq()],
+                                )?;
+                            }
+                        }
+                    }
+                    // Changed while being read: read again on the next round.
+                    Ok(None) => {}
+                    // Unreadable or gone: left alone until the next walk (a published file keeps
+                    // its checksum meanwhile).
+                    Err(e) => {
+                        tracing::info!("music: can't read {rel}: {e}");
+                        c.execute(
+                            "UPDATE music SET hash_error = 1 WHERE library_id = ?1 AND path = ?2",
+                            params![lib_id, rel],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await;
+    }
+    took
 }
 
 /// A file put back from the Trash (a phone's Undo, say): published at once, so the phone gets it on its very next run
@@ -456,15 +560,13 @@ pub async fn restored(app: &Arc<App>, lib: &Library, rel: &str) {
     if !is_audio(name) && !is_art(name) {
         return;
     }
-    let Ok(Ok(Some((sha, size, mtime)))) =
-        tokio::task::spawn_blocking(move || hash_stable(&p)).await
-    else {
+    let Ok(Ok(Some((sha, st)))) = tokio::task::spawn_blocking(move || hash_stable(&p)).await else {
         return;
     };
     let (app2, lib_id, rel) = (app.clone(), lib.id, rel.to_string());
     if let Err(e) = app
         .cache
-        .write(move |c| publish(c, &app2, lib_id, &rel, size, mtime, &sha))
+        .write(move |c| publish(c, &app2, lib_id, &rel, st, &sha))
         .await
     {
         tracing::warn!("music: publishing a restored file failed: {e:#}");
@@ -629,20 +731,19 @@ fn not_yours() -> AppError {
     )
 }
 
-/// The SHA-256 of a library file as it is now: from the index while its size and date still match,
-/// else read again.
+/// The SHA-256 of a library file as it is now: from the index while its size, date and change time
+/// still match and no new read is due, else read again.
 async fn current_sha(app: &Arc<App>, lib: &Library, rel: &str) -> ApiResult<String> {
     let p = safe_join(&lib.path, rel)?;
-    let md = std::fs::metadata(&p)?;
-    let (size, mtime) = (md.len() as i64, crate::fsutil::mtime_ms(&md));
+    let st = crate::fsutil::stamp(&p)?;
     let (lib_id, rel2) = (lib.id, rel.to_string());
     let known: Option<String> = app
         .cache
         .read(move |c| {
             Ok(c.query_row(
                 "SELECT sha256 FROM music WHERE library_id = ?1 AND path = ?2 AND size = ?3 AND mtime = ?4
-                   AND deleted = 0 AND sha256 IS NOT NULL",
-                params![lib_id, rel2, size, mtime],
+                   AND ctime = ?5 AND recheck = 0 AND deleted = 0 AND sha256 IS NOT NULL",
+                params![lib_id, rel2, st.size as i64, st.mtime, st.ctime],
                 |r| r.get(0),
             )
             .optional()?)
@@ -654,7 +755,7 @@ async fn current_sha(app: &Arc<App>, lib: &Library, rel: &str) -> ApiResult<Stri
     let read = tokio::task::spawn_blocking(move || hash_stable(&p))
         .await
         .map_err(|e| AppError::internal(e.to_string()))??;
-    read.map(|(h, _, _)| h).ok_or_else(|| {
+    read.map(|(h, _)| h).ok_or_else(|| {
         AppError::conflict("That file is changing on the PC right now. Try again in a moment.")
     })
 }
@@ -1094,7 +1195,7 @@ async fn upload_commit(
     }
     crate::fsutil::rename_no_replace(&tmp_path(&lib, &u.id), &target)
         .map_err(|e| AppError::internal(format!("place {}: {e}", target.display())))?;
-    let md = std::fs::metadata(&target)?;
+    let st = crate::fsutil::stamp(&target)?;
     let (app2, lib_id, user, rel, sha) = (
         app.clone(),
         lib.id,
@@ -1102,7 +1203,6 @@ async fn upload_commit(
         u.path.clone(),
         u.sha256.clone(),
     );
-    let (fsize, mtime) = (md.len(), crate::fsutil::mtime_ms(&md));
     let id2 = u.id.clone();
     app.state
         .write(move |c| {
@@ -1117,7 +1217,7 @@ async fn upload_commit(
         .await?;
     let rel = u.path.clone();
     app.cache
-        .write(move |c| publish(c, &app2, lib_id, &rel, fsize, mtime, &sha))
+        .write(move |c| publish(c, &app2, lib_id, &rel, st, &sha))
         .await?;
     app.audit(
         Some(caller.user.id),
@@ -1405,6 +1505,138 @@ mod tests {
                 "Rock/Album/cover.jpg"
             ]
         );
+    }
+
+    /// A music file's checksum, seq and whether it waits to be read again.
+    async fn row(e: &crate::ingest::props::Env, rel: &str) -> (Option<String>, i64, bool) {
+        let (lib, rel) = (e.lib.id, rel.to_string());
+        e.app
+            .cache
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT sha256, seq, recheck FROM music WHERE library_id = ?1 AND path = ?2",
+                    params![lib, rel],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Everything the checksum worker has to do now.
+    async fn hash_all(app: &Arc<App>) {
+        for _ in 0..10 {
+            if hash_batch(app).await == 0 {
+                return;
+            }
+        }
+        panic!("the checksum worker never finished");
+    }
+
+    /// The owner's case: a tag editor rewrites a song inside its tag's padding and puts the date
+    /// back, so size and date stay the same, yet phones get the new file. Touching only an
+    /// attribute, the first walk after the upgrade and a Rescan read files again and publish nothing.
+    #[tokio::test]
+    async fn edits_that_keep_size_and_date_reach_phones() {
+        let mut e = crate::ingest::props::env().await;
+        let id = e.lib.id;
+        e.app
+            .state
+            .write(move |c| {
+                Ok(c.execute("UPDATE libraries SET kind = 'music' WHERE id = ?1", [id])?)
+            })
+            .await
+            .unwrap();
+        e.lib.kind = library::Kind::Music;
+        let mut s = e.app.settings();
+        s.music_sync = true;
+        e.app.save_settings(s).await.unwrap();
+        let (song, cover) = ("Album/01 Song.mp3", "Album/cover.jpg");
+        let path = e.lib.path.join(song);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut bytes = b"ID3 Old title".to_vec();
+        bytes.resize(64 * 1024, 0);
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(e.lib.path.join(cover), b"art").unwrap();
+        index(&e.app, &e.lib).await.unwrap();
+        hash_all(&e.app).await;
+        let (Some(sha1), seq1, false) = row(&e, song).await else {
+            panic!("not published");
+        };
+        let art = row(&e, cover).await;
+        let spent = || e.app.music.seq.load(Ordering::SeqCst);
+        // NTFS stamps change times with the system clock: let it tick between changes.
+        let tick = || tokio::time::sleep(Duration::from_millis(50));
+        let read_only = |on: bool| {
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&path, p).unwrap();
+        };
+
+        // Only an attribute changed: read again while still listed, and nothing for phones.
+        tick().await;
+        read_only(true);
+        read_only(false);
+        let before = spent();
+        index(&e.app, &e.lib).await.unwrap();
+        assert_eq!(row(&e, song).await, (Some(sha1.clone()), seq1, true));
+        hash_all(&e.app).await;
+        assert_eq!(row(&e, song).await, (Some(sha1.clone()), seq1, false));
+        assert_eq!(spent(), before);
+
+        // The tag edit: new bytes inside the padding, then the old date back.
+        tick().await;
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.seek(SeekFrom::Start(4)).unwrap();
+            f.write_all(b"New title").unwrap();
+            f.set_modified(modified).unwrap();
+        }
+        index(&e.app, &e.lib).await.unwrap();
+        // Phones keep the old checksum until the new one is known.
+        assert_eq!(row(&e, song).await, (Some(sha1.clone()), seq1, true));
+        hash_all(&e.app).await;
+        let (sha2, seq2, waiting) = row(&e, song).await;
+        assert_eq!(sha2.as_deref(), Some(sha256_file(&path).unwrap().as_str()));
+        assert!(sha2.as_deref() != Some(sha1.as_str()) && seq2 > seq1 && !waiting);
+
+        // A tag that outgrew its padding: the size changes, and the same holds.
+        tick().await;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"more")
+            .unwrap();
+        index(&e.app, &e.lib).await.unwrap();
+        assert_eq!(row(&e, song).await, (sha2.clone(), seq2, true));
+        hash_all(&e.app).await;
+        let now = row(&e, song).await;
+        assert!(now.0 != sha2 && now.1 > seq2 && !now.2);
+
+        // Rows from before change times were kept: every file is read once more, none published.
+        let before = spent();
+        e.app
+            .cache
+            .write(|c| Ok(c.execute("UPDATE music SET ctime = NULL", [])?))
+            .await
+            .unwrap();
+        index(&e.app, &e.lib).await.unwrap();
+        assert!(row(&e, song).await.2 && row(&e, cover).await.2);
+        hash_all(&e.app).await;
+        assert_eq!(row(&e, song).await, now);
+        assert_eq!(row(&e, cover).await, art);
+        index(&e.app, &e.lib).await.unwrap();
+        assert!(!row(&e, song).await.2 && !row(&e, cover).await.2);
+
+        // Rescan reads every file again; unchanged files publish nothing.
+        rescan(&e.app, &e.lib).await.unwrap();
+        assert!(row(&e, song).await.2 && row(&e, cover).await.2);
+        hash_all(&e.app).await;
+        assert_eq!(row(&e, song).await, now);
+        assert_eq!(row(&e, cover).await, art);
+        assert_eq!(spent(), before);
     }
 
     #[test]
