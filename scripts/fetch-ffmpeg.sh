@@ -2,7 +2,7 @@
 # Puts ffmpeg.exe, ffprobe.exe, their DLLs and the license into <out-dir>, from the newest LGPL
 # "shared" Windows build of FFmpeg-Builds (formerly BtbN/FFmpeg-Builds), after checking its
 # published SHA-256.
-#   scripts/fetch-ffmpeg.sh <out-dir>        (needs gh with GH_TOKEN, curl, unzip, sha256sum)
+#   scripts/fetch-ffmpeg.sh <out-dir>        (needs gh with GH_TOKEN, curl, sha256sum, and unzip or python)
 # The release workflow ships the folder inside the server zip as ffmpeg\.
 set -euo pipefail
 OUT="$1"
@@ -22,7 +22,8 @@ curl -fsSL -o "$TMP/$NAME" "$(asset "$NAME")"
 curl -fsSL -o "$TMP/checksums.sha256" "$(asset checksums.sha256)"
 (cd "$TMP" && grep -E "  $NAME\$" checksums.sha256 | sha256sum -c -)
 
-unzip -q "$TMP/$NAME" -d "$TMP/x"
+# The Windows runners' Git Bash has no unzip since image 20261207: Python's zipfile does the same.
+if command -v unzip >/dev/null; then unzip -q "$TMP/$NAME" -d "$TMP/x"; else python -m zipfile -e "$TMP/$NAME" "$TMP/x"; fi
 SRC=$(find "$TMP/x" -mindepth 1 -maxdepth 1 -type d | head -1)
 mkdir -p "$OUT"
 cp "$SRC"/bin/ffmpeg.exe "$SRC"/bin/ffprobe.exe "$SRC"/bin/*.dll "$OUT"/
