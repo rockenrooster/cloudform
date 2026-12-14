@@ -78,6 +78,7 @@ subscription, and nothing leaves the house unless you share it.
   unless you allow them, and chat apps show a preview.
 - **Request files**: send someone a link, and the files they drop on it land in a folder you
   choose, without them seeing anything else.
+- A folder link can also let people **add files** to the folder they see (read and write).
 
 ### 📁 Files, not just photos
 
@@ -106,7 +107,8 @@ subscription, and nothing leaves the house unless you share it.
 
 ### 🔧 Looks after itself
 
-- One Windows service with its database built in, and a tray icon that shows it's running.
+- One Windows service with its database built in, and a tray icon that shows it's running. It runs at
+  the lowest CPU and disk priority, so it never slows down a game or your work.
 - Updates are signed, install at a quiet hour, and roll back on their own if something's wrong.
 - A **Health** page and phone alerts warn about full or failing drives, quiet phones and
   certificate problems. A nightly snapshot keeps accounts, albums and links safe.
