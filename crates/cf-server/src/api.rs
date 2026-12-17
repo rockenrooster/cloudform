@@ -12,7 +12,7 @@ use cf_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use tower_http::compression::CompressionLayer;
-use tower_http::compression::predicate::{NotForContentType, Predicate};
+use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::app::{
@@ -86,14 +86,6 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::cast::routes())
         .layer(DefaultBodyLimit::max(9 * 1024 * 1024));
 
-    let compress = CompressionLayer::new().compress_when(
-        tower_http::compression::DefaultPredicate::new()
-            .and(NotForContentType::const_new("video/"))
-            .and(NotForContentType::const_new("application/zip"))
-            .and(NotForContentType::const_new("application/octet-stream"))
-            .and(NotForContentType::const_new("application/vnd.android")),
-    );
-
     Router::new()
         .route("/health", get(health_ping))
         .nest("/api/v1", api)
@@ -111,9 +103,44 @@ pub fn router(app: Arc<App>) -> Router {
             header::HeaderName::from_static(VERSION_HEADER),
             HeaderValue::from_static(VERSION),
         ))
-        .layer(compress)
+        .layer(compression())
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(app)
+}
+
+fn compression() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new().compress_when(SizeAbove::default().and(compressible))
+}
+
+/// Gzip only for the web app, the API's JSON and pages: text that shrinks a lot. A file's own
+/// bytes (a song, a PDF, a text file, an archive) go as they are, with their length and byte
+/// ranges, so a download shows its progress and can resume, and the PC doesn't spend its time
+/// squeezing a FLAC for a phone.
+fn compressible(
+    _: StatusCode,
+    _: axum::http::Version,
+    h: &HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    if h.contains_key(header::CONTENT_DISPOSITION) {
+        return false;
+    }
+    let ct = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ct = ct.split(';').next().unwrap_or("").trim();
+    let ct = ct.to_ascii_lowercase();
+    (ct.starts_with("text/") && ct != "text/event-stream")
+        || matches!(
+            ct.as_str(),
+            "application/json"
+                | "application/javascript"
+                | "application/manifest+json"
+                | "application/xml"
+                | "application/wasm"
+                | "image/svg+xml"
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -2660,4 +2687,56 @@ async fn apk(State(app): S, Path(file): Path<String>, headers: HeaderMap) -> Res
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    /// Pages and JSON are gzipped; a file's bytes keep their length and ranges.
+    #[tokio::test]
+    async fn only_text_is_gzipped_never_a_file() {
+        let big = "x".repeat(4096);
+        let with = |ct: &'static str, file: bool| {
+            let b = big.clone();
+            get(move || async move {
+                let mut r = axum::response::Response::new(Body::from(b));
+                let h = r.headers_mut();
+                h.insert(header::CONTENT_TYPE, ct.parse().unwrap());
+                h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+                if file {
+                    h.insert(header::CONTENT_DISPOSITION, "inline".parse().unwrap());
+                }
+                r
+            })
+        };
+        let app = axum::Router::new()
+            .route("/json", with("application/json", false))
+            .route("/js", with("text/javascript; charset=utf-8", false))
+            .route("/song", with("audio/flac", true))
+            .route("/pdf", with("application/pdf", true))
+            .route("/txt", with("text/plain; charset=utf-8", true))
+            .route("/iso", with("application/x-iso9660-image", false))
+            .layer(super::compression());
+        for (path, gzipped) in [
+            ("/json", true),
+            ("/js", true),
+            ("/song", false),
+            ("/pdf", false),
+            ("/txt", false),
+            ("/iso", false),
+        ] {
+            let req = Request::get(path)
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap();
+            let r = app.clone().oneshot(req).await.unwrap();
+            let h = r.headers();
+            assert_eq!(h.contains_key(header::CONTENT_ENCODING), gzipped, "{path}");
+            assert_eq!(h.contains_key(header::ACCEPT_RANGES), !gzipped, "{path}");
+        }
+    }
 }

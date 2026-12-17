@@ -70,7 +70,8 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
             .into_response();
     };
     let mime = mime_guess::from_path(&name).first_or_octet_stream();
-    let mut r = Response::new(Body::from(file.data.into_owned()));
+    // Release builds embed the files: sent straight from the binary, never copied.
+    let mut r = Response::new(Body::from(file.data));
     let h = r.headers_mut();
     h.insert(
         header::CONTENT_TYPE,

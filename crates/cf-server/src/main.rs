@@ -382,14 +382,38 @@ async fn serve(common: Common, cache_dir: Option<PathBuf>) -> Result<i32> {
         }
     });
     let router = api::router(app.clone());
-    axum::serve(
+    serve_until(listener, router, app.shutdown.clone(), STOP_GRACE).await?;
+    tracing::info!("CloudForm stopped");
+    Ok(app.exit_code.load(Ordering::SeqCst))
+}
+
+/// How long requests still running at a stop get to finish (as the HTTPS listener allows).
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Serves until `stop`, then lets running requests finish for up to `grace`. A video someone is
+/// watching, or a song a phone is fetching, can take an hour: an update or a restart doesn't wait
+/// for it (players and phones pick up again with a byte range).
+async fn serve_until(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    stop: tokio_util::sync::CancellationToken,
+    grace: std::time::Duration,
+) -> std::io::Result<()> {
+    let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(app.shutdown.clone().cancelled_owned())
-    .await?;
-    tracing::info!("CloudForm stopped");
-    Ok(app.exit_code.load(Ordering::SeqCst))
+    .with_graceful_shutdown(stop.clone().cancelled_owned());
+    tokio::select! {
+        r = std::future::IntoFuture::into_future(server) => r,
+        _ = async {
+            stop.cancelled().await;
+            tokio::time::sleep(grace).await;
+        } => {
+            tracing::warn!("requests still running {}s after the stop; ending them", grace.as_secs());
+            Ok(())
+        }
+    }
 }
 
 /// Double-clicking cloudform.exe installs (or updates) the service, then opens the setup page.
@@ -468,4 +492,45 @@ fn reset_password(data_dir: &std::path::Path, username: &str, reset_mfa: bool) -
     }
     println!("New password for {username}: {pw}\nSign in and change it in Settings → Account.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A response that never ends (a long video, a song) doesn't keep the server from stopping.
+    #[tokio::test]
+    async fn a_stop_ends_long_requests_after_the_grace() {
+        let router = axum::Router::new().route(
+            "/slow",
+            axum::routing::get(|| async {
+                let s = futures::stream::unfold((), |_| async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"x")), ()))
+                });
+                axum::body::Body::from_stream(s)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let grace = Duration::from_millis(300);
+        let server = tokio::spawn(super::serve_until(listener, router, stop.clone(), grace));
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 512];
+        assert!(s.read(&mut buf).await.unwrap() > 0, "the response started");
+        let t = Instant::now();
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("the server stopped despite the open response")
+            .unwrap()
+            .unwrap();
+        assert!(t.elapsed() >= grace - Duration::from_millis(50));
+    }
 }

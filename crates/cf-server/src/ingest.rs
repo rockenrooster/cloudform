@@ -789,13 +789,17 @@ pub async fn chunk(
         return Err(AppError::bad("Chunks can be at most 8 MiB."));
     }
     let lib = load_lib(app, u.library_id).await?;
-    lib.check_writable(body.len() as u64, app.settings().backup.free_space_floor_gb)?;
+    let floor = app.settings().backup.free_space_floor_gb;
     let path = tmp_path(&lib, &u.tmp_name);
-    app.last_upload_at
-        .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
     let upload_id = u.id.clone();
     let size = u.size;
+    let a = app.clone();
     let new_len = tokio::task::spawn_blocking(move || -> ApiResult<u64> {
+        // The drive's marker and free space are read here too: a disk waking up holds this
+        // thread, not one that serves requests.
+        lib.check_writable(body.len() as u64, floor)?;
+        a.last_upload_at
+            .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)

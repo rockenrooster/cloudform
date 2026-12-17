@@ -813,24 +813,32 @@ async fn folder_listing(
 ) -> ApiResult<Response> {
     let sub = library::norm_rel(sub);
     let here = safe_join(&lib.path, &inside(dir, &sub))?;
-    stays_inside(lib, &here)?;
-    let rd = std::fs::read_dir(&here)
-        .map_err(|_| AppError::not_found("That folder isn't in this link anymore."))?;
     let at_root = dir.is_empty() && sub.is_empty();
-    let mut rows: Vec<(bool, String, u64, i64)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if at_root && name.eq_ignore_ascii_case(library::INTERNAL) {
-                return None;
-            }
-            if e.file_type().ok()?.is_symlink() {
-                return None;
-            }
-            let md = e.metadata().ok()?;
-            Some((md.is_dir(), name, md.len(), crate::fsutil::mtime_ms(&md)))
+    // Read on a blocking thread, like the signed-in Files list: a big folder on a slow drive
+    // mustn't hold up other requests.
+    let lib2 = lib.clone();
+    let mut rows =
+        tokio::task::spawn_blocking(move || -> ApiResult<Vec<(bool, String, u64, i64)>> {
+            stays_inside(&lib2, &here)?;
+            let rd = std::fs::read_dir(&here)
+                .map_err(|_| AppError::not_found("That folder isn't in this link anymore."))?;
+            Ok(rd
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if at_root && name.eq_ignore_ascii_case(library::INTERNAL) {
+                        return None;
+                    }
+                    if e.file_type().ok()?.is_symlink() {
+                        return None;
+                    }
+                    let md = e.metadata().ok()?;
+                    Some((md.is_dir(), name, md.len(), crate::fsutil::mtime_ms(&md)))
+                })
+                .collect())
         })
-        .collect();
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))??;
     rows.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
