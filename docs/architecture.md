@@ -82,7 +82,8 @@ about.
   library is compared instead (also from 2,000 changed paths on).
 - **Drives**: every minute the server looks for libraries whose drive was away. One that's back (plugged in,
   or ready only some time after the PC started) is watched and scanned again. A missing drive never empties
-  the gallery, and its photos don't hold up the others' thumbnails.
+  the gallery, and its photos don't hold up the others' thumbnails. Drives that are here are left alone,
+  so their disks can sleep: Windows ends a folder's watch when its drive goes.
 - **Nightly jobs** (state snapshot, rescan and self-check, Trash) that the PC was off or asleep for run once
   it has been on for 15 minutes.
 - A file that couldn't be read is named on the Health page. It's tried again when its library is rescanned

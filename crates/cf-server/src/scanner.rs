@@ -508,8 +508,9 @@ async fn retry_after_update(app: &Arc<App>) {
 // Watching
 // ---------------------------------------------------------------------------
 
-/// How often drives that come and go are looked for.
+/// How often drives that come and go are looked for, and every how many looks at all of them.
 const DRIVES_EVERY: Duration = Duration::from_secs(60);
+const ALL_DRIVES: u32 = 10;
 /// Changes are looked at once nothing more has happened for this long...
 const QUIET: Duration = Duration::from_millis(1500);
 /// ...or after this long, so a big copy shows as it goes.
@@ -528,8 +529,8 @@ pub fn start(app: &Arc<App>) {
     });
     let a = app.clone();
     tokio::spawn(async move {
-        loop {
-            check_drives(&a).await;
+        for n in 0u32.. {
+            check_drives(&a, n.is_multiple_of(ALL_DRIVES)).await;
             tokio::select! {
                 _ = tokio::time::sleep(DRIVES_EVERY) => {}
                 _ = a.shutdown.cancelled() => return,
@@ -540,8 +541,9 @@ pub fn start(app: &Arc<App>) {
 
 /// Watches and scans each library whose drive came back since the last look: plugged in again, or
 /// ready only some time after the PC started. Without this it would wait for the nightly rescan,
-/// and go unwatched until CloudForm restarts.
-pub async fn check_drives(app: &Arc<App>) {
+/// and go unwatched until CloudForm restarts. `all`: looks at every drive, not only where one may
+/// have come or gone.
+pub async fn check_drives(app: &Arc<App>, all: bool) {
     forget_lately(app);
     let libs = match app.state.read(library::all).await {
         Ok(l) => l,
@@ -553,6 +555,9 @@ pub async fn check_drives(app: &Arc<App>) {
     for lib in libs {
         if lib.kind == library::Kind::Files {
             continue; // read from the disk each time it's opened
+        }
+        if !all && !may_differ(app, &lib) {
+            continue;
         }
         let (a, l) = (app.clone(), lib.clone());
         let back = tokio::task::spawn_blocking(move || came_back(&a, &l)).await;
@@ -568,6 +573,16 @@ pub async fn check_drives(app: &Arc<App>) {
             tracing::warn!("scan of {} failed: {e:#}", lib.name);
         }
     }
+}
+
+/// Could a library's drive have come or gone since the last look? One that was here is here still
+/// while its watch runs (Windows ends that with the drive), so its disk can go on sleeping.
+fn may_differ(app: &App, lib: &Library) -> bool {
+    !lock(&app.scanner.here).contains(&lib.id)
+        || match lib.music() {
+            true => crate::music::watch_ended(app, lib.id),
+            false => lock(&app.scanner.watchers).get(&lib.id).is_some_and(ended),
+        }
 }
 
 /// Is this library's drive here, and was it away at the last look (or did its watch end since)?
@@ -1982,8 +1997,19 @@ async fn process_loop(app: Arc<App>) {
     }
 }
 
-/// Ids of the photo libraries whose drive is here now, for `IN (...)`.
+/// Ids of the photo libraries whose drive is here now, for `IN (...)`. While no photo waits to be
+/// processed that's none, without a look at any: the disks can go on sleeping.
 async fn libraries_here(app: &Arc<App>) -> String {
+    let waiting = app
+        .cache
+        .read(|c| {
+            Ok(c.prepare_cached("SELECT 1 FROM items WHERE work = 1")?
+                .exists([])?)
+        })
+        .await;
+    if !waiting.unwrap_or(true) {
+        return crate::db::id_list(&[]);
+    }
     let libs = app.state.read(library::photos).await.unwrap_or_default();
     let ids = tokio::task::spawn_blocking(move || {
         libs.iter()
@@ -2633,15 +2659,16 @@ mod tests {
         write(&e.lib, "a.jpg", b"a");
         let away = e.dir.path().join("away");
         std::fs::rename(&e.lib.path, &away).unwrap();
-        check_drives(&e.app).await;
+        check_drives(&e.app, false).await;
         assert!(listed(&e.app, e.lib.id).is_empty());
         std::fs::rename(&away, &e.lib.path).unwrap();
-        check_drives(&e.app).await;
+        check_drives(&e.app, false).await;
         assert_eq!(listed(&e.app, e.lib.id), ["a.jpg"]);
         // Watched, too.
         write(&e.lib, "b.jpg", b"b");
         assert!(until(8, || listed(&e.app, e.lib.id).len() == 2).await);
-        // Nothing to do while it stays.
+        // Nothing to do while it stays, not even a look at the disk.
+        assert!(!may_differ(&e.app, &e.lib));
         let (app, lib) = (e.app.clone(), e.lib.clone());
         let back = move || came_back(&app, &lib);
         assert!(!tokio::task::spawn_blocking(back).await.unwrap());
@@ -2650,7 +2677,7 @@ mod tests {
         lock(&e.app.scanner.here).insert(e.lib.id);
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::rename(&e.lib.path, &away).unwrap();
-        check_drives(&e.app).await;
+        check_drives(&e.app, true).await;
         full_scan(&e.app, &e.lib).await.unwrap();
         assert_eq!(
             listed(&e.app, e.lib.id).len(),
@@ -2659,7 +2686,7 @@ mod tests {
         );
         std::fs::rename(&away, &e.lib.path).unwrap();
         write(&e.lib, "c.jpg", b"c");
-        check_drives(&e.app).await;
+        check_drives(&e.app, false).await;
         assert_eq!(listed(&e.app, e.lib.id).len(), 3);
         unwatch(&e.app, e.lib.id);
     }
