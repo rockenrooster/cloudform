@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-$ROOT/dev-data/e2e-music}"
 PORT="${2:-8433}"
 S="http://127.0.0.1:$PORT"
-BIN="$ROOT/target/debug"
+BIN="${BIN:-$ROOT/target/debug}"
 EXE=""; [[ -f "$BIN/cloudform.exe" ]] && EXE=".exe"
 J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
 pass() { echo "  ok  $*"; }

@@ -3,7 +3,7 @@
 //! itself (so only that one port needs forwarding) and renewed by itself. The plain-HTTP listener
 //! keeps serving the home network (and a reverse proxy, in the other setup) as before.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,7 +125,12 @@ fn run(app: &Arc<App>, cfg: &HttpsSettings, stop: CancellationToken) {
         }
     });
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
+    // A test server on 127.0.0.1 keeps to this PC here too (no question from Windows Firewall).
+    let ip = match cfg!(debug_assertions) && app.listen.ip().is_loopback() {
+        true => Ipv4Addr::LOCALHOST,
+        false => Ipv4Addr::UNSPECIFIED,
+    };
+    let addr = SocketAddr::from((ip, cfg.port));
     let handle = axum_server::Handle::new();
     let h = handle.clone();
     tokio::spawn(async move {

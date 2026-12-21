@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-$ROOT/dev-data/e2e}"
 PORT="${2:-8431}"
 S="http://127.0.0.1:$PORT"
-BIN="$ROOT/target/debug"
+BIN="${BIN:-$ROOT/target/debug}"
 EXE=""; [[ -f "$BIN/cloudform.exe" ]] && EXE=".exe"
 J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
 pass() { echo "  ok  $*"; }
@@ -1015,8 +1015,23 @@ pass "client killed mid-upload: resumed, file identical"
 python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(400*1024*1024))" "$WORK/big2/DCIM/VID_20261002_101010.mp4"
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/big2" >"$WORK/cli-during-crash.log" 2>&1 &
 CLI=$!
-MB=$(wait_partial) || fail "upload never started"
-kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true; wait $CLI 2>/dev/null || true
+# Ends the server the moment it holds part of the file, as a crash would. All in one small program:
+# the rest of the file is there within a second, and a plain `kill` would let the server finish it.
+MB=$(python - "$WORK/lib/Media/.cloudform/tmp" "$(cat /proc/$SERVER/winpid 2>/dev/null || echo $SERVER)" <<'PY' | tr -d '\r'
+import os, signal, sys, time
+end = time.time() + 60
+while time.time() < end:
+    for f in os.scandir(sys.argv[1]):
+        if f.name.endswith(".mp4") and os.stat(f.path).st_size > 16 << 20:
+            os.kill(int(sys.argv[2]), getattr(signal, "SIGKILL", signal.SIGTERM))  # on Windows: at once
+            time.sleep(0.5)
+            print(os.stat(f.path).st_size >> 20)
+            sys.exit()
+    time.sleep(0.002)
+sys.exit(1)
+PY
+) || fail "upload never started"
+wait $SERVER 2>/dev/null || true; wait $CLI 2>/dev/null || true
 echo "      server killed with ${MB} MB of 400 received"
 "$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
 SERVER=$!
