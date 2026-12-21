@@ -213,7 +213,7 @@
 		return { cells, heads };
 	});
 
-	// Ask for months within ~2 screens that are not loaded, nearest first.
+	// Ask for months within ~2 screens that are not loaded (or changed since), nearest first.
 	$effect(() => {
 		if (!onneed || !cell) return;
 		const mid = scrollY - top0 + vh / 2;
@@ -221,7 +221,7 @@
 		const y1 = mid + vh * 2;
 		const near: [number, string][] = [];
 		for (let i = search(layout.tops, y0); i < sections.length && layout.tops[i] < y1; i++) {
-			if (!sections[i].items) near.push([Math.abs((layout.tops[i] + layout.tops[i + 1]) / 2 - mid), sections[i].key]);
+			if (!sections[i].items || sections[i].stale) near.push([Math.abs((layout.tops[i] + layout.tops[i + 1]) / 2 - mid), sections[i].key]);
 		}
 		onneed(near.sort((a, b) => a[0] - b[0]).map((n) => n[1]));
 	});

@@ -728,7 +728,7 @@ on('GET', `${A}/timeline/buckets`, ({ u, url }) => {
 	need(u);
 	const counts = new Map();
 	for (const it of filtered(u, url)) counts.set(monthKey(it), (counts.get(monthKey(it)) ?? 0) + 1);
-	return { buckets: [...counts].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([key, count]) => ({ key, count })) };
+	return { buckets: [...counts].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([key, count]) => ({ key, count, v: count })) };
 });
 on('GET', `${A}/timeline/bucket/(\\d{4}-\\d{2})`, ({ u, url, m }) => (need(u), { items: filtered(u, url).filter((it) => monthKey(it) === m[1]).sort(byNewest).map(pub) }));
 on('GET', `${A}/folders`, ({ u, url }) => {

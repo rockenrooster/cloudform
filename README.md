@@ -131,7 +131,8 @@ you uninstall it, your folders are exactly where they were.
 ## Get started
 
 You need a PC with 64-bit Windows 10 or 11 that's usually on, and Android phones (Android 11 or
-newer). iPhones can use the web app in Safari, but there's no iPhone backup app.
+newer). iPhones can use the web app in Safari (**Share → Add to Home Screen** gives it an icon and its
+own window), but there's no iPhone backup app.
 
 1. **Download** `Cloudform-Setup.exe` from the
    [latest release](https://github.com/rockenrooster/cloudform/releases/latest) and run it. It isn't

@@ -29,9 +29,15 @@ const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 export function settingsForm(get: () => Settings) {
 	let draft = $state(copy(untrack(get)));
 	let busy = $state(false);
+	let from = JSON.stringify(untrack(get));
 	$effect.pre(() => {
 		const s = get();
-		untrack(() => (draft = copy(s)));
+		untrack(() => {
+			// Loaded again and still the same (the connection came back, say): what's being edited stays.
+			if (JSON.stringify(s) === from) return;
+			from = JSON.stringify(s);
+			draft = copy(s);
+		});
 	});
 	return {
 		get draft() {

@@ -5,8 +5,9 @@ import { monthKey, monthTitle } from '#lib/format.ts';
 import { report } from '#lib/state.svelte.ts';
 import type { Bucket, ItemSummary, MediaKind } from '#lib/types.ts';
 
-/** A run of grid cells under one header. `items: null` = not loaded yet (height from `count`). */
-export type Section = { key: string; title: string; count: number; items: ItemSummary[] | null };
+/** A run of grid cells under one header. `items: null` = not loaded yet (height from `count`);
+ * `stale` = shown as it was until it's loaded again. */
+export type Section = { key: string; title: string; count: number; items: ItemSummary[] | null; v?: number; stale?: boolean };
 
 export const sectionCount = (s: Section) => s.items?.length ?? s.count;
 
@@ -48,8 +49,9 @@ export class TimelineSource {
 		this.#query = query;
 		this.sections = buckets.map((b) => {
 			const o = old.get(b.key);
-			// Keep months whose count did not change (e.g. after a delete elsewhere).
-			return o?.items && o.items.length === b.count ? o : { key: b.key, title: monthTitle(b.key), count: b.count, items: null };
+			// A month where nothing changed stays; one where something did is loaded again in its place.
+			if (o?.items && !o.stale && o.v === b.v && o.items.length === b.count) return o;
+			return { key: b.key, title: monthTitle(b.key), count: b.count, v: b.v, items: o?.items ?? null, stale: !!o?.items };
 		});
 		this.#index = new Map(this.sections.map((s, i) => [s.key, i]));
 		this.#urgent.clear();
@@ -66,9 +68,9 @@ export class TimelineSource {
 	needFlat = (f: number) => {
 		let n = 0;
 		for (const s of this.sections) {
-			n += s.count;
+			n += sectionCount(s);
 			if (f < n) {
-				if (!s.items) this.#urgent.add(s.key);
+				if (!s.items || s.stale) this.#urgent.add(s.key);
 				break;
 			}
 		}
@@ -85,12 +87,13 @@ export class TimelineSource {
 
 	#loadable(key: string) {
 		const i = this.#index.get(key);
-		if (i === undefined || this.sections[i].items || this.#loading.has(key)) return false;
+		if (i === undefined || (this.sections[i].items && !this.sections[i].stale) || this.#loading.has(key)) return false;
 		return Date.now() - (this.#failedAt.get(key) ?? 0) > 5000;
 	}
 
 	async #load(key: string) {
 		const gen = this.#gen;
+		const v = this.sections[this.#index.get(key)!].v;
 		this.#loading.add(key);
 		this.#active++;
 		try {
@@ -98,7 +101,8 @@ export class TimelineSource {
 			const i = this.#index.get(key);
 			if (gen !== this.#gen || i === undefined) return;
 			const next = this.sections.slice();
-			next[i] = { ...next[i], items, count: items.length };
+			// `stale` again if it changed once more while this was on its way.
+			next[i] = { ...next[i], items, count: items.length, stale: next[i].v !== v };
 			this.sections = next;
 			this.#urgent.delete(key);
 		} catch (e) {

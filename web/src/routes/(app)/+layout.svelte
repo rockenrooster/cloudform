@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { invalidate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
 	import { report } from '#lib/state.svelte.ts';
@@ -43,6 +44,20 @@
 		}
 	}
 
+	// Photos and albums that came in meanwhile show when someone comes back to the tab, and every few
+	// minutes in one that's left open (a TV, a second screen). Not under an open photo or dialog.
+	let looked = Date.now();
+	async function lookAgain(after: number) {
+		if (document.hidden || Date.now() - looked < after || page.state.viewer || document.querySelector('dialog[open]')) return;
+		looked = Date.now();
+		// Asked quietly first: a page that can't load again (Wi-Fi not back yet) would turn into an error.
+		if (await fetch('/health').then((r) => r.ok, () => false)) invalidate('cf:gallery');
+	}
+	$effect(() => {
+		const t = setInterval(() => lookAgain(3 * 60_000), 30_000);
+		return () => clearInterval(t);
+	});
+
 	async function signOut() {
 		try {
 			await api.logout();
@@ -52,6 +67,8 @@
 		location.assign('/login');
 	}
 </script>
+
+<svelte:document onvisibilitychange={() => lookAgain(30_000)} />
 
 <a href="#main" class="skip">Skip to content</a>
 

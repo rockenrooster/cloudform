@@ -1,5 +1,6 @@
-"""Draws installer/cloudform.ico (16 to 256 px) from the app icon in web/static/favicon.svg: a sun over
-two hills at dusk on a navy rounded square. Stdlib only; run it again if the logo changes.
+"""Draws installer/cloudform.ico (16 to 256 px) and the web app's icons for home screens
+(web/static/*.png) from the app icon in web/static/favicon.svg: a sun over two hills at dusk on a
+navy rounded square. Stdlib only; run it again if the logo changes.
     python installer/make-icon.py [preview.png]"""
 import os
 import struct
@@ -14,9 +15,11 @@ CIRCLES = [
     (50, 67, 26, (0x3B, 0x82, 0xD6), 0.95),  # hill in front
 ]
 SIZES = [16, 24, 32, 48, 64, 128, 256]
+# Home screens: with the tile's round corners, or filling the square where the phone cuts its own.
+WEB = [("icon-192.png", 192, 16), ("icon-512.png", 512, 16), ("icon-full.png", 512, 0), ("apple-touch-icon.png", 180, 0)]
 
 
-def in_tile(x, y, rx=16.0):
+def in_tile(x, y, rx):
     if not (0 <= x <= 64 and 0 <= y <= 64):
         return False
     cx, cy = min(max(x, rx), 64 - rx), min(max(y, rx), 64 - rx)
@@ -31,7 +34,7 @@ def colour_at(x, y):
     return c
 
 
-def render(size, ss=4):
+def render(size, rx=16.0, ss=4):
     rows = []
     n = size * ss
     for py in range(size):
@@ -42,7 +45,7 @@ def render(size, ss=4):
                 a = acc[px]
                 for sx in range(ss):
                     x = (px * ss + sx + 0.5) * 64 / n
-                    if not in_tile(x, y):
+                    if not in_tile(x, y, rx):
                         continue
                     c = colour_at(x, y)
                     a[0] += c[0]
@@ -74,9 +77,14 @@ def main():
         offset += len(data)
     for _, data in images:
         out += data
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloudform.ico")
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "cloudform.ico")
     open(path, "wb").write(out)
     print(f"wrote {path} ({len(out)} bytes)")
+    for name, s, rx in WEB:
+        path = os.path.join(here, "..", "web", "static", name)
+        open(path, "wb").write(png(s, render(s, rx)))
+        print(f"wrote {os.path.normpath(path)}")
     if len(sys.argv) > 1:
         open(sys.argv[1], "wb").write(images[-1][1])
 

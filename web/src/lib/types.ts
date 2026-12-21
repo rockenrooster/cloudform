@@ -534,6 +534,8 @@ export interface Bucket {
 	/** `YYYY-MM` in the photo's local time. */
 	key: string;
 	count: number;
+	/** Goes up when anything in the month changes. */
+	v: number;
 }
 
 export interface ItemList {
