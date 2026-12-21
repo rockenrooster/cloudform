@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.IOException
@@ -126,6 +127,8 @@ class Graph(val app: Application) {
      * it (HTTPS, or a plain-HTTP one that proved it's the paired server on this network).
      */
     val http: OkHttpClient = OkHttpClient.Builder()
+        // A screenful of thumbnails at once, not five at a time: away from home each takes a round trip.
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .addInterceptor { chain ->

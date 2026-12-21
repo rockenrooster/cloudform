@@ -136,6 +136,10 @@ object PhoneMedia {
             val version = MediaStore.getVersion(ctx, volume)
             val generation = MediaStore.getGeneration(ctx, volume) // read before querying: nothing slips between
             val since = stored[volume]?.takeIf { it.first == version }?.second ?: 0L
+            if (since == generation) { // nothing on this volume changed (asked every few seconds while the app is open)
+                marks += "$volume|$version|$generation"
+                continue
+            }
             // A file still being written shows up with size 0; never move the mark past it, or it
             // would be skipped for good once it's complete.
             var mark = generation

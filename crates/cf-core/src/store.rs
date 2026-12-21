@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS items (
   taken_at INTEGER NOT NULL, tz INTEGER, width INTEGER NOT NULL, height INTEGER NOT NULL,
   size INTEGER NOT NULL, duration_ms INTEGER, thumbhash TEXT, thumb_v INTEGER NOT NULL,
   mime TEXT NOT NULL, origin_device INTEGER, favorite INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS items_taken ON items(taken_at DESC, uid);
+DROP INDEX IF EXISTS items_taken;
+CREATE INDEX IF NOT EXISTS items_when ON items(taken_at DESC, uid, tz);
 CREATE INDEX IF NOT EXISTS items_path ON items(library_id, path);
 "#;
 
@@ -101,6 +102,8 @@ pub struct FolderDir {
     pub count: u64,
     pub cover: Option<ItemSummary>,
 }
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Items failed this many times are parked until the user retries.
 pub const MAX_ATTEMPTS: u32 = 5;
@@ -513,21 +516,31 @@ impl Store {
         self.buckets(f, "%Y-%m-%d")
     }
 
+    /// The app waits for this to show the first photo, so it reads only the index `items_when`, and
+    /// asks SQLite what a date is called once a day, not once a photo.
     fn buckets(&self, f: &ListFilter, fmt: &str) -> Result<Vec<MonthCount>> {
         let (w, p) = Self::where_clause(f);
-        let fallback = f.local_tz.unwrap_or(0); // an i32 of ours: safe to put in the SQL as it is
+        let fallback = f.local_tz.unwrap_or(0) as i64;
         let conn = self.c();
-        let mut st = conn.prepare(&format!(
-            "SELECT strftime('{fmt}', (taken_at + COALESCE(tz, {fallback}) * 60000) / 1000, 'unixepoch') AS m, COUNT(*)
-             FROM items WHERE {w} GROUP BY m ORDER BY m DESC"
-        ))?;
-        let rows = st.query_map(rusqlite::params_from_iter(p), |r| {
-            Ok(MonthCount {
-                key: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                count: r.get::<_, i64>(1)? as u64,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut st = conn.prepare(&format!("SELECT taken_at, tz FROM items WHERE {w}"))?;
+        let mut rows = st.query(rusqlite::params_from_iter(p))?;
+        let mut days = std::collections::BTreeMap::<i64, u64>::new();
+        while let Some(r) = rows.next()? {
+            let tz: Option<i64> = r.get(1)?;
+            let local = r.get::<_, i64>(0)? + tz.unwrap_or(fallback) * 60_000;
+            *days.entry(local.div_euclid(DAY_MS)).or_default() += 1;
+        }
+        let mut name = conn.prepare("SELECT strftime(?1, ?2 * 86400, 'unixepoch')")?;
+        let mut out: Vec<MonthCount> = vec![];
+        for (day, count) in days.into_iter().rev() {
+            let key: Option<String> = name.query_row(params![fmt, day], |r| r.get(0))?;
+            let key = key.unwrap_or_default();
+            match out.last_mut() {
+                Some(last) if last.key == key => last.count += count,
+                _ => out.push(MonthCount { key, count }),
+            }
+        }
+        Ok(out)
     }
 
     pub fn items(&self, f: &ListFilter, offset: u64, limit: u32) -> Result<Vec<ItemSummary>> {
@@ -570,14 +583,28 @@ impl Store {
         local_tz: Option<i32>,
     ) -> Result<Vec<ItemSummary>> {
         let fallback = local_tz.unwrap_or(0); // an i32 of ours: safe to put in the SQL as it is
-        let local = format!("(taken_at + COALESCE(tz, {fallback}) * 60000) / 1000, 'unixepoch'");
         let conn = self.c();
+        let first: Option<i32> = conn.query_row(
+            "SELECT CAST(strftime('%Y', MIN(taken_at) / 1000 - 86400, 'unixepoch') AS INTEGER) FROM items",
+            [],
+            |r| r.get(0),
+        )?;
+        // Each year's day through the index, a day wider at both ends for the photos' own time
+        // zones, then their exact date.
         let mut st = conn.prepare(&format!(
-            "SELECT {COLS} FROM items WHERE strftime('%m-%d', {local}) = ?1
-             AND CAST(strftime('%Y', {local}) AS INTEGER) < ?2 ORDER BY taken_at DESC, uid"
+            "SELECT {COLS} FROM items WHERE taken_at >= (strftime('%s', ?1) - 86400) * 1000
+               AND taken_at < (strftime('%s', ?1) + 2 * 86400) * 1000
+               AND strftime('%Y-%m-%d', (taken_at + COALESCE(tz, {fallback}) * 60000) / 1000, 'unixepoch') = ?1
+             ORDER BY taken_at DESC, uid"
         ))?;
-        let rows = st.query_map(params![month_day, before_year], row_to_item)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut out = vec![];
+        for year in (first.unwrap_or(before_year)..before_year).rev() {
+            let rows = st.query_map([format!("{year:04}-{month_day}")], row_to_item)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn item(&self, uid: &str) -> Result<Option<ItemSummary>> {
@@ -781,6 +808,92 @@ mod tests {
         assert_eq!(s.queue_stats().unwrap().failed, 1);
         s.retry_failed().unwrap();
         assert_eq!(s.next_batch(10).unwrap().len(), 1);
+    }
+
+    /// A listing of `n` made-up photos over 130 years (some before 1970), in all sorts of time zones.
+    fn many(n: u64) -> Store {
+        let s = Store::open_in_memory().unwrap();
+        let mut x = 7u64;
+        let mut next = move |below: u64| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 33) % below
+        };
+        let items: Vec<ItemSummary> = (0..n)
+            .map(|i| ItemSummary {
+                uid: format!("u{i}"),
+                library_id: 1 + next(2) as i64,
+                path: format!("2020/{i}.jpg"),
+                kind: MediaKind::Image,
+                taken_at: next(130 * 366) as i64 * DAY_MS + next(DAY_MS as u64) as i64
+                    - 60 * 366 * DAY_MS,
+                tz: (next(3) > 0).then(|| next(27) as i32 * 60 - 720),
+                width: 1,
+                height: 1,
+                size: 1,
+                duration_ms: None,
+                thumbhash: None,
+                thumb_v: 1,
+                mime: "image/jpeg".into(),
+                origin_device: None,
+                favorite: false,
+            })
+            .collect();
+        s.put_items(&items).unwrap();
+        s
+    }
+
+    /// The quick ways to count days and to find earlier years' photos say what SQLite's own date
+    /// functions say of every photo.
+    #[test]
+    fn dates_are_what_sqlite_says() {
+        let s = many(4000);
+        for (tz, lib) in [(None, None), (Some(-360), Some(2)), (Some(840), None)] {
+            let f = ListFilter {
+                local_tz: tz,
+                library_id: lib,
+                ..Default::default()
+            };
+            let local = format!(
+                "(taken_at + COALESCE(tz, {}) * 60000) / 1000.0, 'unixepoch'",
+                tz.unwrap_or(0)
+            );
+            let lib = lib.map_or("1 = 1".into(), |l| format!("library_id = {l}"));
+            let asked = |fmt: &str| -> Vec<(String, u64)> {
+                let c = s.c();
+                let mut st = c
+                    .prepare(&format!(
+                        "SELECT strftime('{fmt}', {local}) AS m, COUNT(*) FROM items WHERE {lib}
+                         GROUP BY m ORDER BY m DESC"
+                    ))
+                    .unwrap();
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)));
+                rows.unwrap().map(|r| r.unwrap()).collect()
+            };
+            let ours = |v: Vec<MonthCount>| -> Vec<(String, u64)> {
+                v.into_iter().map(|m| (m.key, m.count)).collect()
+            };
+            assert_eq!(ours(s.day_counts(&f).unwrap()), asked("%Y-%m-%d"));
+            assert_eq!(ours(s.month_counts(&f).unwrap()), asked("%Y-%m"));
+            for day in ["12-31", "01-01", "02-29", "06-15"] {
+                let ours: Vec<String> = s
+                    .on_this_day(day, 2026, tz)
+                    .unwrap()
+                    .into_iter()
+                    .map(|i| i.uid)
+                    .collect();
+                let c = s.c();
+                let mut st = c
+                    .prepare(&format!(
+                        "SELECT uid FROM items WHERE strftime('%m-%d', {local}) = ?1
+                           AND CAST(strftime('%Y', {local}) AS INTEGER) < 2026 ORDER BY taken_at DESC, uid"
+                    ))
+                    .unwrap();
+                let rows = st.query_map([day], |r| r.get(0)).unwrap();
+                let asked: Vec<String> = rows.map(|r| r.unwrap()).collect();
+                assert!(day == "02-29" || !asked.is_empty());
+                assert_eq!(ours, asked, "{day} {tz:?}");
+            }
+        }
     }
 
     #[test]
