@@ -442,13 +442,13 @@ impl Client {
         &self,
         upload_id: &str,
         offset: u64,
-        bytes: Vec<u8>,
+        bytes: bytes::Bytes,
     ) -> Result<UploadState> {
         let path = format!("/api/v1/backup/uploads/{upload_id}?offset={offset}");
         self.call(
             Method::PUT,
             &path,
-            Payload::Bytes(bytes.into()),
+            Payload::Bytes(bytes),
             Duration::from_secs(300),
         )
         .await

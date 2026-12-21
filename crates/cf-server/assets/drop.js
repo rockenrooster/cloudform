@@ -138,6 +138,13 @@
 		return !e.status || e.status >= 500 || e.status === 408;
 	}
 
+	// How much of a file goes in one piece. A piece counts once all of it has arrived: on a connection
+	// that keeps dropping, big ones may never get through; on a good one, small ones waste time.
+	var piece = 2097152;
+	function smaller() {
+		piece = Math.max(262144, piece / 2);
+	}
+
 	function send(job) {
 		var f = job.file;
 		var tries = 0;
@@ -156,18 +163,28 @@
 		})
 			.then(function (st) {
 				var id = st.upload_id;
-				var chunk = st.chunk_size || 8388608;
+				var biggest = st.chunk_size || 8388608;
 				var at = st.offset || 0;
 				function next() {
 					job.fill.style.width = (f.size ? (100 * at) / f.size : 100) + '%';
 					if (at >= f.size) return null;
 					job.st.textContent = Math.floor((100 * at) / Math.max(1, f.size)) + '%';
 					return again(function () {
-						return call('PUT', base + '/' + id + '?offset=' + at, f.slice(at, at + chunk)).catch(function (e) {
-							// The server got further (or less far) than this page thinks: carry on from there.
-							if (e.status === 409 && e.detail && typeof e.detail.offset === 'number') return { offset: e.detail.offset };
-							throw e;
-						});
+						var began = Date.now();
+						return call('PUT', base + '/' + id + '?offset=' + at, f.slice(at, at + Math.min(piece, biggest))).then(
+							function (r) {
+								var took = Date.now() - began;
+								if (took < 2000) piece = Math.min(biggest, piece * 2);
+								else if (took > 15000) smaller();
+								return r;
+							},
+							function (e) {
+								// The server got further (or less far) than this page thinks: carry on from there.
+								if (e.status === 409 && e.detail && typeof e.detail.offset === 'number') return { offset: e.detail.offset };
+								if (!e.status) smaller();
+								throw e;
+							}
+						);
 					}).then(function (r) {
 						at = r.offset;
 						tries = 0;

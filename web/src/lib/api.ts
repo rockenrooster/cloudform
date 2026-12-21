@@ -279,7 +279,38 @@ function putChunk(path: string, blob: Blob, onProgress: (sent: number) => void, 
 	});
 }
 
-/** Uploads one file in chunks of at most 8 MiB; resumes from the server's offset on a mismatch. */
+/** Asks again when the connection is lost, for about two minutes, a little later each time. */
+async function persist<R>(ask: () => Promise<R>, signal?: AbortSignal, onLost?: () => void): Promise<R> {
+	for (let lost = 1; ; lost++) {
+		try {
+			return await ask();
+		} catch (e) {
+			if ((e as ApiError).error !== 'offline' || lost > 8) throw e;
+		}
+		onLost?.();
+		await new Promise<void>((resolve, reject) => {
+			const stop = () => {
+				clearTimeout(timer);
+				reject(new DOMException('Upload cancelled', 'AbortError'));
+			};
+			const timer = setTimeout(
+				() => {
+					signal?.removeEventListener('abort', stop);
+					resolve();
+				},
+				Math.min(30_000, 1000 * 2 ** (lost - 1))
+			);
+			signal?.addEventListener('abort', stop, { once: true });
+		});
+	}
+}
+
+// How much of a file goes in one piece. A piece counts once all of it has arrived: on a connection
+// that keeps dropping, big ones may never get through; on a good one, small ones waste time.
+const SMALLEST_PIECE = 256 * 1024;
+let piece = 2 * 1024 * 1024;
+
+/** Uploads one file piece by piece, going on from what the server has after a mismatch or a lost connection. */
 export async function uploadFile(
 	library_id: number,
 	dir: string,
@@ -296,14 +327,27 @@ export async function uploadFile(
 		modified_at: file.lastModified || undefined
 	} satisfies T.FileUploadStart);
 	const id = enc(start.upload_id);
-	const chunk = Math.min(start.chunk_size || MAX_CHUNK, MAX_CHUNK);
+	const biggest = Math.min(start.chunk_size || MAX_CHUNK, MAX_CHUNK);
+	const smaller = () => (piece = Math.max(SMALLEST_PIECE, piece / 2));
 	let offset = start.offset;
 	while (offset < file.size) {
 		signal?.throwIfAborted();
 		const at = offset;
+		let began = 0;
+		const send = () => {
+			began = performance.now();
+			const part = file.slice(at, at + Math.min(piece, biggest));
+			return putChunk(`/files/uploads/${id}?offset=${at}`, part, (n) => onProgress(at + n), signal);
+		};
 		try {
-			const st = await putChunk(`/files/uploads/${id}?offset=${at}`, file.slice(at, at + chunk), (n) => onProgress(at + n), signal);
+			const st = await persist(send, signal, () => {
+				smaller();
+				onProgress(at);
+			});
 			offset = st.offset;
+			const took = performance.now() - began;
+			if (took < 2000) piece = Math.min(biggest, piece * 2);
+			else if (took > 15_000) smaller();
 		} catch (e) {
 			const resume = (e as ApiError).detail as { offset?: number } | undefined;
 			const ok = (e as ApiError).error === 'offset_mismatch' && typeof resume?.offset === 'number';
@@ -312,5 +356,5 @@ export async function uploadFile(
 		}
 	}
 	onProgress(file.size);
-	return post<T.FileUploadDone>(`/files/uploads/${id}/commit`);
+	return persist(() => post<T.FileUploadDone>(`/files/uploads/${id}/commit`), signal);
 }

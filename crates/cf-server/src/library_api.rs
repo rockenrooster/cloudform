@@ -734,7 +734,10 @@ async fn backup_commit(
     Device(caller): Device,
     Path(id): Path<String>,
 ) -> ApiResult<Json<CommitResult>> {
-    Ok(Json(ingest::commit_backup(&app, &caller, &id).await?))
+    ingest::to_the_end(&id.clone(), async move {
+        ingest::commit_backup(&app, &caller, &id).await.map(Json)
+    })
+    .await
 }
 
 async fn backup_verify(

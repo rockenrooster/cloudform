@@ -45,6 +45,43 @@ fn put_hasher(id: &str, h: (u64, blake3::Hasher)) {
         .insert(id.to_string(), h);
 }
 
+/// The uploads being put away right now, each with its turn.
+static PUTTING_AWAY: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+
+/// Does what's left to do for a finished upload (`work`: its commit) to the end, also when the
+/// sender hangs up halfway: its file would be in the library with no record of it, and asking
+/// again would say it never arrived. One at a time per upload: a sender who lost the answer and
+/// asks again meanwhile waits here, and gets the same one.
+pub async fn to_the_end<T: Send + 'static>(
+    id: &str,
+    work: impl Future<Output = ApiResult<T>> + Send + 'static,
+) -> ApiResult<T> {
+    let id = id.to_string();
+    let turn = PUTTING_AWAY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .entry(id.clone())
+        .or_default()
+        .clone();
+    tokio::spawn(async move {
+        let done = {
+            let _mine = turn.lock().await;
+            work.await
+        };
+        let mut all = PUTTING_AWAY.lock().unwrap_or_else(|p| p.into_inner());
+        // Nobody else waits for it: this one's and the list's are the last two.
+        if let Some(all) = all.as_mut()
+            && Arc::strong_count(&turn) <= 2
+        {
+            all.remove(&id);
+        }
+        done
+    })
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+}
+
 #[derive(Debug, Clone)]
 struct Upload {
     id: String,
@@ -848,10 +885,12 @@ pub async fn chunk(
     .await
     .map_err(|e| AppError::internal(e.to_string()))??;
     let id2 = u.id.clone();
+    // Tells the cleanup of abandoned uploads it's still coming. Every ten minutes will do: each
+    // write waits for the disk.
     app.state
         .write(move |c| {
             c.execute(
-                "UPDATE uploads SET updated_at = ?2 WHERE id = ?1",
+                "UPDATE uploads SET updated_at = ?2 WHERE id = ?1 AND updated_at < ?2 - 600000",
                 params![id2, now_ms()],
             )?;
             Ok(())
@@ -1598,6 +1637,7 @@ pub(crate) mod props {
     use super::*;
     use crate::net;
     use proptest::prelude::*;
+    use std::time::Duration;
 
     proptest! {
         /// Folder templates always expand to a safe path inside the library (or are refused).
@@ -1767,6 +1807,61 @@ pub(crate) mod props {
             }
         }
         Ok(commit_backup(app, caller, &st.upload_id).await?.rel_path)
+    }
+
+    /// The phone loses its connection just as its video lands in the library: the PC knows it has
+    /// it all the same, and the phone hears so when it asks again (it used to hear that the upload
+    /// wasn't finished).
+    #[test]
+    fn a_commit_goes_on_without_the_phone() {
+        rt().block_on(async {
+            let e = env().await;
+            let (app, caller) = (&e.app, &e.caller);
+            let data = vec![7u8; 300_000];
+            let start = UploadStart {
+                hash: blake3::hash(&data).to_hex().to_string(),
+                size: data.len() as u64,
+                name: "VID_20260101_120000.mp4".into(),
+                taken_at: None,
+                modified_at: None,
+                mime: None,
+                local_id: "1".into(),
+                source_dir: None,
+            };
+            let st = start_backup(app, caller, start.clone()).await.unwrap();
+            chunk(app, caller, &st.upload_id, "backup", 0, data.into())
+                .await
+                .unwrap();
+            let commit = || {
+                let (app, caller, id) = (app.clone(), caller.clone(), st.upload_id.clone());
+                async move {
+                    to_the_end(&id.clone(), async move {
+                        commit_backup(&app, &caller, &id).await
+                    })
+                    .await
+                }
+            };
+            let landed = e.lib.path.join("2026/VID_20260101_120000.mp4");
+            {
+                let mut asked = std::pin::pin!(commit());
+                while !landed.exists() {
+                    let _ = tokio::time::timeout(Duration::from_millis(1), asked.as_mut()).await;
+                }
+            }
+            let r = commit().await.unwrap();
+            assert_eq!(r.rel_path, "2026/VID_20260101_120000.mp4");
+            assert_eq!(r.status, CommitStatus::Committed);
+            let again = start_backup(app, caller, start.clone()).await.unwrap();
+            assert_eq!(again.offset, start.size, "nothing left to send");
+            assert!(
+                !PUTTING_AWAY
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|all| all.contains_key(&st.upload_id)),
+                "its turn is given up"
+            );
+        });
     }
 
     proptest! {

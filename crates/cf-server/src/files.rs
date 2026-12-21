@@ -774,7 +774,10 @@ async fn upload_commit(
     caller: Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<FileUploadDone>> {
-    Ok(Json(ingest::commit_file(&app, &caller, &id).await?))
+    ingest::to_the_end(&id.clone(), async move {
+        ingest::commit_file(&app, &caller, &id).await.map(Json)
+    })
+    .await
 }
 
 /// The Trash: admins (in a browser) see everything in it; everyone else, and every phone, what

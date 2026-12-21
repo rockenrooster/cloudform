@@ -13,6 +13,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
@@ -69,7 +70,21 @@ object FileUploads {
     data class Origin(val folder: String, val doc: String, val stamp: String)
 
     private const val TAG = "FileUploads"
-    private const val CHUNK = 8 * 1024 * 1024
+    /**
+     * How much of a file goes in one piece. A piece counts once all of it has arrived: on a connection
+     * that keeps dropping, big ones may never get through; on a good one, small ones waste time.
+     */
+    private var piece = 2 * 1024 * 1024
+    private const val SMALLEST = 256 * 1024
+    private const val BIGGEST = 8 * 1024 * 1024
+
+    private fun smaller() {
+        piece = maxOf(SMALLEST, piece / 2)
+    }
+
+    private fun arrived(tookMs: Long) {
+        if (tookMs < 2_000) piece = minOf(BIGGEST, piece * 2) else if (tookMs > 15_000) smaller()
+    }
     private const val CHANNEL = "uploads"
     const val NOTIFICATION_ID = 7
     private const val JOB_ID = 4107
@@ -124,7 +139,10 @@ object FileUploads {
         }
     }
 
+    private var savedAt = 0L
+
     private fun save(ctx: Context) {
+        savedAt = SystemClock.elapsedRealtime()
         val a = JSONArray()
         _items.value.forEach {
             val o = JSONObject().put("id", it.id).put("uri", it.uri).put("name", it.name).put("size", it.size).put("lib", it.lib).put("dir", it.dir)
@@ -133,6 +151,15 @@ object FileUploads {
             a.put(o)
         }
         runCatching { file(ctx).writeAtomically(a.toString()) }
+    }
+
+    /**
+     * While files go up the list on disk follows every few seconds, not with each file: it's written
+     * whole, and with thousands waiting that was more to write than the files were. What a crash
+     * leaves out goes again, and the PC knows a file it has.
+     */
+    private fun saveSoon(ctx: Context) {
+        if (SystemClock.elapsedRealtime() - savedAt > 3_000) save(ctx)
     }
 
     private fun update(ctx: Context, id: String, persist: Boolean = true, f: (Item) -> Item) {
@@ -285,11 +312,14 @@ object FileUploads {
             while (true) {
                 val next = _items.value.firstOrNull { it.state == State.Queued } ?: break
                 tried++
-                update(ctx, next.id) { it.copy(state = State.Sending, error = null) }
+                update(ctx, next.id, persist = false) { it.copy(state = State.Sending, error = null) }
+                saveSoon(ctx)
                 notify(ctx)
                 try {
                     val path = send(ctx, g, next.id)
-                    update(ctx, next.id) { it.copy(state = State.Done, path = path, sent = it.size) }
+                    // A shared file's copy goes only once the list on disk says it went.
+                    val copy = next.uri.startsWith("file:")
+                    update(ctx, next.id, persist = copy) { it.copy(state = State.Done, path = path, sent = it.size) }
                     dropCopy(ctx, next)
                     sent++
                     if (next.origin != null) {
@@ -333,6 +363,7 @@ object FileUploads {
                 }
             }
         } finally {
+            if (tried > 0) save(ctx)
             record()
         }
         if (tried == 0) return@withLock true
@@ -352,7 +383,8 @@ object FileUploads {
             val uploadId: String = (if (fresh) null else item.uploadId) ?: run {
                 val u = g.core.fileUploadStart(item.lib, item.dir, item.name, item.size.toULong(), modifiedAt(ctx, Uri.parse(item.uri)))
                 offset = u.offset.toLong()
-                update(ctx, id) { it.copy(uploadId = u.uploadId, sent = offset) }
+                // Kept at once for a file of several pieces: it resumes by this after a crash.
+                update(ctx, id, persist = item.size > piece) { it.copy(uploadId = u.uploadId, sent = offset) }
                 u.uploadId
             }
             while (true) {
@@ -361,13 +393,16 @@ object FileUploads {
                     ?: throw Unsendable("“${item.name}” can't be read any more.")
                 input.use { s ->
                     skipFully(s, offset)
-                    val buf = ByteArray(CHUNK)
+                    var buf = ByteArray(0)
                     var lastNote = 0L
                     while (offset < item.size) {
-                        val want = minOf(CHUNK.toLong(), item.size - offset).toInt()
+                        val want = minOf(piece.toLong(), item.size - offset).toInt()
+                        if (buf.size < want) buf = ByteArray(want)
                         val n = readFully(s, buf, want)
                         if (n <= 0) throw Unsendable("“${item.name}” got shorter while it was sending.")
+                        val began = SystemClock.elapsedRealtime()
                         val at = g.core.fileUploadChunk(uploadId, offset.toULong(), if (n == buf.size) buf else buf.copyOf(n)).toLong()
+                        arrived(SystemClock.elapsedRealtime() - began)
                         if (at != offset + n) {
                             // The PC holds a different amount than we thought: go on from what it has.
                             offset = at
@@ -379,7 +414,7 @@ object FileUploads {
                         update(ctx, id, persist = false) { it.copy(sent = at) }
                         if (System.currentTimeMillis() - lastNote > 700) {
                             lastNote = System.currentTimeMillis()
-                            save(ctx)
+                            saveSoon(ctx)
                             notify(ctx)
                         }
                     }
@@ -387,6 +422,9 @@ object FileUploads {
                 if (!again) break
             }
             g.core.fileUploadCommit(uploadId)
+        } catch (e: FfiException.Network) {
+            smaller()
+            throw e
         } catch (e: FfiException.Server) {
             // The PC let go of an upload left too long: once, start it again from the beginning.
             if (e.status.toInt() == 404 && !fresh && item.uploadId != null) send(ctx, g, id, fresh = true) else throw e

@@ -1145,6 +1145,10 @@ async fn upload_commit(
     Phone(caller): Phone,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<MusicCommitResult>> {
+    crate::ingest::to_the_end(&id.clone(), commit(app, caller, id)).await
+}
+
+async fn commit(app: Arc<App>, caller: Caller, id: String) -> ApiResult<Json<MusicCommitResult>> {
     let u = own_upload(&app, &caller, &id).await?;
     let lib = music_lib(&app, &caller, u.library).await?;
     check_room(&app, &lib, 0)?;

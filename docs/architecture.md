@@ -64,19 +64,23 @@ Thumbnails are keyed by uid + size/mtime + thumbnail settings.
 
 ## Backup rules
 
-1. Phone hashes (BLAKE3), asks `/backup/check`, uploads only what is missing in ≤ 8 MiB chunks. Its
+1. Phone hashes (BLAKE3), asks `/backup/check`, uploads only what is missing, three files at a time. Its
    record of what's backed up belongs to one server: paired with a different one (a new PC, a fresh
    install), the phone asks it about every photo again, and it gets whatever it doesn't have.
-2. Server appends chunks to `<library>\.cloudform\tmp\<upload>.part`; the resume offset is the real
-   file length.
-3. Commit re-hashes the temp file; mismatch → discard. Match → compute the destination from the folder
-   template (`{year}` from EXIF date, else a date in the file name, else the phone's date), flush, rename
-   without replacing. Name clash → `name (Phone name).ext`, then `(2)`… Identical file already there →
-   `duplicate`. The copy keeps the file's own modified time from the phone (browser uploads and upload
-   links too, from the browser), so a photo with no date of its own sorts by it, not by when it came.
-   Photos backed up before that got their arrival time; at each start the server gives one the phone's
-   date back while its upload record lasts (30 days), if the timeline dates it from the file and it's
-   still the copy the upload wrote.
+2. Files go in chunks, and a chunk counts once all of it has arrived. Its size follows the connection
+   (phones, browsers and upload links alike): 2 MiB at first, doubled up to 8 MiB while they arrive
+   quickly, halved down to 256 KiB when one is slow or lost, so a connection that keeps dropping still
+   gets a video through. The server appends them to `<library>\.cloudform\tmp\<upload>.part`; the resume
+   offset is the real file length.
+3. Commit runs to its end even when the phone hangs up, one at a time per upload, so asking again gets
+   the same answer. It re-hashes the temp file; mismatch → discard. Match → compute the destination from
+   the folder template (`{year}` from EXIF date, else a date in the file name, else the phone's date),
+   flush, rename without replacing. Name clash → `name (Phone name).ext`, then `(2)`… Identical file
+   already there → `duplicate`. The copy keeps the file's own modified time from the phone (browser
+   uploads and upload links too, from the browser), so a photo with no date of its own sorts by it, not
+   by when it came. Photos backed up before that got their arrival time; at each start the server gives
+   one the phone's date back while its upload record lasts (30 days), if the timeline dates it from the
+   file and it's still the copy the upload wrote.
 4. Only then a ledger row (device, hash) is written and the phone marks the item backed up.
 5. Device tokens cannot delete, except a mistaken picture (see Deleting). Missing drive marker or
    free space below the floor → pause + alert.
@@ -144,7 +148,7 @@ Downloads/Cloudform, go to other apps, get a link, or are renamed, moved and del
 Trash, with undo). A phone renames, moves and deletes only what its account added, admins' phones
 too, so a lost phone can't empty or rearrange a shared folder; browsers can do it all. Uploads (picked files, or "Share → CloudForm" from
 any app, whose files are first copied into the app because another app's permission doesn't last)
-go through a queue kept on disk (`FileUploads`): one file at a time in 8 MiB chunks, resuming from
+go through a queue kept on disk (`FileUploads`): one file at a time in chunks, resuming from
 the PC's offset, as a user-initiated data transfer on Android 14+ so leaving the app doesn't stop it.
 
 This phone shows its photo folders (backup on or off, as before) and "Other files": folders picked

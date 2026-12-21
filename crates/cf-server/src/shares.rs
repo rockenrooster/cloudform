@@ -1819,13 +1819,16 @@ async fn drop_commit(
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let (s, owner, lib, _) = drop_open(&app, &token, &headers, &client).await?;
-    let d = ingest::commit_drop(&app, &owner, s.id, &id).await?;
-    if d.fresh {
-        received(&app, &s, &lib, &d, &client).await;
-    }
-    // Only the name: senders never learn the folders around theirs.
-    let name = d.path.rsplit('/').next().unwrap_or_default();
-    Ok(Json(serde_json::json!({ "name": name })))
+    ingest::to_the_end(&id.clone(), async move {
+        let d = ingest::commit_drop(&app, &owner, s.id, &id).await?;
+        if d.fresh {
+            received(&app, &s, &lib, &d, &client).await;
+        }
+        // Only the name: senders never learn the folders around theirs.
+        let name = d.path.rsplit('/').next().unwrap_or_default();
+        Ok(Json(serde_json::json!({ "name": name })))
+    })
+    .await
 }
 
 /// Notes a file that came in: the link's log and counts, the owner's alert (one a batch: it grows
