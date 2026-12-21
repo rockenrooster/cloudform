@@ -391,6 +391,13 @@ CREATE INDEX edited_versions_original ON edited_versions(original);
 -- Folder links that take files too (shares.rs): people add files, never change or delete any.
 ALTER TABLE shares ADD COLUMN allow_upload INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A recorded id whose photo is gone is kept for a while, with the size and modified time the file
+-- had: put back (from the Trash, or with its disk), the photo is itself again.
+ALTER TABLE path_ids ADD COLUMN gone_at INTEGER;
+ALTER TABLE path_ids ADD COLUMN gone_size INTEGER;
+ALTER TABLE path_ids ADD COLUMN gone_mtime INTEGER;
+"#,
 ];
 
 /// Metadata cache: disposable. Delete the file and a rescan rebuilds it.
@@ -484,5 +491,12 @@ ALTER TABLE music ADD COLUMN ctime INTEGER;
 -- Rows from before have no ctime: the next walk marks every file once, which catches edits made
 -- before.
 ALTER TABLE music ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- The timeline's months and the Albums and Files pages count and sum over the whole library: from
+-- these indexes alone, without reading every photo's row. (scan_gen isn't used any more.)
+CREATE INDEX items_when ON items(library_id, month, kind, origin_device, seq);
+CREATE INDEX items_folder ON items(library_id, dir, taken_at, uid, thumb_v);
+DROP INDEX items_dir;
 "#,
 ];

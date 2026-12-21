@@ -389,17 +389,17 @@ pub fn parse_disks(json: &str) -> Option<Vec<DiskHealth>> {
     )
 }
 
-/// Every physical disk's health, cached for 30 minutes (asking starts PowerShell). `None` when
-/// Windows won't say.
+/// Every physical disk's health, asked at most `max_age` ago (asking starts PowerShell, and can wake
+/// disks). `None` when Windows won't say.
 #[cfg(windows)]
-pub fn disk_health() -> Option<Vec<DiskHealth>> {
+pub fn disk_health(max_age: std::time::Duration) -> Option<Vec<DiskHealth>> {
     use std::os::windows::process::CommandExt;
     use std::sync::Mutex;
     type Cached = Option<(i64, Option<Vec<DiskHealth>>)>;
     static CACHE: Mutex<Cached> = Mutex::new(None);
     let now = crate::db::now_ms();
     if let Some((at, v)) = &*CACHE.lock().unwrap_or_else(|p| p.into_inner())
-        && now - at < 30 * 60_000
+        && (now - at) < max_age.as_millis() as i64
     {
         return v.clone();
     }
@@ -420,7 +420,7 @@ pub fn disk_health() -> Option<Vec<DiskHealth>> {
 }
 
 #[cfg(not(windows))]
-pub fn disk_health() -> Option<Vec<DiskHealth>> {
+pub fn disk_health(_max_age: std::time::Duration) -> Option<Vec<DiskHealth>> {
     None
 }
 

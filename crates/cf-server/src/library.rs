@@ -149,11 +149,10 @@ pub fn human_bytes(b: u64) -> String {
 }
 
 pub fn load(c: &Connection, id: i64) -> Result<Option<Library>> {
-    Ok(c.query_row(
+    Ok(c.prepare_cached(
         "SELECT id, name, path, writable, marker_id, kind FROM libraries WHERE id = ?1",
-        [id],
-        row,
-    )
+    )?
+    .query_row([id], row)
     .optional()?)
 }
 
@@ -346,12 +345,19 @@ pub fn names_taken_by(dir: &Path, name: &str, tag: Option<&str>) -> Vec<String> 
     found.into_iter().map(|(_, n)| n).collect()
 }
 
+/// Is it one file under both names? Windows finds a file by its name in any case, so `trip` is
+/// already "there" when it's to be called `Trip`.
+fn only_case(from: &Path, to: &Path) -> bool {
+    let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+    cfg!(windows) && from != to && fold(from) == fold(to)
+}
+
 /// Moves a file or folder within one drive without ever replacing an existing target.
 pub fn move_no_replace(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if to.exists() {
+    if to.exists() && !only_case(from, to) {
         anyhow::bail!("{} already exists", to.display());
     }
     crate::fsutil::rename_no_replace(from, to)
@@ -473,6 +479,29 @@ mod tests {
         assert!(safe_join(root, "a.jpg:stream").is_err());
         assert!(safe_join(root, ".cloudform/tmp").is_err());
         assert!(safe_join(root, "x/.cloudform").is_ok());
+    }
+
+    #[test]
+    fn a_move_replaces_nothing_but_may_change_only_the_case() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        std::fs::create_dir(p("trip")).unwrap();
+        std::fs::write(p("trip/a.jpg"), b"a").unwrap();
+        std::fs::write(p("trip/b.jpg"), b"b").unwrap();
+        assert!(move_no_replace(&p("trip/a.jpg"), &p("trip/b.jpg")).is_err());
+        assert_eq!(std::fs::read(p("trip/b.jpg")).unwrap(), b"b");
+        move_no_replace(&p("trip"), &p("Trip")).unwrap();
+        move_no_replace(&p("Trip/a.jpg"), &p("Trip/A.JPG")).unwrap();
+        let names = |dir: std::path::PathBuf| -> Vec<String> {
+            let entries = std::fs::read_dir(dir).unwrap().flatten();
+            let mut v: Vec<_> = entries
+                .map(|e| e.file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(d.path().to_path_buf()), ["Trip"]);
+        assert_eq!(names(p("Trip")), ["A.JPG", "b.jpg"]);
     }
 
     #[test]

@@ -2,29 +2,37 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::worker::{Request, Response};
 
 /// Longest accepted reply line; a compromised worker cannot balloon server memory.
 const MAX_REPLY: u64 = 1 << 20;
+/// How long a request goes on once nobody waits for it.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Up to `workers` child processes (`program args…`, e.g. `cloudform.exe worker`), spawned on
 /// demand, one request at a time each. On Windows every worker runs in its own Job Object with a
 /// memory limit for the worker plus its ffmpeg children; closing the job kills them all.
 /// A worker that times out, crashes or replies garbage is killed; the next call spawns a fresh one.
+/// Clones share the workers.
+#[derive(Clone)]
 pub struct WorkerPool {
+    slots: Arc<Semaphore>,
+    crew: Arc<Crew>,
+}
+
+struct Crew {
     program: PathBuf,
     args: Vec<String>,
     mem_limit_mb: u64,
     timeout: Duration,
-    slots: Semaphore,
     idle: Mutex<Vec<Worker>>,
 }
 
@@ -38,26 +46,54 @@ impl WorkerPool {
         timeout: Duration,
     ) -> Self {
         Self {
-            program,
-            args,
-            mem_limit_mb,
-            timeout,
-            slots: Semaphore::new(workers.max(1)),
-            idle: Mutex::new(Vec::new()),
+            slots: Arc::new(Semaphore::new(workers.max(1))),
+            crew: Arc::new(Crew {
+                program,
+                args,
+                mem_limit_mb,
+                timeout,
+                idle: Mutex::new(Vec::new()),
+            }),
         }
     }
 
     /// Sends one request. `Err` means the worker failed (spawn, crash, timeout, bad reply);
     /// a request the worker could not do comes back as `Ok(Response::Error { .. })`.
+    ///
+    /// A caller that goes away while waiting its turn is out of the queue. One that goes away
+    /// later (someone swiped on) leaves its request to finish, for a few seconds: most do, and
+    /// that's less work than ending the worker and starting another for the next picture.
     pub async fn call(&self, req: Request) -> Result<Response> {
-        let _slot = self.slots.acquire().await?;
+        let slot = self.slots.clone().acquire_owned().await?;
+        let crew = self.crew.clone();
+        let (mut tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let abandoned = async {
+                tx.closed().await;
+                tokio::time::sleep(PATIENCE).await;
+            };
+            let done = tokio::select! {
+                r = crew.work(&req) => Some(r),
+                _ = abandoned => None,
+            };
+            if let Some(r) = done {
+                let _ = tx.send(r);
+            }
+        });
+        rx.await.context("media worker failed")?
+    }
+}
+
+impl Crew {
+    async fn work(&self, req: &Request) -> Result<Response> {
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let mut worker = match idle {
             Some(w) => w,
             None => self.spawn()?,
         };
-        // Dropping `worker` on any failure (or when this future is cancelled) kills it.
-        match tokio::time::timeout(self.timeout, worker.call(&req)).await {
+        // Dropping `worker` on any failure (or when this future is dropped) kills it.
+        match tokio::time::timeout(self.timeout, worker.call(req)).await {
             Ok(Ok(resp)) => {
                 self.idle
                     .lock()

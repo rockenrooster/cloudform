@@ -503,15 +503,7 @@ async fn insert_library(
         return Ok(lib);
     }
     if lib.music() {
-        if app.settings().music_sync {
-            crate::music::watch(app, &lib);
-            let (a, l) = (app.clone(), lib.clone());
-            tokio::spawn(async move {
-                if let Err(e) = crate::music::index(&a, &l).await {
-                    tracing::warn!("first music index of {}: {e:#}", l.name);
-                }
-            });
-        }
+        crate::music::start_library(app, &lib);
         return Ok(lib);
     }
     scanner::watch(app, &lib);
@@ -1583,7 +1575,11 @@ async fn rescan_library(
         let r = match lib.kind {
             // Every file read again for its checksum, not only the walk.
             library::Kind::Music => crate::music::rescan(&a, &lib).await,
-            library::Kind::Photos => scanner::full_scan(&a, &lib).await,
+            // Files that couldn't be read get another try, too.
+            library::Kind::Photos => {
+                scanner::retry_unreadable(&a, Some(lib.id)).await;
+                scanner::full_scan(&a, &lib).await
+            }
             library::Kind::Files => Ok(()),
         };
         if let Err(e) = r {
@@ -2605,14 +2601,17 @@ async fn device_me(
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i64>().ok()),
     ) {
-        app.state
-            .write(move |c| {
-                Ok(c.execute(
-                    "UPDATE devices SET app_version = ?2, app_version_code = ?3 WHERE id = ?1",
-                    params![id, v, code],
-                )?)
-            })
-            .await?;
+        let known = load_device(&app, id).await?;
+        if (known.app_version.as_str(), known.app_version_code) != (v.as_str(), code) {
+            app.state
+                .write(move |c| {
+                    Ok(c.execute(
+                        "UPDATE devices SET app_version = ?2, app_version_code = ?3 WHERE id = ?1",
+                        params![id, v, code],
+                    )?)
+                })
+                .await?;
+        }
     }
     let device = load_device(&app, id).await?;
     let alerts = user_alerts(&app, caller.user.id, caller.user.is_admin).await?;

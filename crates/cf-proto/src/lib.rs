@@ -889,6 +889,9 @@ pub struct Bucket {
     /// `YYYY-MM` in the photo's local time.
     pub key: String,
     pub count: u64,
+    /// Goes up when anything in the month changes: a month with the same count and `v` is as it was.
+    #[serde(default)]
+    pub v: i64,
 }
 
 /// `GET /api/v1/timeline/bucket/{key}`, `GET /api/v1/favorites`, search results.

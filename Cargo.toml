@@ -5,7 +5,7 @@ members = ["crates/cf-proto", "crates/cf-server", "crates/cf-core", "crates/cf-f
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.91"
 publish = false
 repository = "https://github.com/rockenrooster/cloudform"
 

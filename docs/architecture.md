@@ -52,15 +52,41 @@ Favorites and curated albums store item `uid`s, so a uid must survive renames, m
   volume's capability flags); on such drives the uid is derived from the path the file was first seen at,
   and renames carry it over: CloudForm's own moves rewrite rows in place, and renames done in Explorer are
   matched by size + modified time (preferring the same name) when the watcher or a rescan sees an old path
-  vanish and a new one appear.
+  vanish and a new one appear. The two may be seen up to 10 minutes apart, in either order (a long move is
+  looked at while it goes on).
 - Every carried-over uid (one that differs from what the path alone gives) is also recorded in the state
-  database (`path_ids`), so deleting the cache still gives renamed photos their old uid.
+  database (`path_ids`), so deleting the cache still gives renamed photos their old uid. A photo that's gone
+  leaves its uid there, with the size and time its file had, for as long as an album, a heart or a link goes
+  by it (a renamed one's at least until 30 days after it would have left the Trash): put back, it's itself
+  again, while another photo that lands at its path gets a uid of its own.
+- An editor that saves by putting a new file in the old one's place gives the photo a new file ID: its
+  albums, hearts, covers and links are carried to the new uid.
+- What's kept by path (which phone sent a file, who uploaded it, its hash, links to files and folders,
+  folders shown in Albums) follows moves made in Explorer as well as CloudForm's own.
 - The mode is decided once per library and stored (`libraries.id_mode`). It can go from file IDs to paths
   (if a drive stops keeping file IDs; every current uid is recorded first) but never back, since that
   would give every photo a new uid. One server can mix both kinds of drive; the Libraries page shows
   which one each library uses. `scripts/identity-check.sh` checks both.
 
-Thumbnails are keyed by uid + size/mtime + thumbnail settings.
+Thumbnails are keyed by uid + size/mtime + thumbnail settings. Once a day, those of photos that are gone,
+and of older versions of a photo, leave the cache.
+
+## Watching and scanning
+
+A scan and the watcher work the same way (`scanner.rs`): compare a folder's listing with the gallery's rows
+for it, then settle what differs. Files whose size and time are unchanged are neither opened nor written
+about.
+
+- **Watched**: changes are looked at once it has been quiet for 1.5 s, or 10 s after the first, so a long
+  copy shows as it goes. When they come faster than Windows can report them it says so, and the whole
+  library is compared instead (also from 2,000 changed paths on).
+- **Drives**: every minute the server looks for libraries whose drive was away. One that's back (plugged in,
+  or ready only some time after the PC started) is watched and scanned again. A missing drive never empties
+  the gallery, and its photos don't hold up the others' thumbnails.
+- **Nightly jobs** (state snapshot, rescan and self-check, Trash) that the PC was off or asleep for run once
+  it has been on for 15 minutes.
+- A file that couldn't be read is named on the Health page. It's tried again when its library is rescanned
+  by hand, and after an update.
 
 ## Backup rules
 
@@ -199,13 +225,13 @@ the group's members.
   member, a new phone or a password an admin reset get in. Nothing else (admin pages, the database,
   the data folder) can open it.
 - **Files** (`crypto.rs`): a 42-byte header, then 64 KiB chunks, each AES-256-GCM with a key derived
-  from the group key and the file's salt, its index and a last-chunk flag in the nonce, and the
-  header as associated data. Any byte range decrypts on its own (video seeking); cut, swapped or
-  changed chunks fail. Names stay as they are. Uploads to an encrypted group's folder are sealed
-  before they land (the plaintext only sits in the library's `.cloudform\tmp` while it arrives).
-  Grid thumbnails and viewer previews are sealed with the same key. A sealed file opens only inside
-  its group's own folders (or the thumbnail cache), so a file dragged elsewhere in Explorer stays
-  sealed for everyone.
+  from the group key and the file's salt, its index and a last-chunk flag in the nonce, and the header
+  as associated data. Any byte range decrypts on its own (video seeking); cut, swapped or changed chunks
+  fail. Names stay as they are. Uploads to an encrypted group's folder are sealed before they land (the
+  plaintext only sits in the library's `.cloudform\tmp` while it arrives). Grid thumbnails and viewer
+  previews are sealed with the same key, before they reach the cache. A sealed file opens only inside
+  its group's own folders (or the thumbnail cache), so a file dragged elsewhere in Explorer stays sealed
+  for everyone.
 - **Turning it on or off** encrypts or decrypts every file of the group's folders in place (a
   background sweep, `private.rs`; the one time CloudForm rewrites originals, and only when an admin
   asks): the converted copy is written to `.cloudform\crypt` and noted

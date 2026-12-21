@@ -1134,9 +1134,10 @@ async fn record(app: &Arc<App>, lib: &Library, path: &Path, c: Converted) -> any
         .await
 }
 
-/// Encrypting: seals the library's grid thumbnails, drops its viewer previews (made again, sealed,
-/// when next viewed) and forgets locations and blurred placeholders. Decrypting: drops both, and
-/// the files are processed again (as plain files) to bring everything back.
+/// Encrypting: seals the library's grid thumbnails, drops the viewer previews made before (made
+/// again, sealed, when next viewed; those sealed already stay: this runs after every scan) and
+/// forgets locations and blurred placeholders. Decrypting: drops both, and the files are processed
+/// again (as plain files) to bring everything back.
 async fn thumbnails(app: &Arc<App>, lib: &Library, g: i64, gk: &Key, seal: bool) {
     let lib_id = lib.id;
     let items: Vec<(String, i64)> = app
@@ -1149,23 +1150,17 @@ async fn thumbnails(app: &Arc<App>, lib: &Library, g: i64, gk: &Key, seal: bool)
         .await
         .unwrap_or_default();
     let fmt = app.settings().thumbs.format;
-    let paths: Vec<(PathBuf, Vec<PathBuf>)> = items
-        .iter()
-        .map(|(uid, v)| {
-            (
-                app.media.thumb_path(uid, fmt),
-                crate::media::PREVIEW_SIZES
-                    .iter()
-                    .map(|s| app.media.preview_path(uid, *s, *v as u32, fmt))
-                    .collect(),
-            )
-        })
-        .collect();
-    let gk = *gk;
-    let _ = tokio::task::spawn_blocking(move || {
-        for (thumb, previews) in paths {
-            for p in previews {
-                let _ = std::fs::remove_file(p);
+    let (a, gk) = (app.clone(), *gk);
+    let dropped = tokio::task::spawn_blocking(move || {
+        let mut dropped: Vec<(String, u32)> = vec![];
+        for (uid, v) in items {
+            let thumb = a.media.thumb_path(&uid, fmt);
+            for size in crate::media::PREVIEW_SIZES {
+                let p = a.media.preview_path(&uid, size, v as u32, fmt);
+                let keep = seal && matches!(crypto::sealed(&p), Ok(Some(_)));
+                if !keep && std::fs::remove_file(p).is_ok() {
+                    dropped.push((uid.clone(), size));
+                }
             }
             if !seal {
                 let _ = std::fs::remove_file(&thumb);
@@ -1183,18 +1178,23 @@ async fn thumbnails(app: &Arc<App>, lib: &Library, g: i64, gk: &Key, seal: bool)
                 let _ = std::fs::rename(&tmp, &thumb);
             }
         }
+        dropped
     })
-    .await;
-    let uids: Vec<String> = items.into_iter().map(|i| i.0).collect();
+    .await
+    .unwrap_or_default();
     let _ = app
         .cache
         .write(move |c| {
-            for u in &uids {
-                c.execute("DELETE FROM previews WHERE uid = ?1", [u])?;
+            for (uid, size) in &dropped {
+                c.execute(
+                    "DELETE FROM previews WHERE uid = ?1 AND size = ?2",
+                    params![uid, size],
+                )?;
             }
             if seal {
                 c.execute(
-                    "UPDATE items SET lat = NULL, lon = NULL, thumbhash = NULL WHERE library_id = ?1",
+                    "UPDATE items SET lat = NULL, lon = NULL, thumbhash = NULL
+                     WHERE library_id = ?1 AND (lat IS NOT NULL OR lon IS NOT NULL OR thumbhash IS NOT NULL)",
                     [lib_id],
                 )?;
             } else {
@@ -1208,15 +1208,13 @@ async fn thumbnails(app: &Arc<App>, lib: &Library, g: i64, gk: &Key, seal: bool)
     }
 }
 
-/// Seals a grid thumbnail or preview just made from a sealed original, with the same group key.
-pub fn seal_output(out: &Path, g: i64) -> std::io::Result<()> {
+/// Puts a grid thumbnail or preview made from a sealed original in the cache, sealed with the same
+/// group key.
+pub fn seal_output(made: &Path, out: &Path, g: i64) -> std::io::Result<()> {
     let gk = crypto::key(g).ok_or_else(crypto::locked)?;
-    let data = std::fs::read(out)?;
-    if crypto::header_of(&mut &data[..])?.is_some() {
-        return Ok(());
-    }
+    let sealed = crypto::seal_bytes(&gk, g, &std::fs::read(made)?);
     let tmp = out.with_extension("crypt-tmp");
-    std::fs::write(&tmp, crypto::seal_bytes(&gk, g, &data))?;
+    std::fs::write(&tmp, sealed)?;
     std::fs::rename(&tmp, out)
 }
 

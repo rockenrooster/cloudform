@@ -113,31 +113,38 @@ pub struct ItemFile {
 }
 
 pub fn item_file(c: &Connection, uid: &str) -> Result<Option<ItemFile>> {
-    Ok(c.query_row(
+    Ok(c.prepare_cached(
         "SELECT uid, library_id, path, name, kind, thumb_v, work FROM items WHERE uid = ?1",
-        [uid],
-        |r| {
-            Ok(ItemFile {
-                uid: r.get(0)?,
-                library_id: r.get(1)?,
-                path: r.get(2)?,
-                name: r.get(3)?,
-                kind: if r.get::<_, i64>(4)? == 2 {
-                    MediaKind::Video
-                } else {
-                    MediaKind::Image
-                },
-                thumb_v: r.get::<_, i64>(5)? as u32,
-                work: r.get(6)?,
-            })
-        },
-    )
+    )?
+    .query_row([uid], |r| {
+        Ok(ItemFile {
+            uid: r.get(0)?,
+            library_id: r.get(1)?,
+            path: r.get(2)?,
+            name: r.get(3)?,
+            kind: if r.get::<_, i64>(4)? == 2 {
+                MediaKind::Video
+            } else {
+                MediaKind::Image
+            },
+            thumb_v: r.get::<_, i64>(5)? as u32,
+            work: r.get(6)?,
+        })
+    })
     .optional()?)
 }
 
-/// SQL condition: item lies in `dir` or below (prefix match without LIKE wildcards).
-pub fn under(dir_param: &str) -> String {
-    format!(
-        "(i.dir = {dir_param} OR substr(i.dir, 1, length({dir_param}) + 1) = {dir_param} || '/' OR {dir_param} = '')"
-    )
+/// SQL condition: the path or folder in `col` is the one bound to `at`, or below it. As a range
+/// ('0' comes right after '/'), so an index on the column finds them: no scan of the whole table.
+pub fn at_or_below(col: &str, at: &str) -> String {
+    format!("({col} = {at} OR ({col} > {at} || '/' AND {col} < {at} || '0'))")
+}
+
+/// SQL condition: item lies in `dir` (bound to `param`) or below; every item for `""`.
+pub fn under(dir: &str, param: &str) -> String {
+    if dir.is_empty() {
+        format!("{param} = ''")
+    } else {
+        at_or_below("i.dir", param)
+    }
 }

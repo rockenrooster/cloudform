@@ -163,7 +163,7 @@ async fn share_items(app: &Arc<App>, s: &Share, owner: &Caller) -> ApiResult<Vec
                     cache::query(
                         c,
                         uid,
-                        &format!("i.library_id = ?2 AND {}", cache::under("?3")),
+                        &format!("i.library_id = ?2 AND {}", cache::under(&dir, "?3")),
                         &[&lib, &dir],
                         "ORDER BY i.taken_at DESC",
                     )
@@ -180,7 +180,18 @@ async fn item_in_share(
     owner: &Caller,
     uid: &str,
 ) -> ApiResult<(ItemFile, library::Library)> {
-    let (f, lib) = library_api::visible_item(app, owner, uid).await?;
+    let f = file_in_share(app, s, owner, uid).await?;
+    let lib = library_api::library_of(app, &f).await?;
+    Ok((f, lib))
+}
+
+async fn file_in_share(
+    app: &Arc<App>,
+    s: &Share,
+    owner: &Caller,
+    uid: &str,
+) -> ApiResult<ItemFile> {
+    let f = library_api::visible_file(app, owner, uid).await?;
     let ok = match &s.target {
         ShareTarget::Items { .. } => {
             let (sid, u) = (s.id, uid.to_string());
@@ -227,7 +238,7 @@ async fn item_in_share(
     if !ok {
         return Err(AppError::not_found("That isn't part of this share."));
     }
-    Ok((f, lib))
+    Ok(f)
 }
 
 async fn share_info(
@@ -1230,7 +1241,7 @@ async fn s_thumb(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let (s, owner) = open(&app, &token, &headers).await?;
-    let (f, _) = item_in_share(&app, &s, &owner, &uid).await?;
+    let f = file_in_share(&app, &s, &owner, &uid).await?;
     Ok(private_headers(
         library_api::thumb_response(&app, &f).await?,
     ))
@@ -1423,9 +1434,8 @@ pub(crate) fn zip_response(
         .map_err(|e| AppError::internal(e.to_string()))
 }
 
-/// `p` after CloudForm moved `from` to `to` (a file or folder in the same library), if `p` is it
-/// or inside it.
-fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
+/// `p` after `from` became `to` (a file or folder in the same library), if `p` is it or inside it.
+pub(crate) fn moved_path(p: &str, from: &str, to: &str) -> Option<String> {
     if p == from {
         return Some(to.to_string());
     }
@@ -1444,37 +1454,62 @@ pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str)
             // Nothing was at `to` before (moves never replace): links still aimed there were for
             // something deleted, and mustn't open what moves in.
             revoke_at(c, lib_id, &to)?;
-            let rows: Vec<(i64, String)> = {
-                let mut st = c.prepare("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
-                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                rows.collect::<Result<_, _>>()?
-            };
-            for (id, t) in rows {
-                let Ok(mut target) = serde_json::from_str::<ShareTarget>(&t) else {
-                    continue;
-                };
-                let changed = match &mut target {
-                    ShareTarget::Folder { library_id, dir } if *library_id == lib_id => {
-                        moved_path(dir, &from, &to).map(|d| *dir = d)
-                    }
-                    ShareTarget::File { library_id, path } if *library_id == lib_id => {
-                        moved_path(path, &from, &to).map(|p| *path = p)
-                    }
-                    ShareTarget::Drop { library_id, dir } if *library_id == lib_id => {
-                        moved_path(dir, &from, &to).map(|d| *dir = d)
-                    }
-                    _ => None,
-                };
-                if changed.is_some() {
-                    c.execute(
-                        "UPDATE shares SET target = ?2 WHERE id = ?1",
-                        params![id, serde_json::to_string(&target)?],
-                    )?;
-                }
-            }
-            Ok(())
+            retarget(c, lib_id, |p| moved_path(p, &from, &to))
         })
         .await?;
+    Ok(())
+}
+
+/// Links that work now, with what they share.
+fn open_links(c: &rusqlite::Connection) -> anyhow::Result<Vec<(i64, ShareTarget)>> {
+    let mut st = c.prepare_cached("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = vec![];
+    for r in rows {
+        let (id, t) = r?;
+        out.extend(serde_json::from_str(&t).ok().map(|t| (id, t)));
+    }
+    Ok(out)
+}
+
+/// The folder album (its id is made from its folder) in library `lib_id`, by folder.
+fn album_dir(lib_id: i64, album_id: &str) -> Option<&str> {
+    album_id
+        .strip_prefix('f')?
+        .split_once(':')
+        .filter(|(lib, _)| lib.parse() == Ok(lib_id))
+        .map(|(_, dir)| dir)
+}
+
+/// Aims links to files, folders and folder albums of a library at where those went: `now` says
+/// where a path is now, if it moved. In the caller's transaction.
+pub(crate) fn retarget(
+    c: &rusqlite::Connection,
+    lib_id: i64,
+    now: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<()> {
+    for (id, mut target) in open_links(c)? {
+        let changed = match &mut target {
+            ShareTarget::Folder { library_id, dir } | ShareTarget::Drop { library_id, dir }
+                if *library_id == lib_id =>
+            {
+                now(dir).map(|d| *dir = d)
+            }
+            ShareTarget::File { library_id, path } if *library_id == lib_id => {
+                now(path).map(|p| *path = p)
+            }
+            ShareTarget::Album { album_id } => album_dir(lib_id, album_id)
+                .and_then(&now)
+                .map(|d| *album_id = format!("f{lib_id}:{d}")),
+            _ => None,
+        };
+        if changed.is_some() {
+            c.execute(
+                "UPDATE shares SET target = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(&target)?],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1482,16 +1517,8 @@ pub(crate) async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str)
 /// shared there is gone, so a new file or folder at that path isn't what the link's owner shared.
 /// In the caller's transaction.
 pub(crate) fn revoke_at(c: &rusqlite::Connection, lib_id: i64, rel: &str) -> anyhow::Result<()> {
-    let rows: Vec<(i64, String)> = {
-        let mut st = c.prepare("SELECT id, target FROM shares WHERE revoked_at IS NULL")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<Result<_, _>>()?
-    };
     let under = format!("{rel}/");
-    for (id, t) in rows {
-        let Ok(target) = serde_json::from_str::<ShareTarget>(&t) else {
-            continue;
-        };
+    for (id, target) in open_links(c)? {
         let at = match &target {
             ShareTarget::Folder { library_id, dir } | ShareTarget::Drop { library_id, dir }
                 if *library_id == lib_id =>
@@ -1499,6 +1526,7 @@ pub(crate) fn revoke_at(c: &rusqlite::Connection, lib_id: i64, rel: &str) -> any
                 Some(dir.as_str())
             }
             ShareTarget::File { library_id, path } if *library_id == lib_id => Some(path.as_str()),
+            ShareTarget::Album { album_id } => album_dir(lib_id, album_id),
             _ => None,
         };
         if at.is_some_and(|p| p == rel || p.starts_with(&under)) {

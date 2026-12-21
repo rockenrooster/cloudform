@@ -171,9 +171,9 @@ async fn buckets(
         .cache
         .read(move |c| {
             let mut st = c.prepare(&format!(
-                "SELECT i.month, COUNT(*) FROM items i WHERE i.library_id IN ({libs}){f} GROUP BY i.month ORDER BY i.month DESC"
+                "SELECT i.month, COUNT(*), MAX(i.seq) FROM items i WHERE i.library_id IN ({libs}){f} GROUP BY i.month ORDER BY i.month DESC"
             ))?;
-            let rows = st.query_map([], |r| Ok(Bucket { key: r.get(0)?, count: r.get::<_, i64>(1)? as u64 }))?;
+            let rows = st.query_map([], |r| Ok(Bucket { key: r.get(0)?, count: r.get::<_, i64>(1)? as u64, v: r.get(2)? }))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
@@ -277,7 +277,7 @@ async fn folders(
             let mut st = c.prepare(&format!(
                 "SELECT i.dir, COUNT(*), i.uid, i.thumb_v, MAX(i.taken_at) FROM items i
                  WHERE i.library_id = ?1 AND {} GROUP BY i.dir",
-                cache::under("?2")
+                cache::under(&d2, "?2")
             ))?;
             let rows: Vec<(String, u64, String, u32, i64)> = st
                 .query_map(params![lib_id, d2], |r| {
@@ -468,12 +468,16 @@ async fn search(
         .cache
         .read(move |c| {
             let like = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            // The names are looked through in the index of paths, which is a fraction of the table.
+            let named = if term.is_empty() {
+                format!("i.library_id IN ({libs}) AND ?2 = '%%'")
+            } else {
+                format!("i.rowid IN (SELECT rowid FROM items WHERE library_id IN ({libs}) AND path LIKE ?2 ESCAPE '\\')")
+            };
             let items = cache::query(
                 c,
                 uid,
-                &format!(
-                    "i.library_id IN ({libs}) AND (?2 = '%%' OR i.path LIKE ?2 ESCAPE '\\') AND i.taken_at >= ?3 AND i.taken_at <= ?4{kind}"
-                ),
+                &format!("{named} AND i.taken_at >= ?3 AND i.taken_at <= ?4{kind}"),
                 &[&like, &from, &to],
                 &format!("ORDER BY i.taken_at DESC LIMIT {limit}"),
             )?;
@@ -568,12 +572,12 @@ async fn favorite_off(
 // Media bytes
 // ---------------------------------------------------------------------------
 
-/// Looks up an item the caller may see, plus its library.
-pub async fn visible_item(
+/// Looks up an item the caller may see.
+pub async fn visible_file(
     app: &Arc<App>,
     caller: &Caller,
     uid: &str,
-) -> ApiResult<(cache::ItemFile, library::Library)> {
+) -> ApiResult<cache::ItemFile> {
     let u2 = uid.to_string();
     let f = app
         .cache
@@ -581,21 +585,36 @@ pub async fn visible_item(
         .await?
         .ok_or_else(|| AppError::not_found("That photo isn't there anymore."))?;
     caller.check_lib(f.library_id)?;
+    Ok(f)
+}
+
+/// Looks up an item the caller may see, plus its library.
+pub async fn visible_item(
+    app: &Arc<App>,
+    caller: &Caller,
+    uid: &str,
+) -> ApiResult<(cache::ItemFile, library::Library)> {
+    let f = visible_file(app, caller, uid).await?;
+    let lib = library_of(app, &f).await?;
+    Ok((f, lib))
+}
+
+pub async fn library_of(app: &Arc<App>, f: &cache::ItemFile) -> ApiResult<library::Library> {
     let lib_id = f.library_id;
-    let lib = app
-        .state
+    app.state
         .read(move |c| library::load(c, lib_id))
         .await?
-        .ok_or_else(|| AppError::not_found("Library gone."))?;
-    Ok((f, lib))
+        .ok_or_else(|| AppError::not_found("Library gone."))
 }
 
 /// Grid thumbnail for an item (shared by the API and share pages).
 pub async fn thumb_response(app: &Arc<App>, f: &cache::ItemFile) -> ApiResult<Response> {
     let fmt = app.settings().thumbs.format;
     let path = app.media.thumb_path(&f.uid, fmt);
-    if f.work == 0 && path.exists() {
-        return Ok(media::serve_cached(&path, fmt).await);
+    if f.work == 0
+        && let Some(r) = media::cached(&path, fmt).await
+    {
+        return Ok(r);
     }
     match scanner::thumb_now(app, &f.uid).await {
         Ok(Some(p)) => Ok(media::serve_cached(&p, fmt).await),
@@ -615,41 +634,47 @@ pub async fn preview_response(
     let size = media::preview_size(want);
     let fmt = app.settings().thumbs.format;
     let out = app.media.preview_path(&f.uid, size, f.thumb_v, fmt);
-    if !out.exists() {
-        if !lib.online() {
-            return Err(AppError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                codes::LIBRARY_OFFLINE,
-                "That drive isn't connected.",
-            ));
-        }
-        let src = library::safe_join(&lib.path, &f.path)?;
-        if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await {
-            if crate::crypto::is_locked_any(&e) {
-                return Ok(media::locked_image());
+    let r = match media::cached(&out, fmt).await {
+        Some(r) => r,
+        None => {
+            if !lib.online() {
+                return Err(AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    codes::LIBRARY_OFFLINE,
+                    "That drive isn't connected.",
+                ));
             }
-            tracing::info!("preview {}: {e:#}", f.uid);
-            return Err(AppError::not_found("That file can't be previewed."));
+            let src = library::safe_join(&lib.path, &f.path)?;
+            if let Err(e) = app.media.render(&src, media::spec(app, size), &out).await {
+                if crate::crypto::is_locked_any(&e) {
+                    return Ok(media::locked_image());
+                }
+                tracing::info!("preview {}: {e:#}", f.uid);
+                return Err(AppError::not_found("That file can't be previewed."));
+            }
+            media::serve_cached(&out, fmt).await
         }
-    }
-    let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as i64;
-    let uid = f.uid.clone();
-    let _ = app
-        .cache
-        .write(move |c| {
-            c.execute(
-                "INSERT INTO previews(uid, size, bytes, last_access) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(uid, size) DO UPDATE SET bytes = excluded.bytes, last_access = excluded.last_access",
-                params![uid, size, bytes, now_ms()],
-            )?;
-            Ok(())
-        })
-        .await;
-    Ok(media::serve_cached(&out, fmt).await)
+    };
+    // Noted on the side, to the hour: showing a picture doesn't wait for whatever is writing.
+    let (app, uid) = (app.clone(), f.uid.clone());
+    tokio::spawn(async move {
+        let bytes = tokio::fs::metadata(&out).await.map_or(0, |m| m.len()) as i64;
+        app.cache
+            .write(move |c| {
+                Ok(c.execute(
+                    "INSERT INTO previews(uid, size, bytes, last_access) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(uid, size) DO UPDATE SET bytes = excluded.bytes, last_access = excluded.last_access
+                       WHERE bytes != excluded.bytes OR last_access < excluded.last_access - 3600000",
+                    params![uid, size, bytes, now_ms()],
+                )?)
+            })
+            .await
+    });
+    Ok(r)
 }
 
 async fn thumb(State(app): S, caller: Caller, Path(uid): Path<String>) -> ApiResult<Response> {
-    let (f, _) = visible_item(&app, &caller, &uid).await?;
+    let f = visible_file(&app, &caller, &uid).await?;
     thumb_response(&app, &f).await
 }
 
@@ -763,6 +788,53 @@ mod tests {
             .await
             .unwrap()
             .0
+    }
+
+    /// Searching finds names and folders in the libraries the caller sees, and `%` and `_` as they are.
+    #[tokio::test]
+    async fn search_finds_names_folders_and_dates() {
+        let e = crate::ingest::props::env().await;
+        for f in [
+            "2024/Lake trip/IMG_20240601_120000.jpg",
+            "2025/IMG_20250601_120000.jpg",
+            "2025/100%.jpg",
+        ] {
+            let p = e.lib.path.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, f).unwrap();
+            scanner::index_one(&e.app, &e.lib, f, None).await.unwrap();
+        }
+        let find = async |caller: &Caller, q: &str, from: Option<i64>| -> Vec<String> {
+            let q = SearchQ {
+                q: q.into(),
+                from,
+                to: None,
+                kind: None,
+                limit: None,
+            };
+            let r = search(State(e.app.clone()), caller.clone(), Query(q)).await;
+            let mut found: Vec<_> = r.unwrap().0.items.into_iter().map(|i| i.path).collect();
+            found.sort();
+            found
+        };
+        let me = &e.caller;
+        assert_eq!(find(me, "lake", None).await.len(), 1);
+        assert_eq!(
+            find(me, "img_2025", None).await,
+            ["2025/IMG_20250601_120000.jpg"]
+        );
+        assert_eq!(find(me, "0%", None).await, ["2025/100%.jpg"]);
+        assert_eq!(find(me, "", None).await.len(), 3);
+        let y2025 = Some(1_735_689_600_000);
+        assert_eq!(
+            find(me, "img", y2025).await,
+            ["2025/IMG_20250601_120000.jpg"]
+        );
+        let stranger = Caller {
+            libs: vec![],
+            ..e.caller.clone()
+        };
+        assert!(find(&stranger, "img", None).await.is_empty());
     }
 
     /// A file seen again unchanged uses up numbers but saves none, and a restart counts on from

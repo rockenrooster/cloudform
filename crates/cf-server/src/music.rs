@@ -214,13 +214,10 @@ fn publish(c: &Connection, app: &App, lib_id: i64, rel: &str, st: Stamp, sha: &s
 // Indexing
 // ---------------------------------------------------------------------------
 
-/// At startup: the checksum worker (idle while sync is off), and while sync is on, a watcher and a
-/// first walk for every music library.
+/// At startup: the checksum worker (idle while sync is off). While sync is on, the scanner's drive
+/// check watches and walks every music library whose drive is here (`scanner::check_drives`).
 pub fn start(app: &Arc<App>) {
     tokio::spawn(hash_loop(app.clone()));
-    if app.settings().music_sync {
-        switched(app, true);
-    }
 }
 
 /// Settings → Music sync was turned on or off.
@@ -232,10 +229,7 @@ pub fn switched(app: &Arc<App>, on: bool) {
         };
         for lib in libs {
             if on {
-                watch(&app, &lib);
-                if let Err(e) = index(&app, &lib).await {
-                    tracing::warn!("music: indexing {} failed: {e:#}", lib.name);
-                }
+                start_library(&app, &lib);
             } else {
                 unwatch(&app, lib.id);
             }
@@ -243,11 +237,34 @@ pub fn switched(app: &Arc<App>, on: bool) {
     });
 }
 
+/// While sync is on: watches a library, and walks it now (one at a time, aside from the caller).
+pub fn start_library(app: &Arc<App>, lib: &Library) {
+    if !app.settings().music_sync {
+        return;
+    }
+    watch(app, lib);
+    let (app, lib) = (app.clone(), lib.clone());
+    tokio::spawn(async move {
+        if let Err(e) = index(&app, &lib).await {
+            tracing::warn!("music: indexing {} failed: {e:#}", lib.name);
+        }
+    });
+}
+
 /// Watches a music library and walks it again a few seconds after it changes.
-pub fn watch(app: &Arc<App>, lib: &Library) {
+fn watch(app: &Arc<App>, lib: &Library) {
+    unwatch(app, lib.id); // one that ended by itself, or couldn't start again
+    app.scanner.mark_here(lib.id);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let mut w = match notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
-        let _ = tx.send(());
+    let internal = lib.internal();
+    let mut w = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        // CloudForm's own folder is no news, and an upload writes there all the time.
+        let own = |ev: &notify::Event| {
+            !ev.need_rescan() && ev.paths.iter().all(|p| p.starts_with(&internal))
+        };
+        if !res.as_ref().is_ok_and(own) {
+            let _ = tx.send(());
+        }
     }) {
         Ok(w) => w,
         Err(e) => {
@@ -270,8 +287,9 @@ pub fn watch(app: &Arc<App>, lib: &Library) {
     let (app, lib_id) = (app.clone(), lib.id);
     tokio::spawn(async move {
         while rx.recv().await.is_some() {
-            // A copied album arrives as many events: wait for a quiet moment.
-            loop {
+            // A copied album arrives as many events: wait for a quiet moment, a minute at most.
+            let until = tokio::time::Instant::now() + Duration::from_secs(60);
+            while tokio::time::Instant::now() < until {
                 match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
                     Ok(Some(())) => continue,
                     Ok(None) => return,
@@ -294,6 +312,16 @@ pub fn unwatch(app: &App, lib_id: i64) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&lib_id);
+}
+
+/// Did a music library's watch end by itself (its drive went away and came back)?
+pub fn watch_ended(app: &App, lib_id: i64) -> bool {
+    app.music
+        .watchers
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&lib_id)
+        .is_some_and(crate::scanner::ended)
 }
 
 /// Brings a library's index in line with its folder. Skipped while the drive is missing, so an

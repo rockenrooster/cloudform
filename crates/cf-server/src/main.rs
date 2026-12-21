@@ -399,6 +399,12 @@ async fn serve_until(
     stop: tokio_util::sync::CancellationToken,
     grace: std::time::Duration,
 ) -> std::io::Result<()> {
+    use axum::serve::ListenerExt;
+    // Answers go out whole at once: the end of a small one doesn't wait for the other side to say
+    // it has the rest (Nagle's algorithm), which holds up each picture in a grid.
+    let listener = listener.tap_io(|s| {
+        let _ = s.set_nodelay(true);
+    });
     let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),

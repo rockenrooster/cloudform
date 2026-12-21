@@ -174,8 +174,7 @@ async fn folder_stats(app: &Arc<App>, lib: i64, dir: &str) -> ApiResult<Option<S
     Ok(app
         .cache
         .read(move |c| {
-            let under =
-                "library_id = ?1 AND (dir = ?2 OR substr(dir, 1, length(?2) + 1) = ?2 || '/')";
+            let under = format!("library_id = ?1 AND {}", cache::at_or_below("dir", "?2"));
             let (n, start, end): (i64, Option<i64>, Option<i64>) = c.query_row(
                 &format!("SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM items WHERE {under}"),
                 params![lib, dir],
@@ -230,7 +229,7 @@ async fn subalbums(app: &Arc<App>, lib: i64, dir: &str) -> ApiResult<Vec<AlbumSu
         .read(move |c| {
             let mut st = c.prepare(
                 "SELECT DISTINCT substr(dir, length(?2) + 2) FROM items
-                 WHERE library_id = ?1 AND substr(dir, 1, length(?2) + 1) = ?2 || '/'",
+                 WHERE library_id = ?1 AND dir > ?2 || '/' AND dir < ?2 || '0'",
             )?;
             let rows = st.query_map(params![lib, d], |r| r.get::<_, String>(0))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -464,7 +463,10 @@ pub async fn album_items(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
                     cache::query(
                         c,
                         uid,
-                        "i.library_id = ?2 AND (i.dir = ?3 OR substr(i.dir, 1, length(?3) + 1) = ?3 || '/')",
+                        &format!(
+                            "i.library_id = ?2 AND {}",
+                            cache::at_or_below("i.dir", "?3")
+                        ),
                         &[&lib, &dir],
                         "ORDER BY i.taken_at DESC",
                     )
@@ -596,46 +598,68 @@ async fn move_item(
     .map_err(|e| AppError::internal(e.to_string()))??;
     let new_rel = library::rel_of(&lib.path, &to).context("moved outside library")?;
     fix_paths(app, lib.id, &f.path, &new_rel).await?;
+    crate::shares::fix_paths(app, lib.id, &f.path, &new_rel).await?;
     scanner::moved(app, lib, &f.path, &new_rel).await?;
     Ok(new_rel)
 }
 
-/// Keeps the ledger and hash cache pointing at files after CloudForm moves them. Every move calls
-/// this first. Nothing was at `to` before (moves never replace), so records still kept there
-/// belong to a file that's gone: they go, so whoever added that file can't delete this one.
+/// Keeps the ledger, hash cache and folders shown in Albums pointing at files after CloudForm moves
+/// them. Every move calls this first. Nothing was at `to` before (moves never replace), so records
+/// still kept there belong to a file that's gone: they go, so whoever added that file can't delete
+/// this one.
 pub async fn fix_paths(app: &Arc<App>, lib_id: i64, from: &str, to: &str) -> anyhow::Result<()> {
     if from == to {
         return Ok(());
     }
     let (f, t) = (from.to_string(), to.to_string());
-    let sql = "UPDATE {T} SET {C} = ?3 || substr({C}, length(?2) + 1)
-               WHERE library_id = ?1 AND ({C} = ?2 OR substr({C}, 1, length(?2) + 1) = ?2 || '/')";
+    let moved = |table: &str, col: &str| {
+        format!(
+            "UPDATE {table} SET {col} = ?3 || substr({col}, length(?2) + 1) WHERE library_id = ?1 AND {}",
+            cache::at_or_below(col, "?2")
+        )
+    };
+    let (ledger, hashes) = (moved("ledger", "rel_path"), moved("hashes", "path"));
     let (f2, t2) = (f.clone(), t.clone());
     app.state
         .write(move |c| {
             crate::scanner::forget_owners(c, lib_id, &t2)?;
-            c.execute(
-                &sql.replace("{T}", "ledger").replace("{C}", "rel_path"),
-                params![lib_id, f2, t2],
-            )?;
-            Ok(())
+            c.execute(&ledger, params![lib_id, f2, t2])?;
+            relink(c, lib_id, &f2, &t2)
         })
         .await?;
     app.cache
         .write(move |c| {
             // A hash kept for a file deleted from `to` would clash with the one moving there.
             c.execute(
-                "DELETE FROM hashes
-                 WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')",
+                &format!(
+                    "DELETE FROM hashes WHERE library_id = ?1 AND {}",
+                    cache::at_or_below("path", "?2")
+                ),
                 params![lib_id, t],
             )?;
-            c.execute(
-                &sql.replace("{T}", "hashes").replace("{C}", "path"),
-                params![lib_id, f, t],
-            )?;
+            c.execute(&hashes, params![lib_id, f, t])?;
             Ok(())
         })
         .await?;
+    Ok(())
+}
+
+/// Folders shown in Albums ("Show in Albums") stay shown when they, or a folder they're in, get
+/// another name or place. In the caller's transaction.
+pub(crate) fn relink(
+    c: &rusqlite::Connection,
+    lib_id: i64,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<()> {
+    c.execute(
+        &format!(
+            "UPDATE OR REPLACE linked_folders SET dir = ?3 || substr(dir, length(?2) + 1)
+             WHERE library_id = ?1 AND {}",
+            cache::at_or_below("dir", "?2")
+        ),
+        params![lib_id, from, to],
+    )?;
     Ok(())
 }
 
@@ -827,6 +851,7 @@ async fn patch(
             library::move_no_replace(&from, &to)
                 .map_err(|_| AppError::conflict("A folder with that name already exists."))?;
             fix_paths(&app, lib_id, &dir, &new_dir).await?;
+            crate::shares::fix_paths(&app, lib_id, &dir, &new_dir).await?;
             scanner::moved(&app, &lib, &dir, &new_dir).await?;
             Ok(Json(
                 summary(&app, &caller, &format!("f{lib_id}:{new_dir}")).await?,
@@ -1066,6 +1091,69 @@ mod tests {
             Some("f3:2026/Beach trip")
         );
         assert_eq!(folder_album_id(3, "2026/a.jpg"), None);
+    }
+
+    /// A folder album renamed in CloudForm: links to it, to a folder in it and to one of its files
+    /// go on working, and so does "Show in Albums".
+    #[tokio::test]
+    async fn links_follow_a_renamed_album() {
+        let e = crate::ingest::props::env().await;
+        let rel = "2026/Trip/Day 1/a.jpg";
+        let p = e.lib.path.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"a").unwrap();
+        scanner::index_one(&e.app, &e.lib, rel, None).await.unwrap();
+        e.app
+            .state
+            .write(|c| {
+                Ok(c.execute_batch(
+                    r#"INSERT INTO linked_folders(library_id, dir, created_at) VALUES (1, '2026/Trip/Day 1', 0);
+                       INSERT INTO shares(token, owner_id, target, title, created_at) VALUES
+                         ('a', 1, '{"type":"album","album_id":"f1:2026/Trip"}', '', 0),
+                         ('b', 1, '{"type":"folder","library_id":1,"dir":"2026/Trip/Day 1"}', '', 0),
+                         ('c', 1, '{"type":"file","library_id":1,"path":"2026/Trip/Day 1/a.jpg"}', '', 0),
+                         ('d', 1, '{"type":"album","album_id":"f1:2026/Trips"}', '', 0);"#,
+                )?)
+            })
+            .await
+            .unwrap();
+        let browser = Caller {
+            device_id: None,
+            ..e.caller.clone()
+        };
+        let name = AlbumPatch {
+            name: Some("Norway".into()),
+            cover: None,
+        };
+        let id = Path("f1:2026/Trip".to_string());
+        let a = patch(State(e.app.clone()), browser, id, Json(name)).await;
+        assert_eq!(
+            (a.as_ref().unwrap().id.as_str(), a.as_ref().unwrap().count),
+            ("f1:2026/Norway", 1)
+        );
+        let rows: Vec<String> = e
+            .app
+            .state
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT target FROM shares WHERE revoked_at IS NULL UNION ALL SELECT dir FROM linked_folders",
+                )?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+            .unwrap();
+        let ends = [
+            "f1:2026/Norway\"}",
+            "2026/Norway/Day 1\"}",
+            "2026/Norway/Day 1/a.jpg\"}",
+            "f1:2026/Trips\"}",
+            "2026/Norway/Day 1",
+        ];
+        assert_eq!(rows.len(), ends.len());
+        for (row, end) in rows.iter().zip(ends) {
+            assert!(row.ends_with(end), "{row} should end with {end}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::body::Body;
@@ -34,7 +35,13 @@ fn check(
     }
 }
 
+/// For someone looking: what the disks said lately.
 pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
+    report_with(app, Duration::from_secs(10 * 60)).await
+}
+
+/// `disks`: how old the disks' last word on their health may be.
+async fn report_with(app: &Arc<App>, disks: Duration) -> Result<HealthReport> {
     let s = app.settings();
     let mut checks = vec![];
     let libs = app.state.read(library::all).await?;
@@ -105,7 +112,8 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
         }
     }
     // Disks Windows says are failing (pool members included); "Unknown" is common on USB enclosures.
-    if let Ok(Some(disks)) = tokio::task::spawn_blocking(crate::fsutil::disk_health).await {
+    let ask = move || crate::fsutil::disk_health(disks);
+    if let Ok(Some(disks)) = tokio::task::spawn_blocking(ask).await {
         let failing: Vec<_> = disks
             .iter()
             .filter(|d| matches!(d.health.as_str(), "Warning" | "Unhealthy"))
@@ -187,8 +195,8 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
             "cache",
             "Thumbnails",
             Level::Warn,
-            format!("{f} files couldn't be read (damaged or unsupported)."),
-            Some("Search the server log for \"processing\" to see which ones."),
+            unreadable(app, f).await?,
+            Some("Open them on the PC to see if they're damaged. A rescan (Settings → Libraries) tries them again."),
         ),
         _ => check("cache", "Thumbnails", Level::Ok, "Up to date.", None),
     });
@@ -421,10 +429,44 @@ pub async fn report(app: &Arc<App>) -> Result<HealthReport> {
     })
 }
 
+/// Names the files that couldn't be read: the newest few, and how many more.
+async fn unreadable(app: &Arc<App>, n: i64) -> Result<String> {
+    let names: Vec<String> = app
+        .cache
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT l.name, i.path FROM items i JOIN st.libraries l ON l.id = i.library_id
+                 WHERE i.work = 2 ORDER BY i.mtime DESC LIMIT 5",
+            )?;
+            let rows = st.query_map([], |r| {
+                let (lib, path): (String, String) = (r.get(0)?, r.get(1)?);
+                Ok(format!("{lib}\\{}", path.replace('/', "\\")))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    let more = n - names.len() as i64;
+    Ok(format!(
+        "{} couldn't be read (damaged or unsupported): {}{}.",
+        if n == 1 {
+            "1 file".into()
+        } else {
+            format!("{n} files")
+        },
+        names.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    ))
+}
+
 /// Turns red/amber health items that need attention into alerts (shown on phones too), and
 /// resolves them once they're fixed.
 pub async fn raise_alerts(app: &Arc<App>) -> Result<()> {
-    let r = report(app).await?;
+    // Every ten minutes, but disks fail slowly: they're asked a few times a day.
+    let r = report_with(app, Duration::from_secs(6 * 3600)).await?;
     for c in &r.checks {
         let alertable = c.id.starts_with("library:")
             || c.id.starts_with("device:")

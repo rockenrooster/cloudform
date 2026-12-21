@@ -30,7 +30,9 @@ pub struct Media {
     tmp: PathBuf,
 }
 
-/// The file a worker reads: the original, or a plaintext copy of a sealed one (removed on drop).
+/// A file a worker reads (the original, or a plaintext copy of a sealed one) or writes (a picture in
+/// its place in the cache, or the plaintext of one that's to be sealed). Plaintext of an encrypted
+/// group's photos is removed on drop.
 struct Plain {
     path: PathBuf,
     temp: bool,
@@ -45,25 +47,29 @@ impl Drop for Plain {
     }
 }
 
-fn plain_copy(tmp: &Path, src: &Path) -> std::io::Result<Plain> {
-    let Some(h) = crypto::sealed(src)? else {
-        return Ok(Plain {
-            path: src.to_path_buf(),
-            temp: false,
-            group: None,
-        });
-    };
-    crypto::key_for(src, &h)?;
-    std::fs::create_dir_all(tmp)?;
-    let ext = src
+/// `file` itself, or a stand-in for it in `tmp` when it's (to be) sealed for a group.
+fn plain_for(tmp: &Path, file: &Path, group: Option<i64>) -> Plain {
+    let ext = file
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    let plain = Plain {
-        path: tmp.join(format!("{}{ext}", hex::encode(crypto::random::<8>()))),
-        temp: true,
-        group: Some(h.group),
+    Plain {
+        path: match group {
+            Some(_) => tmp.join(format!("{}{ext}", hex::encode(crypto::random::<8>()))),
+            None => file.to_path_buf(),
+        },
+        temp: group.is_some(),
+        group,
+    }
+}
+
+fn plain_copy(tmp: &Path, src: &Path) -> std::io::Result<Plain> {
+    let Some(h) = crypto::sealed(src)? else {
+        return Ok(plain_for(tmp, src, None));
     };
+    crypto::key_for(src, &h)?;
+    std::fs::create_dir_all(tmp)?;
+    let plain = plain_for(tmp, src, Some(h.group));
     crypto::open_file(src, &plain.path)?;
     Ok(plain)
 }
@@ -113,13 +119,42 @@ impl Media {
         Ok(tokio::task::spawn_blocking(move || plain_copy(&tmp, &src)).await??)
     }
 
-    /// Thumbnails and previews of sealed originals are sealed too.
-    async fn seal_output(src: &Plain, out: &Path) -> Result<()> {
-        if let Some(g) = src.group {
-            let out = out.to_path_buf();
-            tokio::task::spawn_blocking(move || crate::private::seal_output(&out, g)).await??;
+    /// Has a worker make a picture of `path` at `out`. `ask` words the request, given the files to
+    /// read and to write.
+    ///
+    /// Pictures of sealed originals are sealed too, and never lie in the cache any other way: the
+    /// worker writes to a stand-in, and once begun all of it is seen through, even when whoever
+    /// asked is gone, so none of the plaintext stays behind.
+    async fn make(
+        &self,
+        pool: &WorkerPool,
+        path: &Path,
+        out: &Path,
+        ask: impl FnOnce(PathBuf, PathBuf) -> WReq,
+    ) -> Result<WResp> {
+        if let Some(d) = out.parent() {
+            tokio::fs::create_dir_all(d).await?;
         }
-        Ok(())
+        let src = self.plain(path).await?;
+        let made = plain_for(&self.tmp, out, src.group);
+        let req = ask(src.path.clone(), made.path.clone());
+        let Some(g) = src.group else {
+            return pool.call(req).await;
+        };
+        let (pool, out) = (pool.clone(), out.to_path_buf());
+        tokio::spawn(async move {
+            let r = pool.call(req).await;
+            drop(src);
+            let r = r?;
+            if !matches!(r, WResp::Error { .. }) {
+                tokio::task::spawn_blocking(move || {
+                    crate::private::seal_output(&made.path, &out, g)
+                })
+                .await??;
+            }
+            Ok(r)
+        })
+        .await?
     }
 
     pub fn thumb_path(&self, uid: &str, f: ThumbFormat) -> PathBuf {
@@ -166,43 +201,23 @@ impl Media {
         out: &Path,
         interactive: bool,
     ) -> Result<(MediaMeta, Option<String>)> {
-        if let Some(d) = out.parent() {
-            tokio::fs::create_dir_all(d).await?;
-        }
         let pool = if interactive { &self.fg } else { &self.bg };
-        let src = self.plain(path).await?;
-        match pool
-            .call(WReq::Process {
-                path: src.path.clone(),
-                grid: spec,
-                out: out.to_path_buf(),
-            })
-            .await?
-        {
-            WResp::Processed { meta, thumbhash } => {
-                Self::seal_output(&src, out).await?;
-                Ok((meta, thumbhash))
-            }
+        let ask = |path, out| WReq::Process {
+            path,
+            grid: spec,
+            out,
+        };
+        match self.make(pool, path, out, ask).await? {
+            WResp::Processed { meta, thumbhash } => Ok((meta, thumbhash)),
             WResp::Error { message } => bail!(message),
             other => bail!("unexpected worker reply {other:?}"),
         }
     }
 
     pub async fn render(&self, path: &Path, spec: ThumbSpec, out: &Path) -> Result<()> {
-        if let Some(d) = out.parent() {
-            tokio::fs::create_dir_all(d).await?;
-        }
-        let src = self.plain(path).await?;
-        match self
-            .fg
-            .call(WReq::Render {
-                path: src.path.clone(),
-                spec,
-                out: out.to_path_buf(),
-            })
-            .await?
-        {
-            WResp::Rendered => Self::seal_output(&src, out).await,
+        let ask = |path, out| WReq::Render { path, spec, out };
+        match self.make(&self.fg, path, out, ask).await? {
+            WResp::Rendered => Ok(()),
             WResp::Error { message } => bail!(message),
             other => bail!("unexpected worker reply {other:?}"),
         }
@@ -211,8 +226,15 @@ impl Media {
 
 /// Serves a cached thumbnail or preview file: immutable, since its URL carries the version.
 pub async fn serve_cached(path: &Path, f: ThumbFormat) -> Response<Body> {
+    cached(path, f)
+        .await
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response_body())
+}
+
+/// Like [`serve_cached`]; None when there's no such file yet.
+pub async fn cached(path: &Path, f: ThumbFormat) -> Option<Response<Body>> {
     let p = path.to_path_buf();
-    match tokio::task::spawn_blocking(move || crypto::read(&p))
+    let r = match tokio::task::spawn_blocking(move || crypto::read(&p))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)))
     {
@@ -226,8 +248,9 @@ pub async fn serve_cached(path: &Path, f: ThumbFormat) -> Response<Body> {
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .body(Body::from(bytes))
             .unwrap(),
-        Err(_) => StatusCode::NOT_FOUND.into_response_body(),
-    }
+        Err(_) => return None,
+    };
+    Some(r)
 }
 
 /// Stands in for a thumbnail whose group is locked (not cached, so the real one shows later).

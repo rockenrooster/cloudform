@@ -157,11 +157,10 @@ pub struct UserRow {
 }
 
 pub fn load_user(c: &Connection, id: i64) -> Result<Option<UserRow>> {
-    Ok(c.query_row(
+    Ok(c.prepare_cached(
         "SELECT id, username, display_name, is_admin, totp_enabled, disabled, password_hash FROM users WHERE id = ?1",
-        [id],
-        row_user,
-    )
+    )?
+    .query_row([id], row_user)
     .optional()?)
 }
 
@@ -393,12 +392,11 @@ impl FromRequestParts<Arc<App>> for Caller {
                 .state
                 .read(move |c| {
                     let row: Option<(i64, i64, Option<i64>, String)> = c
-                        .query_row(
+                        .prepare_cached(
                             "SELECT d.id, d.user_id, d.last_seen_at, d.app FROM devices d JOIN users u ON u.id = d.user_id
                              WHERE d.token_hash = ?1 AND d.revoked_at IS NULL AND u.disabled = 0",
-                            [&th],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                        )
+                        )?
+                        .query_row([&th], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                         .optional()?;
                     let Some((device_id, user_id, seen, app)) = row else { return Ok(None) };
                     let user = load_user(c, user_id)?.ok_or_else(|| anyhow::anyhow!("user vanished"))?;
@@ -464,11 +462,8 @@ impl FromRequestParts<Arc<App>> for Caller {
             .state
             .read(move |c| {
                 let row: Option<(i64, i64)> = c
-                    .query_row(
-                        "SELECT user_id, last_seen_at FROM sessions WHERE id = ?1",
-                        [&sid2],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
+                    .prepare_cached("SELECT user_id, last_seen_at FROM sessions WHERE id = ?1")?
+                    .query_row([&sid2], |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?;
                 let Some((user_id, seen)) = row else {
                     return Ok(None);

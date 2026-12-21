@@ -97,6 +97,31 @@ fn main() {
             .unwrap();
         assert!(matches!(missing, Response::Error { .. }), "{missing:?}");
 
+        // The caller goes away mid-way (someone swiped on): its picture is finished all the same.
+        let one = WorkerPool::new(
+            exe.clone(),
+            vec!["worker".into()],
+            1,
+            512,
+            Duration::from_secs(60),
+        );
+        let left = dir.path().join("left.webp");
+        let req = Request::Process {
+            path: src.clone(),
+            grid,
+            out: left.clone(),
+        };
+        // Starting the worker alone takes longer than this.
+        let gone = tokio::time::timeout(Duration::from_millis(2), one.call(req)).await;
+        assert!(gone.is_err(), "answered before the caller could leave");
+        for _ in 0..200 {
+            if left.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(left.exists(), "given up with its caller");
+
         // A worker that misses its deadline is killed and the call fails.
         let slow = WorkerPool::new(
             exe.clone(),
