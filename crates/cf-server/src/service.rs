@@ -290,9 +290,14 @@ mod imp {
         // Over an existing install (a newer setup): stop it, so the new version is what starts.
         stop_running()?;
         supervisor::lay_out(install, version)?;
-        // Bundle ffmpeg/ffprobe next to the supervisor if they're on PATH now (the service account's PATH may lack them).
+        // A build without its own ffmpeg/ffprobe (releases bring them) gets those on PATH now, next to the
+        // supervisor: the service account's PATH may lack them.
+        let vdir = install.join("versions").join(version);
         for tool in ["ffmpeg", "ffprobe"] {
             let file = format!("{tool}.exe");
+            if supervisor::ships(&vdir, &file) {
+                continue;
+            }
             if let Some(found) =
                 std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                     .map(|d| d.join(&file))

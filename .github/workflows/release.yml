@@ -234,7 +234,12 @@ jobs:
             if ($health.version -ne $env:VERSION) { throw "after ${what}, the service doesn't answer as $env:VERSION ($health)" }
             Write-Host "${what}: the service answers as CloudForm $($health.version)"
           }
+          # An ffmpeg of the PC's own, on PATH: setup leaves it there, as each version brings one.
+          $own = New-Item "$env:RUNNER_TEMP\own-ffmpeg" -ItemType Directory
+          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe') { Set-Content "$own\$f" 'stand-in' }
+          $env:PATH = "$own;$env:PATH"
           Install 'setup'
+          if (Get-ChildItem "$app\ff*.exe") { throw "setup copied the PC's own ffmpeg" }
           foreach ($f in 'cloudform.exe', 'cloudform-tray.exe', 'cloudform.ico', 'unins000.exe',
                          "versions\$env:VERSION\cloudform.apk", "versions\$env:VERSION\ffmpeg\ffmpeg.exe") {
             if (-not (Test-Path "$app\$f")) { throw "setup left no $f" }
@@ -263,9 +268,9 @@ jobs:
           Set-OldEntry
           foreach ($v in '0.1.1', '0.1.2') {
             $null = New-Item "$app\versions\$v\ffmpeg" -ItemType Directory
-            Set-Content "$app\versions\$v\cloudform.exe" 'stand-in'
-            Set-Content "$app\versions\$v\ffmpeg\ffmpeg.exe" 'stand-in'
+            foreach ($f in 'cloudform.exe', 'ffmpeg\ffmpeg.exe', 'ffmpeg\ffprobe.exe') { Set-Content "$app\versions\$v\$f" 'stand-in' }
           }
+          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe') { Set-Content "$app\$f" 'stand-in' }  # (setups up to 0.1.82 copied them)
           Set-Content "$app\current" '0.1.2' -NoNewline  # (as if it had been running)
           Install 'setup over an older install'
           Assert-Entry 'setup over an older install'
@@ -280,11 +285,19 @@ jobs:
             Start-Sleep -Seconds 1
           }
           Assert-Entry 'an update without setup'
-          # A minute after it started, the service removes the versions nothing goes back to any more.
-          foreach ($i in 1..120) { if (-not (Test-Path "$app\versions\0.1.1")) { break }; Start-Sleep -Seconds 1 }
+          # A minute after it started, the service removes the versions nothing goes back to any more, and the
+          # ffmpeg copies none of them needs.
+          foreach ($i in 1..120) {
+            if (-not (Test-Path "$app\versions\0.1.1") -and -not (Get-ChildItem "$app\ff*.exe")) { break }
+            Start-Sleep -Seconds 1
+          }
           $left = (Get-ChildItem "$app\versions" -Name | Sort-Object) -join ', '
           if ($left -ne "0.1.2, $env:VERSION") { throw "0.1.2 and $env:VERSION should be left of the versions, not $left" }
-          Write-Host "versions kept: $left"
+          if (Get-ChildItem "$app\ff*.exe") { throw 'the unused ffmpeg copies are still there' }
+          foreach ($v in '0.1.2', $env:VERSION) {
+            if (-not (Test-Path "$app\versions\$v\ffmpeg\ffmpeg.exe")) { throw "$v lost its own ffmpeg" }
+          }
+          Write-Host "versions kept: $left, each with its own ffmpeg; the unused copies are gone"
 
           Wait-Exit (Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall'
           # (The uninstaller hands over to a copy of itself in TEMP, which deletes unins000.exe last.)

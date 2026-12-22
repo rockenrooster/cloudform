@@ -61,6 +61,11 @@ fn current_version(install: &Path) -> Result<String> {
     best.map(|b| b.1).context("no installed version found")
 }
 
+/// Does the version in this folder bring its own `file` (ffmpeg or ffprobe)? It finds that by itself.
+pub fn ships(version_dir: &Path, file: &str) -> bool {
+    version_dir.join("ffmpeg").join(file).is_file()
+}
+
 fn spawn(cfg: &Config, version: &str) -> Result<Child> {
     let exe = cfg.install.join("versions").join(version).join(exe_name());
     let mut cmd = Command::new(&exe);
@@ -77,10 +82,7 @@ fn spawn(cfg: &Config, version: &str) -> Result<Child> {
         ("CLOUDFORM_FFPROBE", "ffprobe"),
     ] {
         let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-        // A version that ships its own copy (in `ffmpeg\`) finds it by itself.
-        let shipped = exe
-            .parent()
-            .is_some_and(|d| d.join("ffmpeg").join(&file).is_file());
+        let shipped = exe.parent().is_some_and(|d| ships(d, &file));
         let p = cfg.install.join(&file);
         if !shipped && p.is_file() && std::env::var_os(var).is_none() {
             cmd.env(var, p);
@@ -465,6 +467,38 @@ pub fn remove_old_versions(install: &Path, running: &str) -> Vec<String> {
     gone
 }
 
+/// Removes the ffmpeg and ffprobe next to the supervisor, which setups up to 0.1.82 copied from the PC's
+/// own. Only a version that brings none is given those ([`spawn`]), so each goes once every version
+/// there has its own, unless the server uses it all the same (`used`; a setting can name it).
+/// Returns what went.
+pub fn remove_spare_tools(install: &Path, used: &[Option<PathBuf>]) -> Vec<String> {
+    let versions: Vec<_> = std::fs::read_dir(install.join("versions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join(exe_name()).is_file())
+        .collect();
+    let mut gone = vec![];
+    for tool in ["ffmpeg", "ffprobe"] {
+        let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+        let spare = install.join(&file);
+        let Ok(real) = spare.canonicalize() else {
+            continue; // not there
+        };
+        let in_use = used
+            .iter()
+            .flatten()
+            .any(|u| u.canonicalize().is_ok_and(|u| u == real));
+        let all_have_it = !versions.is_empty() && versions.iter().all(|v| ships(v, &file));
+        // (`spare`, not `real`: of a link only the link goes, never the PC's own program.)
+        if all_have_it && !in_use && std::fs::remove_file(&spare).is_ok() {
+            gone.push(file);
+        }
+    }
+    gone
+}
+
 /// The tray icon program; it runs from the install folder, next to the supervisor.
 pub const TRAY_EXE: &str = "cloudform-tray.exe";
 
@@ -744,6 +778,62 @@ mod tests {
         let t = install(&all, "0.1.3", "0.1.2");
         std::fs::remove_file(t.path().join("versions/0.1.2").join(exe_name())).unwrap();
         assert!(remove_old_versions(t.path(), "0.1.3").is_empty());
+    }
+
+    /// Setups used to copy the PC's own ffmpeg next to the supervisor. Each program goes once nothing may
+    /// need it, and the versions' own stay.
+    #[test]
+    fn spare_ffmpeg_copies_go_once_nothing_needs_them() {
+        let [ffmpeg, ffprobe] =
+            ["ffmpeg", "ffprobe"].map(|t| format!("{t}{}", std::env::consts::EXE_SUFFIX));
+        let t = install(&["0.1.80", "0.1.82"], "0.1.82", "0.1.80");
+        let spare = |f: &str| t.path().join(f);
+        let own = |v: &str, f: &str| t.path().join("versions").join(v).join("ffmpeg").join(f);
+        for f in [&ffmpeg, &ffprobe] {
+            std::fs::write(spare(f), b"the PC's").unwrap();
+            std::fs::write(own("0.1.82", f), b"its own").unwrap();
+        }
+        assert!(
+            remove_spare_tools(t.path(), &[]).is_empty(),
+            "the version to go back to has none"
+        );
+        std::fs::write(own("0.1.80", &ffmpeg), b"its own").unwrap();
+        assert_eq!(remove_spare_tools(t.path(), &[]), [ffmpeg.as_str()]);
+        assert!(!spare(&ffmpeg).exists() && spare(&ffprobe).is_file());
+
+        std::fs::write(own("0.1.80", &ffprobe), b"its own").unwrap();
+        let set = [None, Some(spare(&ffprobe))];
+        assert!(
+            remove_spare_tools(t.path(), &set).is_empty(),
+            "a setting names it"
+        );
+        let usual = [Some(own("0.1.82", &ffmpeg)), Some(own("0.1.82", &ffprobe))];
+        assert_eq!(remove_spare_tools(t.path(), &usual), [ffprobe.as_str()]);
+        assert!(!spare(&ffprobe).exists());
+        for (v, f) in [
+            ("0.1.80", &ffmpeg),
+            ("0.1.80", &ffprobe),
+            ("0.1.82", &ffmpeg),
+            ("0.1.82", &ffprobe),
+        ] {
+            assert!(own(v, f).is_file(), "{v} keeps its {f}");
+        }
+
+        // Of a link only the link goes (making one takes a right not every account has).
+        #[cfg(windows)]
+        {
+            let real = t.path().join("the PC's.exe");
+            std::fs::write(&real, b"the PC's").unwrap();
+            if std::os::windows::fs::symlink_file(&real, spare(&ffmpeg)).is_ok() {
+                assert_eq!(remove_spare_tools(t.path(), &usual), [ffmpeg.as_str()]);
+                assert!(!spare(&ffmpeg).exists() && real.is_file());
+            }
+        }
+
+        // No version to ask: nothing says they aren't needed.
+        let empty = tempfile::tempdir().unwrap();
+        std::fs::write(empty.path().join(&ffmpeg), b"the PC's").unwrap();
+        assert!(remove_spare_tools(empty.path(), &[]).is_empty());
     }
 
     /// Data as it was when an update to `target` starts, with the copies earlier updates made.

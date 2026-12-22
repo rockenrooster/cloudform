@@ -24,6 +24,7 @@ for v in 0.0.9 0.0.10; do                                # what updates before 0
   mkdir -p "$WORK/install/versions/$v/ffmpeg"; printf old >"$WORK/install/versions/$v/cloudform.exe"
   printf old >"$WORK/install/versions/$v/ffmpeg/ffmpeg.exe"
 done
+for f in ffmpeg ffprobe; do printf spare >"$WORK/install/$f.exe"; done   # as setups up to 0.1.82 copied them
 CLOUDFORM_VERSION=0.1.1 cargo build -q -p cf-server
 cp "$BIN/cloudform.exe" "$WORK/build/0.1.1/"
 printf tray-0.1.1 > "$WORK/build/0.1.1/cloudform-tray.exe"   # cf-cli release packs it with the exe
@@ -75,7 +76,8 @@ echo "  ok  restart from the web app (settings that apply on restart)"
 for _ in $(seq 1 100); do [[ -d "$WORK/install/versions/0.0.9" || -d "$WORK/install/versions/0.0.10" ]] || break; sleep 1; done
 LEFT=$(ls "$WORK/install/versions" | tr '\n' ' ')
 [[ "$LEFT" == "0.1.0 0.1.1 " ]] || fail "older versions should go, and only those; left: $LEFT"
-echo "  ok  the running version and the one before it are kept, older ones removed"
+[[ -f "$WORK/install/ffmpeg.exe" && -f "$WORK/install/ffprobe.exe" ]] || fail "0.1.0 has no ffmpeg of its own: the spare one must stay"
+echo "  ok  the running version and the one before it are kept (with the ffmpeg it needs), older ones removed"
 
 "$BIN/cf-cli" release --version 0.1.2 --exe "$WORK/build/0.1.2/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.2" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null

@@ -403,10 +403,11 @@ restores the snapshot and restarts the previous version (and never retries that 
 that can't even start (antivirus blocking it, a damaged file) goes the same way at once, and so does
 anything that fails before it runs (the snapshot, the version pointers): the old version is started
 again, never left stopped. The running version and the one before it stay in `versions\`: a minute
-after its start, and hourly, the server removes older ones, and all but the newest four copies of the
-state DB in `update-snapshots\` of the data folder. Should the supervisor fail anyway, the service
-ends without reporting "stopped", which Windows treats as a failure and answers with its restart
-actions.
+after its start, and hourly, the server removes older ones, all but the newest four copies of the
+state DB in `update-snapshots\` of the data folder, and the `ffmpeg.exe` and `ffprobe.exe` setups up to
+0.1.82 put next to the supervisor (once every version there brings its own). Should the supervisor
+fail anyway, the service ends without reporting "stopped", which Windows treats as a failure and
+answers with its restart actions.
 
 Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
 `USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).
