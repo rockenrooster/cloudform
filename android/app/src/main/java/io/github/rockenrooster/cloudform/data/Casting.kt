@@ -1,7 +1,10 @@
 package io.github.rockenrooster.cloudform.data
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.google.android.gms.cast.Cast
 import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
@@ -61,6 +64,15 @@ class Casting(private val g: Graph) {
     @Volatile private var key: Pair<String, Long>? = null // the cast key and when it ends
     private var shown: String? = null // what the TV shows now (a media uid)
 
+    private val main = Handler(Looper.getMainLooper())
+    private val tvVolume = CastVolume(main::postDelayed, main::removeCallbacks)
+    private var heard: CastSession? = null // whose volume the keys move; null: the phone's own
+    private val reports = object : Cast.Listener() {
+        override fun onVolumeChanged() {
+            heard?.let { tvVolume.report(it.volume) }
+        }
+    }
+
     private val session: CastSession? get() = cast?.sessionManager?.currentCastSession?.takeIf { it.isConnected }
 
     /** The TV's player, while connected: play, pause, seek, where it is. */
@@ -114,13 +126,10 @@ class Casting(private val g: Graph) {
     }
 
     /** The volume keys move the TV's volume while casting; true when they did. */
-    fun volume(up: Boolean): Boolean {
-        val s = session ?: return false
-        runCatching { s.volume = (s.volume + if (up) 0.05 else -0.05).coerceIn(0.0, 1.0) }
-        return true
-    }
+    fun volume(up: Boolean): Boolean = tvVolume.step(up)
 
-    val isConnected: Boolean get() = session != null
+    /** A TV is connected: the volume keys are the TV's. */
+    val isConnected: Boolean get() = heard != null
 
     /** A key with hours left (a day each; asked again once half is gone, so a playing film keeps working). */
     private suspend fun keyNow(): String? {
@@ -136,14 +145,25 @@ class Casting(private val g: Graph) {
     private fun connected(s: CastSession) {
         _tv.value = s.castDevice?.friendlyName ?: "your TV"
         shown = null // a new session: the viewer sends what it shows
+        volumeOf(s)
     }
 
     private fun ended() {
         _tv.value = null
         shown = null
+        volumeOf(null)
         if (key == null) return
         key = null
         g.scope.launch { runCatching { g.core.endCast() } }
+    }
+
+    /** From now on the volume keys move [s]'s TV; null: the phone's own volume. */
+    private fun volumeOf(s: CastSession?) {
+        heard?.removeCastListener(reports)
+        heard = s
+        if (s == null) return tvVolume.detach()
+        s.addCastListener(reports)
+        tvVolume.attach(s.volume) { v -> runCatching { s.volume = v } } // fails when the connection just went
     }
 
     private inner class Watcher : SessionManagerListener<CastSession> {
@@ -153,9 +173,9 @@ class Casting(private val g: Graph) {
         override fun onSessionStartFailed(session: CastSession, error: Int) = ended()
         override fun onSessionResumeFailed(session: CastSession, error: Int) = ended()
         override fun onSessionStarting(session: CastSession) {}
-        override fun onSessionEnding(session: CastSession) {}
+        override fun onSessionEnding(session: CastSession) = volumeOf(null)
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
-        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) = volumeOf(null) // until it's back
     }
 
     private companion object {
