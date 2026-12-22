@@ -388,8 +388,11 @@ Install: `Cloudform-Setup.exe` is built from that zip. It closes a running tray 
 files to a temporary folder and runs their `cloudform.exe install`. That stops a running service (so a
 newer setup's version is the one that starts), lays out `versions\<version>\` and the root
 `cloudform.exe` and `cloudform-tray.exe` (a running one is renamed aside), registers the service,
-opens the firewall and adds the tray icon to every sign-in. Uninstall runs `cloudform.exe uninstall`
-and deletes only these files.
+opens the firewall and adds the tray icon to every sign-in. It also lets the service account change
+setup's entry in Windows' Programs and Features (`programs.rs`), where each start of the service then
+writes its version: updates run no setup. An install made by a setup older than 0.1.72 lacks that
+permission, and its entry stays as it is until a newer setup runs once. Uninstall runs
+`cloudform.exe uninstall` and deletes only these files.
 
 Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
 exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a

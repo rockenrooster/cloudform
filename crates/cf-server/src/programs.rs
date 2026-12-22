@@ -1,11 +1,12 @@
 //! CloudForm's entry in Windows' Programs and Features (Settings → Apps), which Cloudform-Setup.exe
 //! makes. Setup writes the version once; after that the service swaps versions by itself (updates
-//! from the web app or a phone, and rollbacks), so the server keeps the entry's version current:
-//! at each start under the service it writes its own version there.
+//! from the web app or a phone, and rollbacks), so the server keeps the entry's version and date
+//! current: at each start under the service it writes its own version there.
 //!
 //! The service account may only change values of that one key: Setup's elevated `install` step
-//! grants it. That adds no new way up: setup and uninstall already run programs from the install
-//! folder, which the service account can write.
+//! grants it (since 0.1.72; an install made by an older Setup needs a newer one run once). That adds
+//! no new way up: setup and uninstall already run programs from the install folder, which the service
+//! account can write.
 
 /// Setup's key: `AppId` in `installer/Cloudform.iss` plus Inno Setup's `_is1`.
 #[cfg(windows)]
@@ -18,8 +19,8 @@ pub fn allow(account: &str) -> std::io::Result<()> {
     win::allow(win::HKEY_LOCAL_MACHINE, ENTRY, account)
 }
 
-/// Writes `version` into the entry (its version, the version in its name, its major and minor numbers) when it
-/// shows another one. Nothing to do without Setup's entry.
+/// Writes `version` into the entry (its version, the version in its name, its major and minor numbers, and
+/// today as its date) when it shows another one. Nothing to do without Setup's entry.
 #[cfg(windows)]
 pub fn sync(version: &str) {
     match win::sync(win::HKEY_LOCAL_MACHINE, ENTRY, version) {
@@ -34,6 +35,12 @@ pub fn sync(version: &str) {
 
 #[cfg(not(windows))]
 pub fn sync(_version: &str) {}
+
+/// Today the way Setup writes the entry's date ("20261130").
+#[cfg(windows)]
+fn today() -> String {
+    chrono::Local::now().format("%Y%m%d").to_string()
+}
 
 /// "0.1.62" → (0, 1).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -227,6 +234,8 @@ mod win {
                 key.set_number(name, n)?;
             }
         }
+        // "Installed on" is the day the program last changed, as for programs whose setup updates them.
+        key.set_text("InstallDate", &super::today())?;
         Ok(true)
     }
 }
@@ -273,13 +282,27 @@ mod tests {
         let key = win::Key(h);
         key.set_text("DisplayVersion", "0.1.20").unwrap();
         key.set_text("DisplayName", "CloudForm 0.1.20").unwrap();
+        key.set_text("InstallDate", "20200101").unwrap();
 
+        let day = today();
         assert!(win::sync(HKEY_CURRENT_USER, &path, "0.1.62").unwrap());
         assert_eq!(key.text("DisplayVersion").as_deref(), Some("0.1.62"));
         assert_eq!(key.text("DisplayName").as_deref(), Some("CloudForm 0.1.62"));
+        let date = key.text("InstallDate").unwrap();
+        assert!(
+            date == day || date == today(),
+            "the day of the update: {date}"
+        );
+
+        key.set_text("InstallDate", "20200101").unwrap();
         assert!(
             !win::sync(HKEY_CURRENT_USER, &path, "0.1.62").unwrap(),
             "nothing to write the second time"
+        );
+        assert_eq!(
+            key.text("InstallDate").as_deref(),
+            Some("20200101"),
+            "a start without an update keeps the date"
         );
 
         key.set_text("DisplayName", "CloudForm 0.1.62 (64-bit)")

@@ -2,7 +2,7 @@
 # which scripts\release-key.ps1 starts) builds the web app, the Android app and the Windows server, and publishes them
 # as release v<major>.<minor>.<build>: major.minor from Cargo.toml, build = one more than the latest release's (its
 # tag v<major>.<minor>.<n>), so it only grows whatever happens to main's history. People install with
-# Cloudform-Setup.exe (installer/Cloudform.iss, tested here by a silent install and uninstall); installed servers update
+# Cloudform-Setup.exe (installer/Cloudform.iss, tested here by silent installs and an uninstall); installed servers update
 # from the signed server zip at a quiet hour, and phones from their server afterwards. Pushes that only touch docs or
 # Markdown are skipped.
 #
@@ -205,7 +205,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" `
             "/DSourceDir=$env:RUNNER_TEMP\payload" "/DOutputDir=$PWD\dist" installer\Cloudform.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-      - name: Test the installer (silent install, the service answers, silent uninstall)
+      - name: Test the installer (silent install, once more over it, Programs and Features, silent uninstall)
         if: steps.sign.outputs.publish == 'true'
         timeout-minutes: 15
         shell: pwsh
@@ -213,25 +213,68 @@ jobs:
           # Not Start-Process -Wait: in PowerShell 7 it also waits for everything setup starts, and the tray icon it
           # starts runs until sign-out.
           function Wait-Exit($p, $what) { if (-not $p.WaitForExit(600000)) { throw "$what took over 10 minutes" } }
-          $setup = Start-Process dist\Cloudform-Setup.exe -PassThru `
-            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log"
-          $null = $setup.Handle  # (keeps the exit code readable after it ends)
-          Wait-Exit $setup 'setup'
           $app = "$env:ProgramFiles\Cloudform"
-          Get-Content "$app\install.log" -ErrorAction SilentlyContinue
-          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($setup.ExitCode)" }
+          function Install($what) {
+            $setup = Start-Process dist\Cloudform-Setup.exe -PassThru `
+              -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log"
+            $null = $setup.Handle  # (keeps the exit code readable after it ends)
+            Wait-Exit $setup $what
+            $log = Get-Content "$app\install.log" -Raw -ErrorAction SilentlyContinue
+            Write-Host $log
+            # (A failed install step only shows in its log: setup itself still exits 0.)
+            if ($setup.ExitCode -ne 0 -or $log -notmatch 'installed and running') {
+              Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40
+              throw "$what failed (it exited $($setup.ExitCode))"
+            }
+            $health = $null
+            foreach ($i in 1..60) {
+              try { $health = Invoke-RestMethod http://127.0.0.1:8420/health; if ($health.status -eq 'ok') { break } } catch {}
+              Start-Sleep -Seconds 2
+            }
+            if ($health.version -ne $env:VERSION) { throw "after ${what}, the service doesn't answer as $env:VERSION ($health)" }
+            Write-Host "${what}: the service answers as CloudForm $($health.version)"
+          }
+          Install 'setup'
           foreach ($f in 'cloudform.exe', 'cloudform-tray.exe', 'cloudform.ico', 'unins000.exe',
                          "versions\$env:VERSION\cloudform.apk", "versions\$env:VERSION\ffmpeg\ffmpeg.exe") {
             if (-not (Test-Path "$app\$f")) { throw "setup left no $f" }
           }
           if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\CloudForm.lnk")) { throw 'no Start menu shortcut' }
-          $health = $null
-          foreach ($i in 1..60) {
-            try { $health = Invoke-RestMethod http://127.0.0.1:8420/health; if ($health.status -eq 'ok') { break } } catch {}
-            Start-Sleep -Seconds 2
+
+          # Programs and Features (crates/cf-server/src/programs.rs). First as an install made before 0.1.72 has it: an
+          # old version, and no permission for the service to change it. Setup over it puts both right.
+          $entry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{599233AD-78CF-4DE3-81C9-99A305A32CE2}_is1'
+          function Set-OldEntry {
+            Set-ItemProperty $entry DisplayName 'CloudForm 0.1.27'
+            Set-ItemProperty $entry DisplayVersion '0.1.27'
+            Set-ItemProperty $entry InstallDate '20200101'
           }
-          if ($health.version -ne $env:VERSION) { throw "the installed service doesn't answer as $env:VERSION ($health)" }
-          Write-Host "installed, and the service answers as CloudForm $($health.version)"
+          function Assert-Entry($what) {
+            $e = Get-ItemProperty $entry
+            $shown = "$($e.DisplayName), version $($e.DisplayVersion), installed on $($e.InstallDate)"
+            if ($e.DisplayName -ne "CloudForm $env:VERSION" -or $e.DisplayVersion -ne $env:VERSION -or
+                $e.InstallDate -lt (Get-Date).AddDays(-1).ToString('yyyyMMdd')) { throw "Programs and Features after ${what}: $shown" }
+            Write-Host "Programs and Features after ${what}: $shown"
+          }
+          Assert-Entry 'setup'
+          $acl = Get-Acl $entry
+          $acl.Access | Where-Object IdentityReference -eq 'NT SERVICE\Cloudform' | ForEach-Object { $null = $acl.RemoveAccessRule($_) }
+          Set-Acl $entry $acl
+          Set-OldEntry
+          Install 'setup over an older install'
+          Assert-Entry 'setup over an older install'
+          # An update CloudForm makes by itself runs no setup: the service writes its version there when it starts.
+          Set-OldEntry
+          $service = Get-Service Cloudform
+          $service.Stop()
+          $service.WaitForStatus('Stopped', [TimeSpan]::FromMinutes(1))
+          $service.Start()
+          foreach ($i in 1..60) {
+            if ((Get-ItemProperty $entry).InstallDate -ne '20200101') { break }  # (the last value it writes)
+            Start-Sleep -Seconds 1
+          }
+          Assert-Entry 'an update without setup'
+
           Wait-Exit (Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall'
           # (The uninstaller hands over to a copy of itself in TEMP, which deletes unins000.exe last.)
           foreach ($i in 1..180) { if (-not (Test-Path "$app\unins000.exe")) { break }; Start-Sleep -Seconds 1 }
