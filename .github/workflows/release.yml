@@ -6,6 +6,9 @@
 # from the signed server zip at a quiet hour, and phones from their server afterwards. Pushes that only touch docs or
 # Markdown are skipped.
 #
+# Installed servers take a release by themselves, so none is made unless every test (ci.yml) passes. When one fails that
+# has nothing to do with the change (a download, say), "Re-run failed jobs" carries on from there.
+#
 # Secrets (scripts\release-key.ps1 sets them):
 #   CLOUDFORM_RELEASE_KEY        hex Ed25519 seed that signs manifest.json (public half: crates/cf-server/release-key.pub)
 #   CLOUDFORM_KEYSTORE_BASE64    base64 of the Android release keystore
@@ -33,6 +36,11 @@ permissions:
   contents: write  # (the release and its tag)
 
 jobs:
+  tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -129,7 +137,7 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
 
   server:
-    needs: [version, web, android]
+    needs: [tests, version, web, android]
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}

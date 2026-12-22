@@ -54,7 +54,8 @@ nothing else.
 
 Every push to `main` (docs and Markdown aside) builds and publishes a signed release
 (`.github/workflows/release.yml`): `v<major>.<minor>.<build>`, with major.minor from `Cargo.toml` and
-build = one more than the latest release's (from its tag), so don't delete release tags. It builds
+build = one more than the latest release's (from its tag), so don't delete release tags. It runs all
+of CI's tests (`ci.yml`) first and releases nothing if one fails. Then it builds
 `Cloudform-Setup.exe` from the signed server zip (`installer/Cloudform.iss`, Inno Setup 6) and tests
 it on the runner first: a silent install, the service answering as the new version, and a silent
 uninstall that leaves no service or files. The notes list the commits since the previous release.
@@ -101,9 +102,10 @@ cargo +nightly fuzz run media_parsers  # fuzz the metadata/GPS parsers (CI runs 
 ```
 
 Unit tests include property tests (proptest) for the upload protocol, path safety, name clashes and
-dates. The e2e script also covers the nightly backup self-check. CI (`.github/workflows/ci.yml`) runs
-`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the unit tests,
-`npm run check` and the Android build.
+dates. The e2e script also covers the nightly backup self-check. CI (`.github/workflows/ci.yml`; on
+pull requests, and as part of every release) runs `cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, the unit tests, `npm run check` and the
+Android build.
 
 `scripts/make-test-media.py` builds a fake camera roll; `scripts/adb-ui.sh` has small helpers for
 driving the app on an emulator. The `android/benchmark` module holds the Baseline Profile generator

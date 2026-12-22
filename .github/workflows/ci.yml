@@ -1,9 +1,10 @@
+# On pull requests, and first in every release: release.yml runs these for each push to main and releases nothing
+# unless all of them pass. (No push trigger here: the two runs would cancel each other, see concurrency.)
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.ref }}
