@@ -3021,9 +3021,13 @@ mod tests {
         remove_prefix(app, lib.id, rel).await.unwrap();
         write(lib, rel, b"the second one");
         index_new(app, lib.id, rel, None);
-        assert!(until(10, || !listed(app, lib.id).is_empty()).await);
+        // It's in the gallery first and its id on record a moment later: the cache may go only then.
+        let recorded = "SELECT ifnull(max(uid), '') FROM path_ids WHERE gone_at IS NULL";
+        let settled = || !listed(app, lib.id).is_empty() && !text(app, recorded).is_empty();
+        assert!(until(10, settled).await);
         let second = uid_at(app, lib.id, rel);
         assert_ne!(second, first);
+        assert_eq!(text(app, recorded), second);
         // A rebuilt cache tells them apart as well.
         let rebuild = |app: &Arc<App>| {
             let app = app.clone();
