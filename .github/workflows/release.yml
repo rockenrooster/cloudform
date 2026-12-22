@@ -205,7 +205,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" `
             "/DSourceDir=$env:RUNNER_TEMP\payload" "/DOutputDir=$PWD\dist" installer\Cloudform.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-      - name: Test the installer (silent install, once more over it, Programs and Features, silent uninstall)
+      - name: Test the installer (silent install, once more over it, Programs and Features, old versions, silent uninstall)
         if: steps.sign.outputs.publish == 'true'
         timeout-minutes: 15
         shell: pwsh
@@ -261,6 +261,12 @@ jobs:
           $acl.Access | Where-Object IdentityReference -eq 'NT SERVICE\Cloudform' | ForEach-Object { $null = $acl.RemoveAccessRule($_) }
           Set-Acl $entry $acl
           Set-OldEntry
+          foreach ($v in '0.1.1', '0.1.2') {
+            $null = New-Item "$app\versions\$v\ffmpeg" -ItemType Directory
+            Set-Content "$app\versions\$v\cloudform.exe" 'stand-in'
+            Set-Content "$app\versions\$v\ffmpeg\ffmpeg.exe" 'stand-in'
+          }
+          Set-Content "$app\current" '0.1.2' -NoNewline  # (as if it had been running)
           Install 'setup over an older install'
           Assert-Entry 'setup over an older install'
           # An update CloudForm makes by itself runs no setup: the service writes its version there when it starts.
@@ -274,6 +280,11 @@ jobs:
             Start-Sleep -Seconds 1
           }
           Assert-Entry 'an update without setup'
+          # A minute after it started, the service removes the versions nothing goes back to any more.
+          foreach ($i in 1..120) { if (-not (Test-Path "$app\versions\0.1.1")) { break }; Start-Sleep -Seconds 1 }
+          $left = (Get-ChildItem "$app\versions" -Name | Sort-Object) -join ', '
+          if ($left -ne "0.1.2, $env:VERSION") { throw "0.1.2 and $env:VERSION should be left of the versions, not $left" }
+          Write-Host "versions kept: $left"
 
           Wait-Exit (Start-Process "$app\unins000.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall'
           # (The uninstaller hands over to a copy of itself in TEMP, which deletes unins000.exe last.)

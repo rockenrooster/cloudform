@@ -175,6 +175,7 @@ fn db_files(state_db: &Path) -> [PathBuf; 3] {
     ]
 }
 
+/// Copies the state database, to go back to if the update to `target` fails.
 fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
     let dir = paths
         .data
@@ -186,20 +187,42 @@ fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
             std::fs::copy(&f, dir.join(f.file_name().context("name")?))?;
         }
     }
-    // Keep the last five pre-update snapshots.
-    let root = paths.data.join("update-snapshots");
-    let mut all: Vec<_> = std::fs::read_dir(&root)?
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    all.sort();
-    while all.len() > 5 {
-        let _ = std::fs::remove_dir_all(all.remove(0));
-    }
     Ok(dir)
 }
 
+/// Keeps the newest four of the copies [`snapshot_state`] makes, by their time: by name,
+/// "pre-0.1.100-..." comes before "pre-0.1.99-...". Supervisors up to 0.1.81 did go by name, and removed
+/// the first of six right after making one: at 0.1.100, the one just made. Such a supervisor runs on
+/// after an update until the service restarts, so the server leaves it no more than four to add to.
+pub fn prune_state_copies(paths: &Paths) {
+    let made = |p: &PathBuf| -> i64 {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.rsplit('-')
+            .next()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0)
+    };
+    let mut all: Vec<_> = std::fs::read_dir(paths.data.join("update-snapshots"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    all.sort_by_key(|p| std::cmp::Reverse(made(p)));
+    for old in all.iter().skip(4) {
+        let _ = std::fs::remove_dir_all(old);
+    }
+}
+
 fn restore_state(paths: &Paths, snap: &Path) -> Result<()> {
+    if !snap.is_dir() {
+        // The data as the new version left it beats none at all.
+        tracing::error!(
+            "supervisor: {} is gone; the data stays as it is",
+            snap.display()
+        );
+        return Ok(());
+    }
     for f in db_files(&paths.state_db) {
         let _ = std::fs::remove_file(&f);
         let src = snap.join(f.file_name().context("name")?);
@@ -408,6 +431,40 @@ fn do_update(cfg: &Config, paths: &Paths, from: &str, target: &str) -> Result<(C
     }
 }
 
+/// Removes the versions nothing needs any more: older than the `running` one, and not the one before
+/// it, which a bad update goes back to. (A newer one is an update waiting for its hour.) Removes none
+/// unless that one is there: `previous` names no other version after a first install or a rollback.
+/// Returns what went.
+pub fn remove_old_versions(install: &Path, running: &str) -> Vec<String> {
+    let dir = install.join("versions");
+    let current = read_ptr(&install.join("current"));
+    let before = read_ptr(&install.join("previous"))
+        .filter(|v| v != running && dir.join(v).join(exe_name()).is_file());
+    let (true, Some(before), Ok(running)) = (
+        current.as_deref() == Some(running),
+        before,
+        semver::Version::parse(running),
+    ) else {
+        return vec![];
+    };
+    let mut gone = vec![];
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = name != before
+            && semver::Version::parse(&name).is_ok_and(|v| v < running)
+            && e.file_type().is_ok_and(|t| t.is_dir());
+        if !old {
+            continue;
+        }
+        match std::fs::remove_dir_all(e.path()) {
+            Ok(()) => gone.push(name),
+            // Something still has a file of it open: the next round gets it.
+            Err(e) => tracing::info!("version {name} can't be removed yet: {e}"),
+        }
+    }
+    gone
+}
+
 /// The tray icon program; it runs from the install folder, next to the supervisor.
 pub const TRAY_EXE: &str = "cloudform-tray.exe";
 
@@ -582,6 +639,10 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
         swap_in(&tray, &install.join(TRAY_EXE))
             .context("put the tray icon program in place (close the icon and try again)")?;
     }
+    // What ran until now is the one before it, as after an update.
+    if let Some(before) = read_ptr(&install.join("current")).filter(|v| v != version) {
+        write_ptr(&install.join("previous"), &before)?;
+    }
     write_ptr(&install.join("current"), version)?;
     Ok(())
 }
@@ -598,5 +659,132 @@ fn listen_loopback(listen: SocketAddr) -> SocketAddr {
         SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), listen.port())
     } else {
         listen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An install folder with these versions, and the names in `current` and `previous`.
+    fn install(versions: &[&str], current: &str, previous: &str) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        for v in versions {
+            let d = t.path().join("versions").join(v);
+            std::fs::create_dir_all(d.join("ffmpeg")).unwrap();
+            std::fs::write(d.join(exe_name()), v).unwrap();
+            std::fs::write(d.join("ffmpeg").join("ffmpeg.dll"), v).unwrap();
+        }
+        for (name, v) in [("current", current), ("previous", previous)] {
+            if !v.is_empty() {
+                write_ptr(&t.path().join(name), v).unwrap();
+            }
+        }
+        t
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// The running version and the one that ran before it stay (0.1.79 was downloaded but never ran), and so
+    /// does whatever isn't an older version: an update that waits, one being unpacked, other files.
+    #[test]
+    fn the_last_two_versions_stay() {
+        let all = [
+            "0.1.9", "0.1.10", "0.1.27", "0.1.78", "0.1.79", "0.1.80", "0.1.81",
+        ];
+        let t = install(&all, "0.1.80", "0.1.78");
+        let dir = t.path().join("versions");
+        std::fs::create_dir_all(dir.join("0.1.82.staging")).unwrap();
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        std::fs::write(dir.join("0.1.5"), b"a file").unwrap();
+        let mut gone = remove_old_versions(t.path(), "0.1.80");
+        gone.sort();
+        assert_eq!(gone, ["0.1.10", "0.1.27", "0.1.79", "0.1.9"]);
+        assert_eq!(
+            names(&dir),
+            [
+                "0.1.5",
+                "0.1.78",
+                "0.1.80",
+                "0.1.81",
+                "0.1.82.staging",
+                "notes"
+            ]
+        );
+        assert!(remove_old_versions(t.path(), "0.1.80").is_empty());
+        // The numbers count, not the letters: 0.1.100 is newer than 0.1.99.
+        let t = install(&["0.1.98", "0.1.99", "0.1.100"], "0.1.100", "0.1.99");
+        assert_eq!(remove_old_versions(t.path(), "0.1.100"), ["0.1.98"]);
+        assert_eq!(names(&t.path().join("versions")), ["0.1.100", "0.1.99"]);
+    }
+
+    #[test]
+    fn no_version_goes_without_one_to_go_back_to() {
+        let all = ["0.1.1", "0.1.2", "0.1.3"];
+        for (current, previous, why) in [
+            ("0.1.3", "", "a first install"),
+            ("0.1.3", "0.1.3", "just after a rollback"),
+            ("0.1.3", "0.1.0", "the one before is missing"),
+            ("0.1.2", "0.1.1", "another version is the current one"),
+            ("", "0.1.2", "nothing says which is current"),
+        ] {
+            let t = install(&all, current, previous);
+            assert!(remove_old_versions(t.path(), "0.1.3").is_empty(), "{why}");
+            assert_eq!(names(&t.path().join("versions")), all, "{why}");
+        }
+        // Its folder is there, but not its program.
+        let t = install(&all, "0.1.3", "0.1.2");
+        std::fs::remove_file(t.path().join("versions/0.1.2").join(exe_name())).unwrap();
+        assert!(remove_old_versions(t.path(), "0.1.3").is_empty());
+    }
+
+    /// Data as it was when an update to `target` starts, with the copies earlier updates made.
+    fn data(copies: &[&str]) -> (tempfile::TempDir, Paths) {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths::new(t.path(), None, None);
+        std::fs::create_dir_all(paths.state_db.parent().unwrap()).unwrap();
+        std::fs::write(&paths.state_db, b"accounts").unwrap();
+        for c in copies {
+            std::fs::create_dir_all(t.path().join("update-snapshots").join(c)).unwrap();
+        }
+        (t, paths)
+    }
+
+    /// "pre-0.1.100" sorts before "pre-0.1.99": the copy just made must never be the one that goes, or a
+    /// rollback has nothing to put back.
+    #[test]
+    fn the_copy_made_for_an_update_is_there_to_go_back_to() {
+        let copies = [
+            "pre-0.1.95-1000",
+            "pre-0.1.96-2000",
+            "pre-0.1.97-3000",
+            "pre-0.1.98-4000",
+            "pre-0.1.99-5000",
+        ];
+        let (t, paths) = data(&copies);
+        let copy = snapshot_state(&paths, "0.1.100").unwrap();
+        std::fs::write(&paths.state_db, b"changed by 0.1.100").unwrap();
+        prune_state_copies(&paths);
+        restore_state(&paths, &copy).unwrap();
+        assert_eq!(std::fs::read(&paths.state_db).unwrap(), b"accounts");
+        let left = names(&t.path().join("update-snapshots"));
+        assert_eq!(left.len(), 4, "{left:?}");
+        assert!(left.contains(&"pre-0.1.97-3000".into()), "{left:?}");
+        assert!(!left.contains(&"pre-0.1.96-2000".into()), "{left:?}");
+    }
+
+    #[test]
+    fn a_rollback_without_its_copy_keeps_the_data() {
+        let (t, paths) = data(&[]);
+        restore_state(&paths, &t.path().join("update-snapshots/pre-0.1.100-6000")).unwrap();
+        assert_eq!(std::fs::read(&paths.state_db).unwrap(), b"accounts");
     }
 }

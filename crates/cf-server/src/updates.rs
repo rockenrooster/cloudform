@@ -19,6 +19,7 @@ use crate::app::{App, EXIT_UPDATE, VERSION, kv_get, kv_set};
 use crate::auth::{Admin, Caller, Device};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
+use crate::supervisor;
 
 /// Hex Ed25519 public key that signs releases. Only manifests signed by it are installed.
 pub const RELEASE_KEY: &str = include_str!("../release-key.pub");
@@ -586,6 +587,19 @@ pub async fn maybe_install_quietly(app: &Arc<App>) {
     {
         tracing::warn!("quiet-hour install: {e:#}");
     }
+}
+
+/// Clears out what past updates left: versions nothing goes back to any more, and old copies of the
+/// state. Runs from a minute after the start on, when the supervisor has made up its mind about a new version.
+pub fn clean_up(app: &App) {
+    let (true, Some(install)) = (app.supervised, &app.paths.install) else {
+        return;
+    };
+    let gone = supervisor::remove_old_versions(install, VERSION);
+    if !gone.is_empty() {
+        tracing::info!("removed old versions: {}", gone.join(", "));
+    }
+    supervisor::prune_state_copies(&app.paths);
 }
 
 // ---------------------------------------------------------------------------

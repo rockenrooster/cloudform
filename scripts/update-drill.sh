@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Update drill (plan: "ship a deliberately broken build to prove the rollback works").
 # Runs the real supervisor against a local signed release feed:
-#   1. 0.1.0 installed  ->  signed 0.1.1 offered  ->  swap, health check, "installed"
+#   1. 0.1.0 installed  ->  signed 0.1.1 offered  ->  swap, health check, "installed"; older versions are removed
 #   2. signed but broken 0.1.2  ->  health check fails  ->  rollback to 0.1.1, state restored, 0.1.2 marked bad
 #   3. re-check offers nothing (bad versions are never retried)
 # Needs: cargo, python, the release signing key (default ~/.cloudform/release-signing.key).
@@ -13,21 +13,26 @@ PORT=8451; FEED_PORT=9481; S="http://127.0.0.1:$PORT"
 J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
 fail() { echo "FAIL  $*"; exit 1; }
 cd "$ROOT"
+BIN="${CARGO_TARGET_DIR:-target}/debug"
 rm -rf "$WORK"; mkdir -p "$WORK"/{install/versions/0.1.0,build/0.1.1,build/0.1.2,feed,lib}
 
 env -u CLOUDFORM_VERSION cargo build -q -p cf-server -p cf-cli
-cp target/debug/cloudform.exe "$WORK/install/versions/0.1.0/"; cp target/debug/cloudform.exe "$WORK/install/"
+cp "$BIN/cloudform.exe" "$WORK/install/versions/0.1.0/"; cp "$BIN/cloudform.exe" "$WORK/install/"
 printf 0.1.0 > "$WORK/install/current"
 printf tray-0.1.0 > "$WORK/install/cloudform-tray.exe"   # stand-ins: nothing here runs the tray icon
+for v in 0.0.9 0.0.10; do                                # what updates before 0.1.0 left
+  mkdir -p "$WORK/install/versions/$v/ffmpeg"; printf old >"$WORK/install/versions/$v/cloudform.exe"
+  printf old >"$WORK/install/versions/$v/ffmpeg/ffmpeg.exe"
+done
 CLOUDFORM_VERSION=0.1.1 cargo build -q -p cf-server
-cp target/debug/cloudform.exe "$WORK/build/0.1.1/"
+cp "$BIN/cloudform.exe" "$WORK/build/0.1.1/"
 printf tray-0.1.1 > "$WORK/build/0.1.1/cloudform-tray.exe"   # cf-cli release packs it with the exe
-cp target/debug/cf-cli.exe "$WORK/build/0.1.2/cloudform.exe"   # signed, but not a server: must roll back
+cp "$BIN/cf-cli.exe" "$WORK/build/0.1.2/cloudform.exe"   # signed, but not a server: must roll back
 env -u CLOUDFORM_VERSION cargo build -q -p cf-server           # leave the dev build at its normal version
 
 # 0.1.1 ships its own ffmpeg folder (stand-in files: nothing here runs them).
 mkdir -p "$WORK/build/ffmpeg"; printf stub >"$WORK/build/ffmpeg/ffmpeg.exe"; printf stub >"$WORK/build/ffmpeg/ffprobe.exe"
-target/debug/cf-cli release --version 0.1.1 --exe "$WORK/build/0.1.1/cloudform.exe" --key "$KEY" \
+"$BIN/cf-cli" release --version 0.1.1 --exe "$WORK/build/0.1.1/cloudform.exe" --key "$KEY" \
   --extra-dir "$WORK/build/ffmpeg" --out "$WORK/feed/0.1.1" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
 (cd "$WORK/feed" && exec python -m http.server $FEED_PORT --bind 127.0.0.1) >/dev/null 2>&1 &
 FEED=$!
@@ -66,8 +71,13 @@ for _ in $(seq 1 60); do [[ $(grep -c "restarting 0.1.1 as asked" "$WORK/supervi
 wait_version 0.1.1 || fail "not back after a restart"
 grep -q "restarting 0.1.1 as asked" "$WORK/supervisor.log" || fail "supervisor didn't restart it"
 echo "  ok  restart from the web app (settings that apply on restart)"
+# A minute after it started, the new version removes the ones nothing goes back to any more.
+for _ in $(seq 1 100); do [[ -d "$WORK/install/versions/0.0.9" || -d "$WORK/install/versions/0.0.10" ]] || break; sleep 1; done
+LEFT=$(ls "$WORK/install/versions" | tr '\n' ' ')
+[[ "$LEFT" == "0.1.0 0.1.1 " ]] || fail "older versions should go, and only those; left: $LEFT"
+echo "  ok  the running version and the one before it are kept, older ones removed"
 
-target/debug/cf-cli release --version 0.1.2 --exe "$WORK/build/0.1.2/cloudform.exe" --key "$KEY" \
+"$BIN/cf-cli" release --version 0.1.2 --exe "$WORK/build/0.1.2/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.2" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
 [[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.2 ]] || fail "0.1.2 not offered"
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
@@ -83,7 +93,7 @@ echo "  ok  bad version not offered again"
 # being checked. The stand-in release (cmd.exe, which just waits) never gets healthy. On the next
 # start the supervisor finishes the swap: rolls back, restores the data, marks the version bad.
 mkdir -p "$WORK/build/0.1.3"; cp "$(cygpath -u "$COMSPEC")" "$WORK/build/0.1.3/cloudform.exe"
-target/debug/cf-cli release --version 0.1.3 --exe "$WORK/build/0.1.3/cloudform.exe" --key "$KEY" \
+"$BIN/cf-cli" release --version 0.1.3 --exe "$WORK/build/0.1.3/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.3" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
 [[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.3 ]] || fail "0.1.3 not offered"
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null
@@ -102,7 +112,7 @@ echo "  ok  power cut mid-update: finished on the next start (rolled back, data 
 # A new version that can't even start (antivirus blocking it, a damaged file): the supervisor goes
 # straight back to the old one, instead of leaving the PC without CloudForm until someone restarts it.
 mkdir -p "$WORK/build/0.1.4"; printf 'not a program' >"$WORK/build/0.1.4/cloudform.exe"
-target/debug/cf-cli release --version 0.1.4 --exe "$WORK/build/0.1.4/cloudform.exe" --key "$KEY" \
+"$BIN/cf-cli" release --version 0.1.4 --exe "$WORK/build/0.1.4/cloudform.exe" --key "$KEY" \
   --out "$WORK/feed/0.1.4" --feed-base "http://127.0.0.1:$FEED_PORT" >/dev/null
 [[ $(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/check" | J "print(d['latest']['version'])") == 0.1.4 ]] || fail "0.1.4 not offered"
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/updates/install" >/dev/null

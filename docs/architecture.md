@@ -35,7 +35,7 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   cloudform.exe                  supervisor (runs as the Windows service)
   cloudform-tray.exe             tray icon (a windowless program; starts at every sign-in)
   versions\<version>\cloudform.exe + cloudform-tray.exe + cloudform.apk + ffmpeg\ (LGPL ffmpeg/ffprobe and DLLs)
-  current, previous              version pointers
+  current, previous              version pointers (older versions are removed)
 <each library folder>\.cloudform\
   library.json                   marker: proves the drive is the right one and mounted
   tmp\                           in-flight uploads (same drive → atomic rename)
@@ -402,8 +402,11 @@ icon notices its program changed, waits until the copy has settled, and restarts
 restores the snapshot and restarts the previous version (and never retries that version). A new version
 that can't even start (antivirus blocking it, a damaged file) goes the same way at once, and so does
 anything that fails before it runs (the snapshot, the version pointers): the old version is started
-again, never left stopped. Should the supervisor fail anyway, the service ends without reporting
-"stopped", which Windows treats as a failure and answers with its restart actions.
+again, never left stopped. The running version and the one before it stay in `versions\`: a minute
+after its start, and hourly, the server removes older ones, and all but the newest four copies of the
+state DB in `update-snapshots\` of the data folder. Should the supervisor fail anyway, the service
+ends without reporting "stopped", which Windows treats as a failure and answers with its restart
+actions.
 
 Phone: `/api/v1/app/latest` → download on Wi-Fi → verify BLAKE3 → PackageInstaller session with
 `USER_ACTION_NOT_REQUIRED` (silent when Android allows it, otherwise one tap on a notification).

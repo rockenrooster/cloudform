@@ -161,7 +161,11 @@ pub fn start(app: &Arc<App>) {
                     tracing::warn!("preview eviction: {e:#}");
                 }
                 let a = app.clone();
-                let _ = tokio::task::spawn_blocking(move || trim_file_pictures(&a)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    trim_file_pictures(&a);
+                    updates::clean_up(&a);
+                })
+                .await;
                 scanner::retry_transient(&app).await;
             }
         }
