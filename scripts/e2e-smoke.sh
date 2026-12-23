@@ -12,6 +12,9 @@ EXE=""; [[ -f "$BIN/cloudform.exe" ]] && EXE=".exe"
 J() { python -c "import sys,json; d=json.load(sys.stdin); $1"; }
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL  $*"; exit 1; }
+# `grep -q` on all of the input: on its own it stops at the first match, and a program still writing then
+# fails on a closed pipe (and with pipefail, the test does).
+has() { local all; all=$(cat); grep -q "$@" <<<"$all"; }
 
 rm -rf "$WORK"; mkdir -p "$WORK/lib/Media/2025"
 python "$ROOT/scripts/make-test-media.py" "$WORK/phone" 12 >/dev/null 2>&1
@@ -40,7 +43,7 @@ pass "first-run setup, with the required authenticator app"
 
 LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['web_url'])" | tr -d '\r')
 [[ "$LINK" == "$S/pair/"* ]] || fail "the pairing link is the server's /pair page: $LINK"
-curl -sf -A "Mozilla/5.0 (Linux; Android 15)" "$LINK" | grep -q 'href="intent:' || fail "the pairing page has a button that opens the app"
+curl -sf -A "Mozilla/5.0 (Linux; Android 15)" "$LINK" | has 'href="intent:' || fail "the pairing page has a button that opens the app"
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Test Phone" >/dev/null
 pass "pair cf-cli with the web app's pairing link (its page opens the app)"
 
@@ -126,7 +129,7 @@ curl -sf "$S/s/$TOKEN/zip" -o "$WORK/share.zip"
 python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())>=4, z.namelist()" "$WORK/share.zip" || fail "zip"
 pass "share link page + streamed zip"
 PTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2024\"},\"password\":\"open sesame\"}" | J "print(d['token'])")
-curl -sf "$S/s/$PTOK" | grep -q 'type="password"' || fail "password page"
+curl -sf "$S/s/$PTOK" | has 'type="password"' || fail "password page"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 404 ]] || fail "locked zip must not download"
 curl -s -c "$WORK/share-cookie.txt" -o /dev/null --data-urlencode "password=open sesame" "$S/s/$PTOK/unlock"
 [[ $(curl -s -b "$WORK/share-cookie.txt" -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 200 ]] || fail "unlocked zip"
@@ -362,8 +365,8 @@ curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/me" | J "assert d[
 curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/server-update" | J "assert d['current'] and 'state' in d, d" || fail "an admin's phone sees the PC's version"
 [[ $(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $KTOKEN" -X POST "$S/api/v1/device/server-update/install") == 403 ]] || fail "a family member's phone must not update the PC"
 # The phone app's Trash: a phone lists only its account's own deletes and can put them back.
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q " 2026/Kids$" || fail "kid's phone should list kid's Trash"
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | grep -q "2024/$MIS" && fail "kid's phone sees the owner's Trash"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | has " 2026/Kids$" || fail "kid's phone should list kid's Trash"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | has "2024/$MIS" && fail "kid's phone sees the owner's Trash"
 curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KTID/restore" >/dev/null || fail "kid's undo"
 [[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's undo didn't put the video back"
 # A browser upload is its uploader's.
@@ -407,7 +410,7 @@ KID=$(curl -sf "${C[@]}" "$S/api/v1/admin/users" | J "print([u['user']['id'] for
 SETDIR() { curl -s -o "$WORK/user.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" \
   -d "$(python -c "import json,os,sys; print(json.dumps({'backup_dir': os.path.abspath(sys.argv[1]) if sys.argv[1] else ''}))" "$1")"; }
 KBACKUP() { mkdir -p "$WORK/$1/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(150000))" "$WORK/$1/DCIM/$2"
-  "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/$1" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup of $2"; }
+  "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/$1" 2>/dev/null | has "Uploaded 1," || fail "kid's backup of $2"; }
 [[ $(SETDIR "$WORK/lib") == 400 ]] || fail "a folder holding a library must be refused: $(cat "$WORK/user.json")"
 mkdir -p "$WORK/inlaws"
 [[ $(SETDIR "$WORK/inlaws") == 200 ]] || fail "set an outside folder: $(cat "$WORK/user.json")"
@@ -477,7 +480,7 @@ DEV=$(curl -sf "${C[@]}" "$S/api/v1/devices" | J "print(d[0]['id'])" | tr -d '\r
 [[ $(curl -s -o /dev/null -w "%{http_code} %{content_type}" "${C[@]}" "$S/api/v1/files/thumb?library_id=$FLIB&path=Trip/FILES_ONLY_beach.jpg") == "200 image/"* ]] \
   || fail "a Files library's photo gets a picture"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/files/thumb?library_id=$FLIB&path=Docs/notes.txt") == 404 ]] || fail "a document has no picture"
-curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/evil.svg&inline=1" | grep -qi "content-disposition: attachment" \
+curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/evil.svg&inline=1" | has -i "content-disposition: attachment" \
   || fail "an SVG must only ever download"
 H=$(curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/notes.txt&inline=1")
 echo "$H" | grep -qi "content-type: text/plain" && echo "$H" | grep -qi "content-security-policy: sandbox" && echo "$H" | grep -qi "content-disposition: inline" \
@@ -524,14 +527,14 @@ PMV() { curl -s -o "$WORK/pmv.json" -w "%{http_code}" "${P[@]}" "${JSON[@]}" -X 
 curl -sf "${P[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"file\",\"library_id\":$FLIB,\"path\":\"Docs/notes.txt\"}}" >/dev/null || fail "a phone shares a file"
 FTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":$FLIB,\"dir\":\"Docs\"}}" | J "assert d['count']==4, d; print(d['token'])" | tr -d '\r') \
   || fail "share a Files folder"
-curl -sf "$S/s/$FTOK" | grep -q 'notes.txt' || fail "a shared Files folder lists its files"
-curl -sf "$S/s/$FTOK?p=Taxes" | grep -q '2025.csv' || fail "a shared Files folder opens its subfolders"
+curl -sf "$S/s/$FTOK" | has 'notes.txt' || fail "a shared Files folder lists its files"
+curl -sf "$S/s/$FTOK?p=Taxes" | has '2025.csv' || fail "a shared Files folder opens its subfolders"
 [[ $(curl -s "$S/s/$FTOK/f?p=notes.txt") == notes ]] || fail "a shared Files folder gives its files"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=../Trip/FILES_ONLY_beach.jpg") == 400 ]] || fail "a shared folder must not give what's outside it"
 # A junction inside the shared folder can't lead a visitor (or a zip) anywhere else on the PC.
 powershell -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -w "$FL/Docs/escape")' -Target '$(cygpath -w "$WORK/lib/Media")' | Out-Null" \
   || fail "make a junction"
-curl -sf "$S/s/$FTOK" | grep -q '>escape<' && fail "a junction must not be listed on a shared page"
+curl -sf "$S/s/$FTOK" | has '>escape<' && fail "a junction must not be listed on a shared page"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK/f?p=escape/2025/IMG_20250608_110100.jpg") == 404 ]] || fail "a junction must not lead outside the shared folder"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$FTOK?p=escape") == 404 ]] || fail "a junction must not open as a folder"
 curl -sf -o "$WORK/escape.zip" "$S/s/$FTOK/zip" || fail "zip the shared folder"
@@ -660,8 +663,8 @@ DROP=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" \
   -d '{"target":{"type":"drop","library_id":1,"dir":"Wedding"},"note":"Your photos, please","max_bytes":200000,"per_person":false}') || fail "make an upload link"
 DTOK=$(echo "$DROP" | J "assert d['title']=='Files for Wedding' and d['max_bytes']==200000, d; print(d['token'])" | tr -d '\r')
 DSID=$(echo "$DROP" | J "print(d['id'])" | tr -d '\r')
-curl -sf "$S/s/$DTOK" | grep -q 'Your photos, please' || fail "the upload page shows the note"
-curl -sf "$S/s/$DTOK" | grep -q 'IMG_DROP' && fail "the upload page must not show what's in the folder"
+curl -sf "$S/s/$DTOK" | has 'Your photos, please' || fail "the upload page shows the note"
+curl -sf "$S/s/$DTOK" | has 'IMG_DROP' && fail "the upload page must not show what's in the folder"
 DSEND() { # name, file, sender
   local st id
   st=$(curl -s -H "x-cloudform: 1" "${JSON[@]}" -X POST "$S/s/$DTOK/u" -d "{\"name\":\"$1\",\"size\":$(stat -c %s "$2"),\"sender\":\"$3\"}")
@@ -747,13 +750,13 @@ DEST | J "assert ['Test Phone',1,'{year}'] in d, d" || fail "joining a second gr
 # Without its group's folder, kid's phones fall back to the default, which is our group's now: backups pause.
 [[ $(GROUP DELETE "/$GID" "") == 204 ]] || fail "delete the in-laws group"
 mkdir -p "$WORK/kidphone5/DCIM"; python -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(150000))" "$WORK/kidphone5/DCIM/VID_20261108_100000.mp4"
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | grep -q "belongs to a group" || fail "kid's phone must not back up into another group's folder"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | has "belongs to a group" || fail "kid's phone must not back up into another group's folder"
 [[ ! -f "$WORK/lib/Media/2026/VID_20261108_100000.mp4" ]] || fail "kid's photo landed in our group's folder"
 [[ $(GROUP DELETE "/$UGID" "") == 204 ]] || fail "delete our group"
 curl -sf "${C[@]}" "$S/api/v1/libraries" | J "assert $ILIB in [l['id'] for l in d], d" || fail "without groups, admins see every folder again"
 curl -sf "${K[@]}" "$S/api/v1/libraries" | J "assert sorted(l['id'] for l in d)==sorted([1,$ILIB]), d" || fail "kid's ticked folders count again"
 DEST | J "assert ['Test Phone',1,'{year}'] in d and ['Kid Phone',1,'{year}'] in d, d" || fail "phones back to the default: $(DEST)"
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's paused backup should go through now"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone5" 2>/dev/null | has "Uploaded 1," || fail "kid's paused backup should go through now"
 pass "groups: only members see a group's folders (admins too); its phones back up there, never into another group's"
 
 # Encrypted groups: the group's files are encrypted on the PC with a key that only its members'
@@ -773,7 +776,7 @@ PHOTO() { mkdir -p "$WORK/$1/DCIM"; python -c "import sys; open(sys.argv[2],'wb'
 PHOTO privphone IMG_20261109_100000.jpg
 [[ $(GROUP POST "" "{\"name\":\"Family\",\"member_ids\":[$KID],\"library_ids\":[$ILIB],\"backup_dir\":$(JPATH "$WORK/inlaws")}") == 200 ]] || fail "add the group: $(cat "$WORK/group.json")"
 PGID=$(J "print(d['id'])" <"$WORK/group.json" | tr -d '\r')
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup before encryption"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone" 2>/dev/null | has "Uploaded 1," || fail "kid's backup before encryption"
 P1=$(find "$WORK/inlaws" -name "IMG_20261109_100000.jpg" | head -1); [[ -n "$P1" ]] || fail "kid's photo should be in the group's folder"
 SEALED "$P1" && fail "nothing is encrypted yet"
 sleep 2
@@ -829,9 +832,9 @@ python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=z.namelist(); a
 curl -s -D "$WORK/sth.h" -o /dev/null "$S/s/$SHT/t/$PUID"
 grep -qi "^content-type: image/" "$WORK/sth.h" && ! grep -qi "^x-cloudform-locked" "$WORK/sth.h" || fail "the link's thumbnail: $(cat "$WORK/sth.h")"
 PHOTO privphone2 IMG_20261110_100000.jpg
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup into the encrypted group"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | has "Uploaded 1," || fail "kid's backup into the encrypted group"
 P2=$(find "$WORK/inlaws" -name "IMG_20261110_100000.jpg" | head -1); [[ -n "$P2" ]] && SEALED "$P2" || fail "new backups should land encrypted"
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | grep -q "0 new or changed" || fail "and count as backed up"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone2" 2>/dev/null | has "0 new or changed" || fail "and count as backed up"
 # Dragging a file out in Explorer doesn't open it: CloudForm decrypts only inside the group's folder.
 cp "$P1" "$WORK/lib/Media/dragged.jpg"
 for _ in $(seq 1 20); do DUID=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=" | J "print(([i['uid'] for i in d['items'] if i['path']=='dragged.jpg']+[''])[0])" | tr -d '\r'); [[ -n "$DUID" ]] && break; sleep 0.5; done
@@ -844,7 +847,7 @@ rm -f "$WORK/lib/Media/dragged.jpg"
 # A restart locks it. The recovery code unlocks it (and the group is told); so does a member's phone.
 RESTART
 GSTATE | J "assert d and not d['unlocked'], d" || fail "after a restart the group starts locked: $(GSTATE)"
-curl -sf "$S/s/$SHT" | grep -q "can't be shown right now" || fail "a locked group's link should say its photos can't be shown yet"
+curl -sf "$S/s/$SHT" | has "can't be shown right now" || fail "a locked group's link should say its photos can't be shown yet"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$SHT/o/$PUID") == 503 ]] || fail "a locked group's original waits"
 curl -s -D "$WORK/lth.h" -o /dev/null "$S/s/$SHT/t/$PUID"; grep -qi "^x-cloudform-locked" "$WORK/lth.h" || fail "a locked thumbnail shows the padlock"
 [[ $(curl -s -o "$WORK/out.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/admin/groups/$PGID/unlock" -d '{"code":"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"}') == 400 ]] \
@@ -856,14 +859,14 @@ curl -sf "$S/s/$SHT/o/$PUID" -o "$WORK/shared.jpg" && cmp -s "$WORK/shared.jpg" 
 curl -sf "${K[@]}" "$S/api/v1/alerts" | J "assert any('recovery code' in a['title'] for a in d), [a['title'] for a in d]" || fail "members are told the recovery code was used"
 RESTART
 PHOTO privphone3 IMG_20261111_100000.jpg
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone3" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's phone should unlock the group by itself"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone3" 2>/dev/null | has "Uploaded 1," || fail "kid's phone should unlock the group by itself"
 P3=$(find "$WORK/inlaws" -name "IMG_20261111_100000.jpg" | head -1); [[ -n "$P3" ]] && SEALED "$P3" || fail "and its backup lands encrypted"
 GSTATE | J "assert d['unlocked'] and d['waiting']==[], d" || fail "a member's phone unlocks the group (and every member has a way in)"
 # A member allowed to edit turns an encrypted photo: opened, turned and sealed again whole; it stays
 # encrypted, keeps its date, opens turned, and counts as the photo the phone sent.
 curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/admin/users/$KID" -d '{"can_edit_photos":true}' >/dev/null || fail "let kid edit photos"
 PHOTO privphone4 IMG_20261112_100000.jpg
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone4" 2>/dev/null | grep -q "Uploaded 1," || fail "kid's backup of a photo to turn"
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone4" 2>/dev/null | has "Uploaded 1," || fail "kid's backup of a photo to turn"
 P4=$(find "$WORK/inlaws" -name "IMG_20261112_100000.jpg" | head -1); [[ -n "$P4" ]] && SEALED "$P4" || fail "the photo to turn lands encrypted"
 P4REL=$(python -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep,'/'))" "$P4" "$WORK/inlaws" | tr -d '\r')
 P4UID=""
@@ -878,7 +881,7 @@ curl -sf "${K[@]}" "$S/api/v1/media/$P4UID/original?v=2" -o "$WORK/turned-sealed
 [[ $(python -c "import sys; from PIL import Image; print(Image.open(sys.argv[1]).getexif().get(0x0112, 1))" "$WORK/turned-sealed.jpg" | tr -d '\r') == 6 ]] \
   || fail "the encrypted photo opens turned"
 python -c "import os,sys; m=os.stat(sys.argv[1]).st_mtime_ns; t=int(sys.argv[2]); assert m//10**9==t//10**9 and m!=t, (m,t)" "$P4" "$MT4" || fail "a turned encrypted photo keeps its date"
-"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" verify "$WORK/privphone4/DCIM/IMG_20261112_100000.jpg" | grep -q "safe to delete" \
+"$BIN/cf-cli$EXE" --profile "$WORK/kidcli" verify "$WORK/privphone4/DCIM/IMG_20261112_100000.jpg" | has "safe to delete" \
   || fail "Free up space counts the turned encrypted photo as the one the phone sent"
 # Turning it off decrypts every file back to exactly what the phone sent.
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/groups/$PGID/decrypt") == 202 ]] || fail "turn off encryption"
@@ -938,7 +941,7 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null ||
 echo "$OUT" | grep -q "Uploaded 0," && echo "$OUT" | grep -qi "stopped: .*nearly full" || fail "a full disk must pause backups: $OUT"
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id'].startswith('library:') and c['level']=='error' and 'paused' in c['detail'] for c in d['checks']), d" || fail "health: disk full"
 set_backup "{'free_space_floor_gb': 20}"
-"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null | grep -q "Uploaded 1," || fail "backups resume after space is freed"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/full" 2>/dev/null | has "Uploaded 1," || fail "backups resume after space is freed"
 pass "disk nearly full: backups pause with the reason, then resume"
 
 # An external drive as a second library. CloudForm knows its drive by the marker it wrote there
@@ -954,7 +957,7 @@ PHONE=$(curl -sf "${C[@]}" "$S/api/v1/devices" | J "print([x['id'] for x in d if
 dest() { curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/devices/$PHONE" -d "{\"dest_library_id\":$1}" >/dev/null || fail "set backup folder"; }
 dest "$XLIB"
 newfile "$WORK/usb1/DCIM/IMG_20261121_090000.jpg"
-"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb1" 2>/dev/null | grep -q "Uploaded 1," || fail "backup to the external drive"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb1" 2>/dev/null | has "Uploaded 1," || fail "backup to the external drive"
 [[ -f "$WORK/xdrive/Photos/2026/IMG_20261121_090000.jpg" ]] || fail "file should be on the external drive"
 sleep 2
 BEFORE=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
@@ -969,7 +972,7 @@ sleep 2
 AFTER=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
 [[ "$AFTER" == "$BEFORE" ]] || fail "an unplugged drive must not empty the gallery ($BEFORE -> $AFTER)"
 plug
-"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null | grep -q "Uploaded 1," || fail "backups resume when the drive is back"
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null | has "Uploaded 1," || fail "backups resume when the drive is back"
 [[ -f "$WORK/xdrive/Photos/2026/IMG_20261122_090000.jpg" ]] || fail "file should land on the drive once it's back"
 dest 1
 pass "unplugged drive: backups pause, nothing written elsewhere, gallery kept, resumes when back"
@@ -1104,7 +1107,7 @@ TV1=$(echo "$R" | J "print(d['thumb_v'])" | tr -d '\r')
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" "$S/api/v1/media/$RUID/preview?size=1080&v=$TV1") == 200 ]] || fail "the turned photo's preview"
 R=$(curl -sf "${C[@]}" -X POST "$S/api/v1/admin/self-check")
 echo "$R" | J "assert not any('IMG_20251223_170700' in x for x in d['damaged']), d" || fail "the self-check calls a turned photo damaged: $R"
-"$BIN/cf-cli$EXE" --profile "$WORK/cli" verify "$WORK/phone/DCIM/Camera/IMG_20251223_170700.jpg" | grep -q "safe to delete" \
+"$BIN/cf-cli$EXE" --profile "$WORK/cli" verify "$WORK/phone/DCIM/Camera/IMG_20251223_170700.jpg" | has "safe to delete" \
   || fail "Free up space must count the turned photo as the one the phone sent"
 mkdir -p "$WORK/kidphone2/DCIM"; cp "$WORK/phone/DCIM/Camera/IMG_20251223_170700.jpg" "$WORK/kidphone2/DCIM/"
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone2" 2>/dev/null)
