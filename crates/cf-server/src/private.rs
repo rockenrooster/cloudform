@@ -1174,7 +1174,7 @@ async fn thumbnails(app: &Arc<App>, lib: &Library, g: i64, gk: &Key, seal: bool)
             }
             let out = crypto::seal_bytes(&gk, g, &data);
             let tmp = thumb.with_extension("crypt-tmp");
-            if std::fs::write(&tmp, out).is_ok() {
+            if crate::fsutil::write(&tmp, &out).is_ok() {
                 let _ = std::fs::rename(&tmp, &thumb);
             }
         }
@@ -1214,7 +1214,7 @@ pub fn seal_output(made: &Path, out: &Path, g: i64) -> std::io::Result<()> {
     let gk = crypto::key(g).ok_or_else(crypto::locked)?;
     let sealed = crypto::seal_bytes(&gk, g, &std::fs::read(made)?);
     let tmp = out.with_extension("crypt-tmp");
-    std::fs::write(&tmp, sealed)?;
+    crate::fsutil::write(&tmp, &sealed)?;
     std::fs::rename(&tmp, out)
 }
 
@@ -1231,6 +1231,21 @@ mod tests {
             marker_id: String::new(),
             kind: library::Kind::Photos,
         }
+    }
+
+    /// Once its row says a picture is made, nothing makes it again: a power cut must not empty it.
+    #[test]
+    fn a_sealed_picture_is_on_the_disk_before_it_gets_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (made, out) = (d.path().join("made"), d.path().join("picture.webp"));
+        std::fs::write(&made, b"picture").unwrap();
+        let g = 850_001; // no other test's group
+        crypto::insert(g, crypto::random());
+        let r = seal_output(&made, &out, g);
+        crypto::forget(g);
+        r.unwrap();
+        assert!(out.is_file());
+        assert!(crate::fsutil::forced(&out.with_extension("crypt-tmp")));
     }
 
     /// A crash between noting a conversion and finishing its copy: resumed onto the untouched

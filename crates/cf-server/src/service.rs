@@ -303,7 +303,7 @@ mod imp {
                     .map(|d| d.join(&file))
                     .find(|p| p.is_file())
             {
-                let _ = std::fs::copy(found, install.join(&file));
+                let _ = crate::fsutil::copy(&found, &install.join(&file));
             }
         }
         std::fs::create_dir_all(data)?;

@@ -42,6 +42,13 @@ SQLite is rusqlite everywhere (server and phone) so the workspace links one SQLi
   trash\                         deleted files, kept 30 days
 ```
 
+What was only written to a file can stay in memory for minutes, and a power cut then leaves the file with
+its name, size and dates, but zeros inside. So whatever CloudForm relies on is forced onto the disk first
+(`fsutil::to_disk`, `write` and `copy`): a photo, a file or a song before the phone hears that it's here, a
+thumbnail before its row says it's made, a downloaded version before it counts as ready, the program the
+service starts before it gets its name, and a copy of the state before older copies go or it's gone back to.
+The state database does the same at every commit. The cache's doesn't: it can be rebuilt.
+
 ## Item identity
 
 Favorites and curated albums store item `uid`s, so a uid must survive renames, moves and cache rebuilds.
@@ -397,8 +404,9 @@ permission, and its entry stays as it is until a newer setup runs once. Uninstal
 Server: check daily → download + verify into `versions\<new>` → at the quiet hour (or "Update now")
 exit with code 42 → supervisor snapshots the state DB, starts the new version, waits up to 60 s for a
 healthy `/health` reporting the new version → keeps it (and copies its `cloudform.exe` and
-`cloudform-tray.exe` to the install folder: the supervisor's from its next start, while a running tray
-icon notices its program changed, waits until the copy has settled, and restarts into it), or kills it,
+`cloudform-tray.exe` to the install folder, each whole and on the disk before it replaces the old one:
+the supervisor's from its next start, while a running tray icon notices its program changed, waits until
+the copy has settled, and restarts into it), or kills it,
 restores the snapshot and restarts the previous version (and never retries that version). A new version
 that can't even start (antivirus blocking it, a damaged file) goes the same way at once, and so does
 anything that fails before it runs (the snapshot, the version pointers): the old version is started

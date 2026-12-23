@@ -64,8 +64,13 @@ echo "  ok  0.1.0 -> 0.1.1 installed"
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='ffmpeg'][0]; assert '0.1.1' in c['detail'] and 'ffmpeg' in c['detail'], c" \
   || fail "0.1.1 should use the ffmpeg it shipped with"
 echo "  ok  the new version uses the ffmpeg it shipped with"
+# The supervisor replaces them once it has seen the new version healthy too.
+for _ in $(seq 1 60); do [[ $(cat "$WORK/install/cloudform-tray.exe") == tray-0.1.1 ]] && break; sleep 0.5; done
 [[ $(cat "$WORK/install/cloudform-tray.exe") == tray-0.1.1 ]] || fail "the tray icon program wasn't updated with the server"
-echo "  ok  the tray icon program was updated with it"
+cmp -s "$WORK/install/cloudform.exe" "$WORK/install/versions/0.1.1/cloudform.exe" \
+  || fail "the program the service starts, which is running, wasn't replaced"
+[[ -z $(ls "$WORK/install" | grep '\.new$') ]] || fail "a program that was being put in place was left behind"
+echo "  ok  the tray icon program and the one the service starts were updated with it"
 BEFORE=$(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true)
 [[ $(curl -s -o /dev/null -w "%{http_code}" "${C[@]}" -X POST "$S/api/v1/admin/restart") == 202 ]] || fail "restart request"
 for _ in $(seq 1 60); do [[ $(grep -c "restarting 0.1.1 as asked" "$WORK/supervisor.log" || true) -gt $BEFORE ]] && break; sleep 0.5; done

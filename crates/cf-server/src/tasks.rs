@@ -210,6 +210,7 @@ pub async fn snapshot(app: &Arc<App>) -> Result<PathBuf> {
     app.state
         .write(move |c| {
             c.execute("VACUUM INTO ?1", [t.display().to_string()])?;
+            crate::fsutil::to_disk(&t)?; // SQLite leaves it in memory
             Ok(())
         })
         .await?;
@@ -435,6 +436,15 @@ mod tests {
         // Off since the evening before: last night's still counts after midnight.
         assert!(is_due(at(11, 1, 0), 23, ran(9, 23, 0), long));
         assert_eq!(last_time(at(11, 1, 0), 23), ran(10, 23, 0));
+    }
+
+    /// SQLite leaves `VACUUM INTO`'s copy in memory, and older copies go once it is made.
+    #[tokio::test]
+    async fn the_nightly_copy_is_on_the_disk() {
+        let e = crate::ingest::props::env().await;
+        let copy = snapshot(&e.app).await.unwrap();
+        assert!(copy.is_file());
+        assert!(crate::fsutil::forced(&copy));
     }
 
     /// The id of a photo long gone is forgotten, unless something still goes by it.

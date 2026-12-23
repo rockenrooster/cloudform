@@ -497,10 +497,13 @@ async fn check_inner(app: &Arc<App>) -> Result<()> {
         if !staging.join(exe_name()).is_file() {
             bail!("release zip has no {}", exe_name());
         }
-        std::fs::write(staging.join("manifest.json"), &manifest_json)?;
+        crate::fsutil::write(&staging.join("manifest.json"), &manifest_json)?;
         if let (Some(a), true) = (android, staging.join("cloudform.apk").is_file()) {
             let meta = serde_json::json!({ "version_code": a.version_code, "version_name": a.version_name, "notes": "" });
-            std::fs::write(staging.join("cloudform.apk.json"), meta.to_string())?;
+            crate::fsutil::write(
+                &staging.join("cloudform.apk.json"),
+                meta.to_string().as_bytes(),
+            )?;
         }
         if dest2.exists() {
             std::fs::remove_dir_all(&dest2)?;
@@ -539,7 +542,7 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
         }
         let mut buf = vec![];
         f.read_to_end(&mut buf)?;
-        std::fs::write(&out, buf)?;
+        crate::fsutil::write(&out, &buf)?;
     }
     Ok(())
 }
@@ -694,6 +697,26 @@ mod tests {
             "2027-01-31 12:00:00 UTC".parse().unwrap(),
         );
         assert_eq!(token_expiry(&h), Some(1_801_396_800_000));
+    }
+
+    /// A version counts as ready once its folder has its name. After a power cut it would still count,
+    /// with zeros in any file that was only in memory.
+    #[test]
+    fn a_downloaded_version_is_on_the_disk() {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let opts = zip::write::SimpleFileOptions::default();
+        for f in ["cloudform.exe", "ffmpeg/ffmpeg.dll"] {
+            z.start_file(f, opts).unwrap();
+            std::io::Write::write_all(&mut z, f.as_bytes()).unwrap();
+        }
+        let zip = z.finish().unwrap().into_inner();
+        let t = tempfile::tempdir().unwrap();
+        extract_zip(&zip, t.path()).unwrap();
+        for f in ["cloudform.exe", "ffmpeg/ffmpeg.dll"] {
+            let out = t.path().join(f);
+            assert_eq!(std::fs::read(&out).unwrap(), f.as_bytes());
+            assert!(crate::fsutil::forced(&out), "{f}");
+        }
     }
 
     #[test]

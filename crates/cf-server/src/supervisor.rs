@@ -186,7 +186,7 @@ fn snapshot_state(paths: &Paths, target: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     for f in db_files(&paths.state_db) {
         if f.is_file() {
-            std::fs::copy(&f, dir.join(f.file_name().context("name")?))?;
+            crate::fsutil::copy(&f, &dir.join(f.file_name().context("name")?))?;
         }
     }
     Ok(dir)
@@ -229,7 +229,7 @@ fn restore_state(paths: &Paths, snap: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&f);
         let src = snap.join(f.file_name().context("name")?);
         if src.is_file() {
-            std::fs::copy(&src, &f)?;
+            crate::fsutil::copy(&src, &f)?;
         }
     }
     Ok(())
@@ -253,7 +253,7 @@ fn mark_bad(paths: &Paths, v: &str) {
     let mut bad = crate::updates::bad_versions(&paths.bad_versions());
     if !bad.iter().any(|b| b == v) {
         bad.push(v.to_string());
-        let _ = std::fs::write(paths.bad_versions(), bad.join("\n"));
+        let _ = crate::fsutil::write_atomic(&paths.bad_versions(), bad.join("\n").as_bytes());
     }
 }
 
@@ -502,20 +502,31 @@ pub fn remove_spare_tools(install: &Path, used: &[Option<PathBuf>]) -> Vec<Strin
 /// The tray icon program; it runs from the install folder, next to the supervisor.
 pub const TRAY_EXE: &str = "cloudform-tray.exe";
 
-/// Puts `src` at `dst` even while `dst` runs: the running file is renamed aside (`<name>.old`),
-/// and the old program keeps running until it next starts. On failure `dst` is left as it was.
+/// Puts `src` at `dst` even while `dst` runs: a running program is renamed aside (`<name>.old`) and
+/// keeps running until it next starts. On failure `dst` is left as it was. The new program is whole and
+/// on the disk before it gets the name: Windows starts the service from there, so a power cut must
+/// leave the old one or the new one.
 fn swap_in(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if dst.is_file() {
-        let old = dst.with_extension("exe.old");
+    let (new, old) = (dst.with_extension("exe.new"), dst.with_extension("exe.old"));
+    let put = || {
+        crate::fsutil::copy(src, &new)?;
+        // In one step, unless it runs. After two updates without a restart it doesn't: what runs is the
+        // program the first of them renamed aside.
+        if std::fs::rename(&new, dst).is_ok() {
+            return Ok(());
+        }
         let _ = std::fs::remove_file(&old);
         std::fs::rename(dst, &old)?;
-        if let Err(e) = std::fs::copy(src, dst) {
-            let _ = std::fs::rename(&old, dst);
-            return Err(e);
-        }
-        return Ok(());
-    }
-    std::fs::copy(src, dst).map(|_| ())
+        std::fs::rename(&new, dst)
+            // Something holds the new file (a virus scanner, say): a copy will do.
+            .or_else(|_| crate::fsutil::copy(src, dst))
+            .inspect_err(|_| {
+                let _ = std::fs::rename(&old, dst);
+            })
+    };
+    let done = put();
+    let _ = std::fs::remove_file(&new);
+    done
 }
 
 /// The supervisor exe and the tray icon only change through this copy, after a healthy update:
@@ -524,8 +535,11 @@ fn refresh_root_exe(cfg: &Config, version: &str) {
     for name in [exe_name(), TRAY_EXE] {
         let src = cfg.install.join("versions").join(version).join(name);
         let dst = cfg.install.join(name);
-        if dst.is_file() && src.is_file() {
-            let _ = swap_in(&src, &dst);
+        if dst.is_file()
+            && src.is_file()
+            && let Err(e) = swap_in(&src, &dst)
+        {
+            tracing::warn!("supervisor: {} stays as it was: {e}", dst.display());
         }
     }
 }
@@ -644,13 +658,14 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
     std::fs::create_dir_all(&vdir)?;
     let target = vdir.join(exe_name());
     if me != target {
-        std::fs::copy(&me, &target).with_context(|| format!("copy to {}", target.display()))?;
+        crate::fsutil::copy(&me, &target)
+            .with_context(|| format!("copy to {}", target.display()))?;
     }
     if let Some(dir) = me.parent() {
         for extra in [TRAY_EXE, "cloudform.apk", "cloudform.apk.json"] {
             let p = dir.join(extra);
             if p.is_file() && p != vdir.join(extra) {
-                std::fs::copy(&p, vdir.join(extra))?;
+                crate::fsutil::copy(&p, &vdir.join(extra))?;
             }
         }
         // The release zip's ffmpeg folder (ffmpeg, ffprobe and their DLLs).
@@ -659,7 +674,7 @@ pub fn lay_out(install: &Path, version: &str) -> Result<()> {
             std::fs::create_dir_all(vdir.join("ffmpeg"))?;
             for e in std::fs::read_dir(&ff)?.flatten() {
                 if e.path().is_file() {
-                    std::fs::copy(e.path(), vdir.join("ffmpeg").join(e.file_name()))?;
+                    crate::fsutil::copy(&e.path(), &vdir.join("ffmpeg").join(e.file_name()))?;
                 }
             }
         }
@@ -699,6 +714,7 @@ fn listen_loopback(listen: SocketAddr) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsutil::forced;
 
     /// An install folder with these versions, and the names in `current` and `previous`.
     fn install(versions: &[&str], current: &str, previous: &str) -> tempfile::TempDir {
@@ -861,14 +877,66 @@ mod tests {
         ];
         let (t, paths) = data(&copies);
         let copy = snapshot_state(&paths, "0.1.100").unwrap();
+        assert!(forced(&copy.join(paths.state_db.file_name().unwrap())));
         std::fs::write(&paths.state_db, b"changed by 0.1.100").unwrap();
         prune_state_copies(&paths);
         restore_state(&paths, &copy).unwrap();
         assert_eq!(std::fs::read(&paths.state_db).unwrap(), b"accounts");
+        assert!(forced(&paths.state_db));
         let left = names(&t.path().join("update-snapshots"));
         assert_eq!(left.len(), 4, "{left:?}");
         assert!(left.contains(&"pre-0.1.97-3000".into()), "{left:?}");
         assert!(!left.contains(&"pre-0.1.96-2000".into()), "{left:?}");
+    }
+
+    /// The program Windows starts: whole and on the disk before it gets the name, so a power cut leaves
+    /// the old one or the new one.
+    #[test]
+    fn a_new_program_is_on_the_disk_before_it_takes_its_place() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (t.path().join("new"), t.path().join("cloudform.exe"));
+        std::fs::write(&src, b"0.1.85").unwrap();
+        for before in [None, Some(b"0.1.84")] {
+            let _ = std::fs::remove_file(&dst);
+            if let Some(b) = before {
+                std::fs::write(&dst, b).unwrap();
+            }
+            swap_in(&src, &dst).unwrap();
+            assert_eq!(std::fs::read(&dst).unwrap(), b"0.1.85");
+            assert!(forced(&dst.with_extension("exe.new")));
+            assert!(!dst.with_extension("exe.new").exists());
+        }
+        // Nothing to put there: the old one stays, and nothing is left behind.
+        assert!(swap_in(&t.path().join("missing"), &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"0.1.85");
+        assert!(!dst.with_extension("exe.new").exists());
+    }
+
+    /// Two updates without a restart in between: the program that runs was renamed aside by the first,
+    /// and is still in use at the second.
+    #[cfg(windows)]
+    #[test]
+    fn a_second_update_in_a_row_replaces_the_program_too() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (t.path().join("new"), t.path().join("cloudform.exe"));
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(windows.join("System32").join("PING.EXE"), &dst).unwrap();
+        let mut runs = Command::new(&dst)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let swapped = ["0.1.85", "0.1.86"].map(|v| {
+            std::fs::write(&src, v).unwrap();
+            let r = swap_in(&src, &dst);
+            (r.is_ok(), std::fs::read_to_string(&dst).unwrap_or_default())
+        });
+        let running = runs.try_wait().unwrap().is_none();
+        let _ = runs.kill();
+        let _ = runs.wait();
+        assert!(running, "the first program ended too early for this test");
+        assert_eq!(swapped[0], (true, "0.1.85".into()));
+        assert_eq!(swapped[1], (true, "0.1.86".into()));
     }
 
     #[test]

@@ -1190,10 +1190,7 @@ async fn place(
     let (dest_dir2, name2) = (dest_dir.clone(), name.clone());
     let final_path = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
         std::fs::create_dir_all(&dest_dir2)?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&tmp2)?
-            .sync_all()?;
+        fsutil::to_disk(&tmp2)?;
         if let Some((g, gk)) = key {
             let sealed = tmp2.with_extension("sealed");
             let src = std::fs::File::open(&tmp2)?;

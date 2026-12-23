@@ -1185,6 +1185,7 @@ async fn commit(app: Arc<App>, caller: Caller, id: String) -> ApiResult<Json<Mus
         if std::fs::metadata(&tmp)?.len() != size {
             return Ok(None);
         }
+        crate::fsutil::to_disk(&tmp)?;
         sha256_file(&tmp).map(Some)
     })
     .await
@@ -1563,6 +1564,43 @@ mod tests {
             }
         }
         panic!("the checksum worker never finished");
+    }
+
+    /// A song from a phone is on the disk before it takes its place and the phone hears that it's here.
+    /// Otherwise a power cut leaves zeros with the size and dates that go with the song's checksum:
+    /// nothing would read it again, and every phone would take it for the song.
+    #[tokio::test]
+    async fn a_song_from_a_phone_is_on_the_disk_before_it_counts() {
+        let mut e = crate::ingest::props::env().await;
+        let (id, device) = (e.lib.id, e.caller.device_id.unwrap());
+        let song = b"ID3 a song".to_vec();
+        let (sha, size) = (hex::encode(Sha256::digest(&song)), song.len() as i64);
+        e.app
+            .state
+            .write(move |c| {
+                c.execute("UPDATE libraries SET kind = 'music' WHERE id = ?1", [id])?;
+                c.execute(
+                    "INSERT INTO music_uploads(id, device_id, user_id, library_id, path, size, sha256, created_at)
+                     VALUES ('u1', ?1, 1, ?2, 'Album/01 Song.mp3', ?3, ?4, 0)",
+                    params![device, id, size, sha],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        e.lib.kind = library::Kind::Music;
+        let arrived = tmp_path(&e.lib, "u1");
+        std::fs::create_dir_all(arrived.parent().unwrap()).unwrap();
+        std::fs::write(&arrived, &song).unwrap();
+        let Json(done) = commit(e.app.clone(), e.caller.clone(), "u1".into())
+            .await
+            .unwrap();
+        assert_eq!(done.path, "Album/01 Song.mp3");
+        assert_eq!(
+            std::fs::read(e.lib.path.join("Album/01 Song.mp3")).unwrap(),
+            song
+        );
+        assert!(crate::fsutil::forced(&arrived));
     }
 
     /// The owner's case: a tag editor rewrites a song inside its tag's padding and puts the date

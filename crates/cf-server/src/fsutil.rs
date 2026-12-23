@@ -5,6 +5,51 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+/// Forces a file's contents onto the disk. Until then they may be in memory only, for minutes: a power
+/// cut leaves the file with its name, size and dates, and zeros inside. So this comes before anything
+/// relies on the file, and before it takes the place of another.
+pub fn to_disk(path: &Path) -> std::io::Result<()> {
+    sync(&std::fs::OpenOptions::new().write(true).open(path)?, path)
+}
+
+/// [`to_disk`] for the file at `path`, open as `f`.
+fn sync(f: &std::fs::File, _path: &Path) -> std::io::Result<()> {
+    f.sync_all()?;
+    #[cfg(test)]
+    FORCED.lock().unwrap().insert(_path.to_path_buf());
+    Ok(())
+}
+
+/// What was forced onto the disk so far, by the path each file had then.
+#[cfg(test)]
+static FORCED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// For tests: was the file forced onto the disk while it was at `path`?
+#[cfg(test)]
+pub fn forced(path: &Path) -> bool {
+    FORCED.lock().unwrap().contains(path)
+}
+
+/// Writes a whole file, forced onto the disk.
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    sync(&f, path)
+}
+
+/// Copies a file and its date, forced onto the disk. Through one handle: a virus scanner may hold a file
+/// that was just written, and it couldn't be opened again for that.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(to)?);
+    std::io::copy(&mut src, &mut out)?;
+    let f = out.into_inner().map_err(|e| e.into_error())?;
+    f.set_modified(src.metadata()?.modified()?)?;
+    sync(&f, to)
+}
+
 /// Temp file, flush, rename: a crash leaves the old file or the new one, never half of one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("no parent dir")?;
@@ -14,11 +59,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         path.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
+    write(&tmp, bytes)?;
     std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
     Ok(())
 }

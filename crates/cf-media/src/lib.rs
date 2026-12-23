@@ -355,6 +355,8 @@ fn write_atomic(src: &Path, out: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
+    // On the disk before it gets its name: a picture is made once, and a power cut would empty it.
+    tmp.as_file().sync_all()?;
     tmp.persist(out)?;
     Ok(())
 }
