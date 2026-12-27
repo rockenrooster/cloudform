@@ -1375,6 +1375,29 @@ mod tests {
 
         rename_to("Trip", "Trip 2").await.unwrap();
         assert_eq!(delete(&["b.txt", "c.txt"]).await.unwrap().len(), 2);
+
+        // A virus scanner reading a file that just came in is nothing anyone can close. That's an
+        // error like any other, after which phones try again by themselves; then it goes through.
+        let up = FileUploadStart {
+            library_id: e.lib.id,
+            dir: "".into(),
+            name: "new.txt".into(),
+            size: 3,
+            modified_at: None,
+        };
+        let up = ingest::start_file(&e.app, &me, up).await.unwrap().upload_id;
+        let abc = bytes::Bytes::from_static(b"abc");
+        ingest::chunk(&e.app, &me, &up, "file", 0, abc)
+            .await
+            .unwrap();
+        let mut came = std::fs::read_dir(at(&format!("{INTERNAL}/tmp"))).unwrap();
+        let came = came.next().unwrap().unwrap().file_name();
+        let held = open(&format!("{INTERNAL}/tmp/{}", came.to_string_lossy()));
+        let r = ingest::commit_file(&e.app, &me, &up).await.unwrap_err();
+        assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{r}");
+        drop(held);
+        ingest::commit_file(&e.app, &me, &up).await.unwrap();
+        assert_eq!(std::fs::read(at("new.txt")).unwrap(), b"abc");
     }
 
     #[test]

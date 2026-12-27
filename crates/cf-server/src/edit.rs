@@ -217,6 +217,10 @@ fn refusal(e: anyhow::Error) -> AppError {
     if crypto::is_locked_any(&e) {
         return AppError::locked();
     }
+    let mut io = e.chain().filter_map(|x| x.downcast_ref::<io::Error>());
+    if io.any(crate::fsutil::in_use) {
+        return AppError::open_elsewhere("That file");
+    }
     e.into()
 }
 

@@ -47,7 +47,8 @@ impl AppError {
         Self::new(StatusCode::CONFLICT, codes::CONFLICT, m)
     }
     /// Something on the PC that `what` names can't be moved or changed now: Windows keeps it as it is
-    /// while another program has it open.
+    /// while another program has it open. For what somebody asked to have changed, never for a file
+    /// of CloudForm's own: phones try again by themselves after an internal error, not after this.
     pub fn open_elsewhere(what: &str) -> Self {
         Self::conflict(format!(
             "{what} is open in another program. Close it there, then try again."
@@ -112,14 +113,6 @@ impl From<anyhow::Error> for AppError {
         // Typed errors raised deep inside blocking code travel through anyhow.
         match e.downcast::<AppError>() {
             Ok(a) => a,
-            Err(e)
-                if e.chain()
-                    .filter_map(|x| x.downcast_ref::<std::io::Error>())
-                    .any(crate::fsutil::in_use) =>
-            {
-                tracing::warn!("open in another program: {e:#}");
-                AppError::open_elsewhere("That file")
-            }
             Err(e) => {
                 tracing::error!("internal error: {e:#}");
                 AppError::internal(

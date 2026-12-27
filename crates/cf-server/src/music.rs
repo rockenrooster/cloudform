@@ -1223,7 +1223,11 @@ async fn commit(app: Arc<App>, caller: Caller, id: String) -> ApiResult<Json<Mus
         }
         replaced_trash_id = crate::files::trash_one(&app, &lib, &u.path, caller.user.id).await?;
     }
-    library::move_no_replace(&tmp_path(&lib, &u.id), &target)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::fsutil::rename_no_replace(&tmp_path(&lib, &u.id), &target)
+        .map_err(|e| AppError::internal(format!("place {}: {e}", target.display())))?;
     let st = crate::fsutil::stamp(&target)?;
     let (app2, lib_id, user, rel, sha) = (
         app.clone(),
