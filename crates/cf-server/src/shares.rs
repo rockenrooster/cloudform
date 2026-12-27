@@ -1902,39 +1902,43 @@ async fn received(
     let batch = app
         .state
         .write(move |c| {
+            let tx = c.transaction()?;
             let now = now_ms();
-            c.execute(
+            tx.execute(
                 "INSERT INTO share_uploads(share_id, sender, ip, rel_path, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![sid, sender, ip, path, size, now],
             )?;
-            c.execute(
+            tx.execute(
                 "UPDATE shares SET received_files = received_files + 1, received_bytes = received_bytes + ?2, last_received_at = ?3 WHERE id = ?1",
                 params![sid, size, now],
             )?;
             // A dismissed alert makes way for the next batch's. The batch starts with this file:
             // its alert is opened here, stamped the same moment, so the count includes it.
-            c.execute(
+            tx.execute(
                 "UPDATE alerts SET resolved_at = ?2 WHERE key = ?1 AND resolved_at IS NULL AND dismissed_at IS NOT NULL",
                 params![k2, now],
             )?;
-            c.execute(
+            tx.execute(
                 "INSERT INTO alerts(key, user_id, level, title, detail, created_at)
                  SELECT ?1, ?3, 'ok', 'Files arrived', '', ?2
                  WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE key = ?1 AND resolved_at IS NULL)",
                 params![k2, now, owner_id],
             )?;
-            let since: i64 = c.query_row(
+            let since: i64 = tx.query_row(
                 "SELECT created_at FROM alerts WHERE key = ?1 AND resolved_at IS NULL",
                 [&k2],
                 |r| r.get(0),
             )?;
-            let mut st = c.prepare(
+            let mut st = tx.prepare(
                 "SELECT sender, COUNT(*), SUM(size) FROM share_uploads WHERE share_id = ?1 AND created_at >= ?2 GROUP BY sender ORDER BY MIN(created_at)",
             )?;
             let rows = st.query_map(params![sid, since], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            let rows = rows.collect::<Result<Vec<_>, _>>()?;
+            drop(st);
+            tx.commit()?;
+            Ok(rows)
         })
         .await;
     match batch {
@@ -2414,6 +2418,76 @@ mod tests {
             .await?
             .0;
         Ok(r["name"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// What an upload leaves on record is written in one go. A PC that goes off halfway (here: the
+    /// database refusing one of the writes) can't leave a file that counts as arrived with nobody's
+    /// name on it, or one that's counted but not in the link's log.
+    #[tokio::test]
+    async fn an_upload_is_on_record_whole_or_not_at_all() {
+        let e = crate::ingest::props::env().await;
+        std::fs::create_dir_all(e.lib.path.join("In")).unwrap();
+        let sql = |q: &'static str| e.app.state.write(move |c| Ok(c.execute_batch(q)?));
+        let count = |q: &'static str| {
+            let one = |c: &rusqlite::Connection| Ok(c.query_row(q, [], |r| r.get::<_, i64>(0))?);
+            e.app.state.read_blocking(one).unwrap()
+        };
+        let req = ShareCreate {
+            target: ShareTarget::Drop {
+                library_id: e.lib.id,
+                dir: "In".into(),
+            },
+            note: None,
+            max_bytes: None,
+            per_person: false,
+            title: None,
+            password: None,
+            expires_at: None,
+            allow_download: false,
+            show_location: false,
+            allow_upload: false,
+        };
+        let (app, me) = (State(e.app.clone()), e.caller.clone());
+        let link = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
+        let link = link.0.token;
+        // Through a link, and from a browser.
+        let from_browser = async |name: &str| {
+            let f = FileUploadStart {
+                library_id: e.lib.id,
+                dir: "In".into(),
+                name: name.into(),
+                size: 3,
+                modified_at: None,
+            };
+            let up = ingest::start_file(&e.app, &e.caller, f).await?.upload_id;
+            let body = bytes::Bytes::from_static(b"abc");
+            ingest::chunk(&e.app, &e.caller, &up, "file", 0, body).await?;
+            ingest::commit_file(&e.app, &e.caller, &up).await
+        };
+        sql(
+            "CREATE TRIGGER off BEFORE INSERT ON file_owners BEGIN SELECT RAISE(ABORT, 'off'); END",
+        )
+        .await
+        .unwrap();
+        assert!(send(&e.app, &link, "", "a.txt", b"abc").await.is_err());
+        assert!(from_browser("b.txt").await.is_err());
+        let arrived = "SELECT COUNT(*) FROM uploads WHERE committed_at IS NOT NULL";
+        assert_eq!(count(arrived), 0, "arrived, but nobody's");
+        sql("DROP TRIGGER off").await.unwrap();
+
+        sql("CREATE TRIGGER off BEFORE INSERT ON alerts BEGIN SELECT RAISE(ABORT, 'off'); END")
+            .await
+            .unwrap();
+        send(&e.app, &link, "", "c.txt", b"abc").await.unwrap();
+        let logged = "SELECT COUNT(*) FROM share_uploads";
+        let counted = "SELECT received_files FROM shares";
+        assert_eq!((count(logged), count(counted)), (0, 0));
+        sql("DROP TRIGGER off").await.unwrap();
+
+        send(&e.app, &link, "", "d.txt", b"abc").await.unwrap();
+        from_browser("e.txt").await.unwrap();
+        assert_eq!((count(logged), count(counted)), (1, 1));
+        assert_eq!(count(arrived), count("SELECT COUNT(*) FROM file_owners"));
     }
 
     /// A folder link that lets people add files takes them into the folder its page shows, never

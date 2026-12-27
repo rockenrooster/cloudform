@@ -734,18 +734,20 @@ pub async fn commit_drop(
     let (id2, rel2, lib_id, user) = (u.id.clone(), rel.clone(), lib.id, owner.user.id);
     app.state
         .write(move |c| {
+            let tx = c.transaction()?;
             let now = now_ms();
-            c.execute(
+            tx.execute(
                 "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = 'committed', updated_at = ?2 WHERE id = ?1",
                 params![id2, now, rel2],
             )?;
             // A new file at this path: records still kept there were another file's.
-            crate::scanner::forget_owners(c, lib_id, &rel2)?;
-            crate::shares::revoke_at(c, lib_id, &rel2)?;
-            c.execute(
+            crate::scanner::forget_owners(&tx, lib_id, &rel2)?;
+            crate::shares::revoke_at(&tx, lib_id, &rel2)?;
+            tx.execute(
                 "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
                 params![lib_id, rel2, user],
             )?;
+            tx.commit()?;
             Ok(())
         })
         .await?;
@@ -1050,8 +1052,9 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
     let (id2, rel2, lib_id, owner) = (u.id.clone(), rel.clone(), lib.id, caller.user.id);
     app.state
         .write(move |c| {
+            let tx = c.transaction()?;
             let now = now_ms();
-            c.execute(
+            tx.execute(
                 "UPDATE uploads SET committed_at = ?2, result_path = ?3, result_status = ?4, updated_at = ?2 WHERE id = ?1",
                 params![id2, now, rel2, if fresh { "committed" } else { "duplicate" }],
             )?;
@@ -1059,13 +1062,14 @@ pub async fn commit_file(app: &Arc<App>, caller: &Caller, id: &str) -> ApiResult
             // was already here stays whoever's it was.
             if fresh {
                 // A new file at this path: records still kept there were another file's.
-                crate::scanner::forget_owners(c, lib_id, &rel2)?;
-                crate::shares::revoke_at(c, lib_id, &rel2)?;
-                c.execute(
+                crate::scanner::forget_owners(&tx, lib_id, &rel2)?;
+                crate::shares::revoke_at(&tx, lib_id, &rel2)?;
+                tx.execute(
                     "INSERT OR REPLACE INTO file_owners(library_id, rel_path, user_id) VALUES (?1, ?2, ?3)",
                     params![lib_id, rel2, owner],
                 )?;
             }
+            tx.commit()?;
             Ok(())
         })
         .await?;
