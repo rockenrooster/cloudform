@@ -16,7 +16,7 @@ use crate::auth::{Caller, Device, Web};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, INTERNAL, Library, free_name, norm_rel, safe_join, sanitize_name};
-use crate::{albums, fsutil, ingest, media, scanner};
+use crate::{albums, cache, fsutil, ingest, media, scanner};
 
 type S = State<Arc<App>>;
 
@@ -639,15 +639,15 @@ pub(crate) async fn added_by(
     Ok(app
         .state
         .read(move |c| {
-            let mut st = c.prepare(
+            let mut st = c.prepare_cached(&format!(
                 "SELECT l.rel_path FROM ledger l JOIN devices d ON d.id = l.device_id
-                   WHERE l.library_id = ?1 AND d.user_id = ?3 AND l.added = 1
-                     AND (l.rel_path = ?2 OR substr(l.rel_path, 1, length(?2) + 1) = ?2 || '/')
+                   WHERE l.library_id = ?1 AND d.user_id = ?3 AND l.added = 1 AND {}
                  UNION
                  SELECT rel_path FROM file_owners
-                   WHERE library_id = ?1 AND user_id = ?3
-                     AND (rel_path = ?2 OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')",
-            )?;
+                   WHERE library_id = ?1 AND user_id = ?3 AND {}",
+                cache::at_or_below("l.rel_path", "?2"),
+                cache::at_or_below("rel_path", "?2")
+            ))?;
             let rows = st.query_map(params![lib_id, rel, user], |r| r.get::<_, String>(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
