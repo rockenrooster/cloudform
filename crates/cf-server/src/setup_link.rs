@@ -123,11 +123,12 @@ async fn info(
     Path(token): Path<String>,
 ) -> ApiResult<Json<SetupLinkInfo>> {
     let key = format!("setup-link:{}", client.ip);
-    app.limiter.check(&key)?;
-    let Some((u, expires_at)) = valid(&app, &token).await? else {
-        app.limiter.fail(&key);
+    app.limiter.begin(&[&key])?;
+    let found = valid(&app, &token).await;
+    let Some((u, expires_at)) = found.inspect_err(|_| app.limiter.undo(&[&key]))? else {
         return Err(gone());
     };
+    app.limiter.undo(&[&key]);
     Ok(Json(SetupLinkInfo {
         username: u.username,
         display_name: u.display_name,
@@ -146,15 +147,15 @@ async fn sign_in(
     let key = format!("setup-link:{}", client.ip);
     // Per link too: guesses at its password from many addresses still meet a limit.
     let link_key = format!("setup-link-token:{}", hash_token(&req.token));
-    app.limiter.check(&key)?;
-    app.limiter.check(&link_key)?;
-    let Some((user, _)) = valid(&app, &req.token).await? else {
-        app.limiter.fail(&key);
+    let keys = [key.as_str(), link_key.as_str()];
+    app.limiter.begin(&keys)?;
+    let found = valid(&app, &req.token).await;
+    let Some((user, _)) = found.inspect_err(|_| app.limiter.undo(&keys))? else {
+        // There's no such link to count it for.
+        app.limiter.undo(&[&link_key]);
         return Err(gone());
     };
     if !auth::check_password(&user.password_hash, &req.password).await {
-        app.limiter.fail(&key);
-        app.limiter.fail(&link_key);
         app.audit(Some(user.id), client.ip, "setup_link_failed", "")
             .await;
         return Err(AppError::new(
@@ -173,8 +174,10 @@ async fn sign_in(
                 params![h, now_ms()],
             )? == 1)
         })
-        .await?;
+        .await
+        .inspect_err(|_| app.limiter.undo(&keys))?;
     if !used {
+        app.limiter.undo(&keys);
         return Err(gone());
     }
     app.limiter.ok(&key);

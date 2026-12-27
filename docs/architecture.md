@@ -437,7 +437,8 @@ app (password needed) but not turned off; an admin can reset it for a lost phone
 sign-in at home sets it up again. Phones already paired keep their device tokens.
 
 Guessing is limited in memory (`auth::Limiter`): after 5 failures a key waits 30 s, doubling to 15
-minutes, and the count resets after an hour without failures. Keys: per address for sign-in, the
+minutes, and the count resets after an hour without failures. A try counts as failed from when it
+begins until it turns out right, so guesses sent all at once meet the limit too. Keys: per address for sign-in, the
 second step, pairing codes and share-link passwords; per account for sign-in and the second step from
 outside the home network (so guesses spread over many addresses still meet a limit, while nobody
 outside can lock the owner out at home); per share link; per account for re-entering a password while

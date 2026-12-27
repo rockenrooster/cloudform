@@ -1187,28 +1187,27 @@ async fn unlock(
     let key = format!("share-pw:{}", client.ip);
     // Per link too: guesses spread over many addresses still meet a limit.
     let link_key = format!("share-pw-link:{token}");
-    if let Err(e) = app
-        .limiter
-        .check(&key)
-        .and_then(|_| app.limiter.check(&link_key))
-    {
+    let keys = [key.as_str(), link_key.as_str()];
+    if let Err(e) = app.limiter.begin(&keys) {
         return Ok(message(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many tries",
             &e.message,
         ));
     }
-    let s = match gate(&app, &token, &headers).await? {
+    let gate = gate(&app, &token, &headers).await;
+    let s = match gate.inspect_err(|_| app.limiter.undo(&keys))? {
         Gate::Open(s, _) | Gate::Locked(s) => s,
-        Gate::Closed(r) => return Ok(r),
+        Gate::Closed(r) => {
+            app.limiter.undo(&keys);
+            return Ok(r);
+        }
     };
     let ok = match s.password_hash.as_deref() {
         Some(h) => crate::auth::check_password(h, &f.password).await,
         None => true,
     };
     if !ok {
-        app.limiter.fail(&key);
-        app.limiter.fail(&link_key);
         return Ok(private_headers(
             Html(templates::password_page(&s.title, &s.token, true)).into_response(),
         ));
@@ -2297,6 +2296,44 @@ mod tests {
         assert!(!opens(&had).await, "the old password still opens it");
         assert!(enter("first").await.is_none());
         assert!(opens(&enter("second").await.unwrap()).await);
+    }
+
+    /// Guesses at a link's password sent all at once: five are looked at, the others wait like the
+    /// sixth of a row would.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn guesses_sent_at_once_meet_the_limit() {
+        let e = crate::ingest::props::env().await;
+        std::fs::write(e.lib.path.join("notes.txt"), b"notes").unwrap();
+        let req = ShareCreate {
+            target: ShareTarget::File {
+                library_id: e.lib.id,
+                path: "notes.txt".into(),
+            },
+            note: None,
+            max_bytes: None,
+            per_person: false,
+            title: None,
+            password: Some("right".into()),
+            expires_at: None,
+            allow_download: true,
+            show_location: false,
+            allow_upload: false,
+        };
+        let (app, me) = (State(e.app.clone()), e.caller.clone());
+        let s = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
+        let guess = |password: String| {
+            unlock(
+                State(e.app.clone()),
+                ClientInfo(e.caller.client),
+                Path(s.token.clone()),
+                HeaderMap::new(),
+                Form(UnlockForm { password }),
+            )
+        };
+        let all = futures::future::join_all((0..20).map(|n| guess(format!("guess {n}")))).await;
+        let refused =
+            |r: &ApiResult<Response>| r.as_ref().unwrap().status() == StatusCode::TOO_MANY_REQUESTS;
+        assert_eq!(all.iter().filter(|r| refused(r)).count(), 15);
     }
 
     /// What's in a zip has the date its file has, by this PC's clock, unless a zip can't hold it.

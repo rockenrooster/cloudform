@@ -512,22 +512,27 @@ pub async fn decrypt(app: &Arc<App>, caller: &Caller, g: i64) -> ApiResult<()> {
 /// Unlocks a group with its recovery code (every member lost their way in). Announced.
 pub async fn recover(app: &Arc<App>, caller: &Caller, g: i64, code: &str) -> ApiResult<()> {
     let key = format!("recover:{g}");
-    app.limiter.check(&key)?;
-    let (name, state) = group_name(app, g).await?;
-    if state == 0 {
-        return Err(AppError::bad("This group's photos aren't encrypted."));
-    }
-    let row: Option<(Vec<u8>, Vec<u8>)> = app
-        .state
-        .read(move |c| {
-            Ok(c.query_row(
-                "SELECT salt, wrapped FROM group_keys WHERE group_id = ?1 AND kind = 'recovery'",
-                [g],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-        })
-        .await?;
+    app.limiter.begin(&[&key])?;
+    let look_up = async {
+        let (name, state) = group_name(app, g).await?;
+        if state == 0 {
+            return Err(AppError::bad("This group's photos aren't encrypted."));
+        }
+        let row: Option<(Vec<u8>, Vec<u8>)> = app
+            .state
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT salt, wrapped FROM group_keys WHERE group_id = ?1 AND kind = 'recovery'",
+                    [g],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+            })
+            .await?;
+        Ok::<_, AppError>((name, row))
+    };
+    let found = look_up.await;
+    let (name, row) = found.inspect_err(|_| app.limiter.undo(&[&key]))?;
     let gk = row.and_then(|(salt, w)| {
         let salt = salt16(&salt).ok()?;
         let kek = crypto::kek_secret(
@@ -538,7 +543,6 @@ pub async fn recover(app: &Arc<App>, caller: &Caller, g: i64, code: &str) -> Api
         crypto::unwrap(&kek, &w)
     });
     let Some(gk) = gk else {
-        app.limiter.fail(&key);
         app.audit(
             Some(caller.user.id),
             caller.client.ip,

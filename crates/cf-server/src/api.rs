@@ -697,15 +697,17 @@ async fn login(
     // so nobody outside can keep the owner locked out (the address's own limit still does).
     let user_key =
         (!client.home).then(|| format!("login-user:{}", req.username.trim().to_lowercase()));
-    app.limiter.check(&ip_key)?;
-    if let Some(k) = &user_key {
-        app.limiter.check(k)?;
-    }
+    let keys: Vec<&str> = [Some(ip_key.as_str()), user_key.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    app.limiter.begin(&keys)?;
     let name = req.username.clone();
     let user = app
         .state
         .read(move |c| auth::load_user_by_name(c, &name))
-        .await?;
+        .await
+        .inspect_err(|_| app.limiter.undo(&keys))?;
     let pw_ok = match &user {
         Some(u) => auth::check_password(&u.password_hash, &req.password).await,
         None => {
@@ -719,10 +721,6 @@ async fn login(
         }
     };
     let Some(user) = user.filter(|u| pw_ok && !u.disabled) else {
-        app.limiter.fail(&ip_key);
-        if let Some(k) = &user_key {
-            app.limiter.fail(k);
-        }
         app.audit(
             None,
             client.ip,
@@ -736,6 +734,7 @@ async fn login(
             "Wrong username or password.",
         ));
     };
+    app.limiter.undo(&keys);
     // The password is only ever seen here: it unlocks the account's encrypted groups.
     crate::private::password_unlock(&app, user.id, &req.password).await;
     // Every account signs in with a code from an authenticator app (like Google Authenticator).
@@ -874,66 +873,50 @@ async fn mfa_step(
 ) -> ApiResult<Response> {
     auth::https_or_home(&client)?;
     let ip_key = format!("mfa-ip:{}", client.ip);
-    app.limiter.check(&ip_key)?;
-    let (user_id, device, challenge) = {
-        let mut pending = app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(p) = pending.get_mut(&req.mfa_token) else {
-            return Err(AppError::new(
-                StatusCode::UNAUTHORIZED,
-                codes::EXPIRED,
-                "That sign-in took too long. Start again.",
-            ));
-        };
-        if now_ms() - p.created_at > 5 * 60_000 || p.attempts >= 5 {
-            pending.remove(&req.mfa_token);
-            return Err(AppError::new(
-                StatusCode::UNAUTHORIZED,
-                codes::EXPIRED,
-                "That sign-in took too long. Start again.",
-            ));
-        }
-        p.attempts += 1;
-        (p.user_id, p.device.clone(), p.webauthn_challenge.clone())
-    };
+    app.limiter.begin(&[&ip_key])?;
+    let (user_id, device, challenge) =
+        begun_sign_in(&app, &req.mfa_token).inspect_err(|_| app.limiter.undo(&[&ip_key]))?;
     // Codes guessed from many addresses still meet a limit: the account's own (not at home).
     let user_key = (!client.home).then(|| format!("mfa-user:{user_id}"));
+    let mut keys = vec![ip_key.as_str()];
     if let Some(k) = &user_key {
-        app.limiter.check(k)?;
+        let begun = app.limiter.begin(&[k]);
+        begun.inspect_err(|_| app.limiter.undo(&keys))?;
+        keys.push(k);
     }
     let code = req.code.clone().unwrap_or_default();
-    let ok = match req.method.as_str() {
-        "totp" => {
-            app.state
-                .read(move |c| {
-                    let s: Option<String> = c.query_row(
-                        "SELECT totp_secret FROM users WHERE id = ?1 AND totp_enabled = 1",
-                        [user_id],
-                        |r| r.get(0),
-                    )?;
-                    Ok(s.map(|s| mfa::check_code(user_id, &s, &code))
-                        .unwrap_or(false))
-                })
-                .await?
-        }
-        "recovery" => {
-            app.state
-                .write(move |c| mfa::use_recovery_code(c, user_id, &code))
-                .await?
-        }
-        "passkey" => {
-            let (Some(cred), Some(ch)) = (req.passkey.clone(), challenge) else {
-                return Err(AppError::bad("Passkey response missing."));
-            };
-            let (rp, origin) = rp_and_origin(&app, &headers, &client);
-            verify_passkey(&app, user_id, &cred, &ch, &origin, &rp).await
-        }
-        _ => return Err(AppError::bad("Unknown sign-in method.")),
+    let check = async {
+        Ok::<bool, AppError>(match req.method.as_str() {
+            "totp" => {
+                app.state
+                    .read(move |c| {
+                        let s: Option<String> = c.query_row(
+                            "SELECT totp_secret FROM users WHERE id = ?1 AND totp_enabled = 1",
+                            [user_id],
+                            |r| r.get(0),
+                        )?;
+                        Ok(s.map(|s| mfa::check_code(user_id, &s, &code))
+                            .unwrap_or(false))
+                    })
+                    .await?
+            }
+            "recovery" => {
+                app.state
+                    .write(move |c| mfa::use_recovery_code(c, user_id, &code))
+                    .await?
+            }
+            "passkey" => {
+                let (Some(cred), Some(ch)) = (req.passkey.clone(), challenge) else {
+                    return Err(AppError::bad("Passkey response missing."));
+                };
+                let (rp, origin) = rp_and_origin(&app, &headers, &client);
+                verify_passkey(&app, user_id, &cred, &ch, &origin, &rp).await
+            }
+            _ => return Err(AppError::bad("Unknown sign-in method.")),
+        })
     };
-    if !ok {
-        app.limiter.fail(&ip_key);
-        if let Some(k) = &user_key {
-            app.limiter.fail(k);
-        }
+    // Only a code that was looked at and is wrong counts.
+    if !check.await.inspect_err(|_| app.limiter.undo(&keys))? {
         app.audit(Some(user_id), client.ip, "mfa_failed", req.method.clone())
             .await;
         return Err(AppError::new(
@@ -946,11 +929,31 @@ async fn mfa_step(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&req.mfa_token);
-    app.limiter.ok(&ip_key);
-    if let Some(k) = &user_key {
+    for k in keys {
         app.limiter.ok(k);
     }
     finish_login(&app, user_id, device, client, &headers).await
+}
+
+/// The sign-in a second step is for (at most five tries, within five minutes of the password): its
+/// account, the phone signing in and a passkey's challenge.
+type Begun = (i64, Option<DeviceHello>, Option<Vec<u8>>);
+fn begun_sign_in(app: &App, token: &str) -> ApiResult<Begun> {
+    let late = || {
+        AppError::new(
+            StatusCode::UNAUTHORIZED,
+            codes::EXPIRED,
+            "That sign-in took too long. Start again.",
+        )
+    };
+    let mut pending = app.pending_mfa.lock().unwrap_or_else(|p| p.into_inner());
+    let p = pending.get_mut(token).ok_or_else(late)?;
+    if now_ms() - p.created_at > 5 * 60_000 || p.attempts >= 5 {
+        pending.remove(token);
+        return Err(late());
+    }
+    p.attempts += 1;
+    Ok((p.user_id, p.device.clone(), p.webauthn_challenge.clone()))
 }
 
 async fn verify_passkey(
@@ -2410,7 +2413,7 @@ async fn pair(
 ) -> ApiResult<Json<PairResponse>> {
     auth::https_or_home(&client)?;
     let key = format!("pair:{}", client.ip);
-    app.limiter.check(&key)?;
+    app.limiter.begin(&[&key])?;
     let normalized: String = req
         .code
         .chars()
@@ -2439,9 +2442,9 @@ async fn pair(
                 _ => Ok(None),
             }
         })
-        .await?;
+        .await
+        .inspect_err(|_| app.limiter.undo(&[&key]))?;
     let Some((user_id, kind)) = found else {
-        app.limiter.fail(&key);
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,
             codes::EXPIRED,

@@ -62,12 +62,10 @@ pub async fn check_password(hash: &str, pw: &str) -> bool {
 /// recovery codes): limited per account like a sign-in, so a borrowed session can't guess it.
 pub async fn confirm_password(app: &App, user: &UserRow, pw: &str) -> ApiResult<bool> {
     let key = format!("confirm:{}", user.id);
-    app.limiter.check(&key)?;
+    app.limiter.begin(&[&key])?;
     let ok = check_password(&user.password_hash, pw).await;
     if ok {
         app.limiter.ok(&key);
-    } else {
-        app.limiter.fail(&key);
     }
     Ok(ok)
 }
@@ -98,41 +96,69 @@ pub fn check_new_password(pw: &str) -> ApiResult<()> {
 // Rate limits: growing delays per key (IP or account)
 // ---------------------------------------------------------------------------
 
+/// How long a key goes without a failed try before its count starts over.
+const FORGOTTEN_MS: i64 = 3_600_000;
+
+/// One key's failed tries (when each began) and until when it waits.
+#[derive(Default)]
+struct Tries {
+    failed: Vec<i64>,
+    until: i64,
+}
+
 #[derive(Default)]
 pub struct Limiter {
-    map: Mutex<HashMap<String, (u32, i64, i64)>>, // fails, blocked_until, last_fail
+    map: Mutex<HashMap<String, Tries>>,
 }
 
 impl Limiter {
-    pub fn check(&self, key: &str) -> ApiResult<()> {
+    /// A try begins. It counts as failed for each of its keys from now on, and not only once it
+    /// turned out wrong: tries sent all at once meet the limit like tries one after the other. While
+    /// one of the keys waits it's refused, and counts for none. One that turns out right is taken
+    /// back (`undo`, `ok`).
+    pub fn begin(&self, keys: &[&str]) -> ApiResult<()> {
         let now = now_ms();
-        let m = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(&(_, until, _)) = m.get(key)
-            && until > now
-        {
-            return Err(AppError::rate_limited(((until - now) / 1000).max(1) as u64));
+        let mut m = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        for k in keys {
+            if let Some(until) = m.get(*k).map(|t| t.until).filter(|u| *u > now) {
+                return Err(AppError::rate_limited(((until - now) / 1000).max(1) as u64));
+            }
+        }
+        let lately = |t: &Tries| t.failed.last().is_some_and(|l| now - l < FORGOTTEN_MS);
+        if m.len() > 10_000 {
+            m.retain(|_, t| t.until > now || lately(t));
+        }
+        for k in keys {
+            let t = m.entry(k.to_string()).or_default();
+            if !lately(t) {
+                t.failed.clear();
+            }
+            t.failed.push(now);
+            let n = t.failed.len();
+            if n >= 5 {
+                let secs = (30u64 << (n - 5).min(5)).min(15 * 60);
+                t.until = now + secs as i64 * 1000;
+            }
         }
         Ok(())
     }
 
-    pub fn fail(&self, key: &str) {
-        let now = now_ms();
+    /// A try that began turned out right, or nothing came of it: it no longer counts, and a wait it
+    /// brought about ends. (None of its keys waited when it began, or it would have been refused.)
+    pub fn undo(&self, keys: &[&str]) {
         let mut m = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        if m.len() > 10_000 {
-            m.retain(|_, v| v.1 > now || now - v.2 < 3_600_000);
-        }
-        let e = m.entry(key.to_string()).or_insert((0, 0, now));
-        if now - e.2 > 3_600_000 {
-            e.0 = 0;
-        }
-        e.0 += 1;
-        e.2 = now;
-        if e.0 >= 5 {
-            let secs = (30u64 << (e.0 - 5).min(5)).min(15 * 60);
-            e.1 = now + secs as i64 * 1000;
+        for k in keys {
+            if let Some(t) = m.get_mut(*k) {
+                t.failed.pop();
+                t.until = 0;
+                if t.failed.is_empty() {
+                    m.remove(*k);
+                }
+            }
         }
     }
 
+    /// Forgets a key's failed tries.
     pub fn ok(&self, key: &str) {
         self.map
             .lock()
@@ -767,13 +793,90 @@ mod tests {
     #[test]
     fn limiter_blocks_after_five_failures() {
         let l = Limiter::default();
-        for _ in 0..4 {
-            l.fail("ip:1");
-            assert!(l.check("ip:1").is_ok());
+        for _ in 0..5 {
+            assert!(l.begin(&["ip:1"]).is_ok());
         }
-        l.fail("ip:1");
-        assert!(l.check("ip:1").is_err());
+        let e = l.begin(&["ip:1"]).unwrap_err();
+        assert_eq!(e.code, cf_proto::codes::RATE_LIMITED);
+        assert!(e.message.contains("30 seconds") || e.message.contains("29 seconds"));
+        assert!(l.begin(&["ip:2"]).is_ok(), "another key has its own count");
         l.ok("ip:1");
-        assert!(l.check("ip:1").is_ok());
+        assert!(l.begin(&["ip:1"]).is_ok());
+    }
+
+    /// Sixty guesses at the same moment: the same five get through as one after the other.
+    #[test]
+    fn tries_sent_at_once_meet_the_limit() {
+        let l = Limiter::default();
+        let go = std::sync::Barrier::new(60);
+        let through = std::thread::scope(|s| {
+            let try_one = || {
+                go.wait();
+                l.begin(&["ip", "link"]).is_ok()
+            };
+            let all: Vec<_> = (0..60).map(|_| s.spawn(try_one)).collect();
+            let through = all.into_iter().map(|t| t.join().unwrap());
+            through.filter(|ok| *ok).count()
+        });
+        assert_eq!(through, 5);
+    }
+
+    #[test]
+    fn a_right_try_is_taken_back() {
+        let l = Limiter::default();
+        for _ in 0..4 {
+            l.begin(&["ip"]).unwrap();
+        }
+        // The fifth is right. While it's looked at everyone waits; then it's as if it never was.
+        for _ in 0..3 {
+            l.begin(&["ip", "user"]).unwrap();
+            assert!(l.begin(&["ip"]).is_err());
+            l.undo(&["ip", "user"]);
+        }
+        // The next wrong one is the fifth, and has the first wait.
+        l.begin(&["ip"]).unwrap();
+        assert!(l.begin(&["ip"]).unwrap_err().message.contains("seconds"));
+        // Refused for one key, it counts for none of them.
+        for _ in 0..9 {
+            assert!(l.begin(&["user", "ip"]).is_err());
+        }
+        for _ in 0..5 {
+            l.begin(&["user"]).unwrap();
+        }
+        assert!(l.begin(&["user"]).is_err());
+    }
+
+    /// Later failures wait longer, up to a quarter of an hour, and an hour without any starts over.
+    #[test]
+    fn waits_grow_and_are_forgotten() {
+        let l = Limiter::default();
+        // As if every try so far had begun `ms` earlier.
+        let later = |ms: i64| {
+            for t in l.map.lock().unwrap().values_mut() {
+                t.until -= ms;
+                t.failed.iter_mut().for_each(|f| *f -= ms);
+            }
+        };
+        let wait = |l: &Limiter| {
+            let m = l.map.lock().unwrap();
+            (m["ip"].until - now_ms() + 500) / 1000
+        };
+        for _ in 0..5 {
+            l.begin(&["ip"]).unwrap();
+        }
+        for secs in [30, 60, 120, 240, 480, 900, 900] {
+            assert_eq!(wait(&l), secs);
+            later(secs * 1000 + 1000);
+            // A right one in between changes nothing about the next wrong one's wait.
+            l.begin(&["ip"]).unwrap();
+            l.undo(&["ip"]);
+            l.begin(&["ip"]).unwrap();
+        }
+        later(FORGOTTEN_MS + 1000);
+        for _ in 0..4 {
+            l.begin(&["ip"]).unwrap();
+        }
+        l.begin(&["ip"]).unwrap();
+        assert_eq!(wait(&l), 30);
     }
 }
