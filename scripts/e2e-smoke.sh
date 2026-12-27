@@ -158,7 +158,13 @@ curl -sf "$S/s/$PTOK" | has 'type="password"' || fail "password page"
 [[ $(curl -s -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 404 ]] || fail "locked zip must not download"
 curl -s -c "$WORK/share-cookie.txt" -o /dev/null --data-urlencode "password=open sesame" "$S/s/$PTOK/unlock"
 [[ $(curl -s -b "$WORK/share-cookie.txt" -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 200 ]] || fail "unlocked zip"
-pass "password-protected share"
+PSID=$(curl -sf "${C[@]}" "$S/api/v1/shares" | J "print([s['id'] for s in d if s['token']=='$PTOK'][0])" | tr -d '\r')
+curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/shares/$PSID" -d '{"password":"open says me"}' >/dev/null || fail "change a link's password"
+curl -s -b "$WORK/share-cookie.txt" "$S/s/$PTOK" | has 'type="password"' || fail "a link's new password must lock out whoever had the old one"
+[[ $(curl -s -b "$WORK/share-cookie.txt" -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 404 ]] || fail "nor download with the old one"
+curl -s -c "$WORK/share-cookie.txt" -o /dev/null --data-urlencode "password=open says me" "$S/s/$PTOK/unlock"
+[[ $(curl -s -b "$WORK/share-cookie.txt" -o /dev/null -w "%{http_code}" "$S/s/$PTOK/zip") == 200 ]] || fail "the new password opens it"
+pass "password-protected share; a new password locks out whoever had the old one"
 
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["2025/IMG_20250608_110100.jpg"]}' >/dev/null
 [[ ! -f "$WORK/lib/Media/2025/IMG_20250608_110100.jpg" ]] || fail "delete"

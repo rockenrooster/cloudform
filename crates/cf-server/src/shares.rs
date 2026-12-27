@@ -687,8 +687,10 @@ fn unlock_cookie_name(s: &Share) -> String {
     format!("cf_share_{}", s.id)
 }
 
+/// Signed over the password as it is now, too: a new one locks out whoever had the old one.
 fn unlock_value(app: &App, s: &Share, exp: i64) -> String {
-    let mac = blake3::keyed_hash(&app.secret, format!("share:{}:{exp}", s.id).as_bytes());
+    let pw = s.password_hash.as_deref().unwrap_or_default();
+    let mac = blake3::keyed_hash(&app.secret, format!("share:{}:{exp}:{pw}", s.id).as_bytes());
     format!(
         "{exp}.{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.as_bytes())
@@ -2239,6 +2241,62 @@ mod tests {
             let s = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
             assert_eq!(s.0.title, title);
         }
+    }
+
+    /// Someone who opened a link with its password is out again once it has another one.
+    #[tokio::test]
+    async fn a_new_password_locks_out_whoever_had_the_old_one() {
+        let e = crate::ingest::props::env().await;
+        std::fs::write(e.lib.path.join("notes.txt"), b"notes").unwrap();
+        let req = ShareCreate {
+            target: ShareTarget::File {
+                library_id: e.lib.id,
+                path: "notes.txt".into(),
+            },
+            note: None,
+            max_bytes: None,
+            per_person: false,
+            title: None,
+            password: Some("first".into()),
+            expires_at: None,
+            allow_download: true,
+            show_location: false,
+            allow_upload: false,
+        };
+        let (app, me) = (State(e.app.clone()), e.caller.clone());
+        let s = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
+        // Enters a password; the cookie that opens the link from then on.
+        let enter = async |password: &str| {
+            let r = unlock(
+                State(e.app.clone()),
+                ClientInfo(e.caller.client),
+                Path(s.token.clone()),
+                HeaderMap::new(),
+                Form(UnlockForm {
+                    password: password.into(),
+                }),
+            );
+            let r = r.await.unwrap();
+            let cookie = r.headers().get(header::SET_COOKIE)?.to_str().unwrap();
+            let kept = cookie.split(';').next().unwrap().parse().unwrap();
+            Some(HeaderMap::from_iter([(header::COOKIE, kept)]))
+        };
+        let opens = async |cookie: &HeaderMap| {
+            let gate = gate(&e.app, &s.token, cookie).await.unwrap();
+            matches!(gate, Gate::Open(..))
+        };
+        let had = enter("first").await.unwrap();
+        assert!(opens(&had).await && !opens(&HeaderMap::new()).await);
+        let new = SharePatch {
+            password: Some("second".into()),
+            ..Default::default()
+        };
+        let (app, me) = (State(e.app.clone()), e.caller.clone());
+        let r = update(app, me, HeaderMap::new(), Path(s.id), Json(new)).await;
+        assert!(r.is_ok());
+        assert!(!opens(&had).await, "the old password still opens it");
+        assert!(enter("first").await.is_none());
+        assert!(opens(&enter("second").await.unwrap()).await);
     }
 
     /// What's in a zip has the date its file has, by this PC's clock, unless a zip can't hold it.
