@@ -43,7 +43,7 @@
 					class="input pl-11"
 					type="search"
 					bind:value={q}
-					placeholder="File or folder name, like IMG_2024 or Beach trip"
+					placeholder="Names, folders or dates, like Beach trip 2024 or July 2023"
 					aria-label="Search"
 					autofocus={!data.results}
 				/>
@@ -80,10 +80,10 @@
 	<EmptyState
 		icon="search"
 		title="Find any photo"
-		body="Type part of a file or folder name, pick dates, or both. Searching covers every library folder you can see."
+		body="Type part of a file or folder name, a date like 2024, 2024-07 or July 2024, or several words in any order. Searching covers every library folder you can see."
 	/>
 {:else if !r.items.length && !r.dirs.length}
-	<EmptyState icon="search" title="No matches" body="Try fewer letters, another spelling, or a wider date range." />
+	<EmptyState icon="search" title="No matches" body="Every word has to fit. Try fewer words, another spelling or a wider date range. Dates work too: 2024, 2024-07 or July 2024." />
 {:else}
 	<div class="px-0.5 pt-2 sm:px-3">
 		{#if r.dirs.length}

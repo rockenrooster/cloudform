@@ -775,18 +775,32 @@ on('GET', `${A}/items/([^/]+)`, ({ u, m }) => {
 		album_ids: [...curated.filter((a) => a.uids.includes(it.uid)).map((a) => `c${a.id}`), ...folderAlbums(u).filter((a) => a._items.includes(it)).map((a) => a.id)]
 	};
 });
+// Every word, in any order: in the path, or a date the photo was taken on (a month's name needs a year beside it).
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const monthNamed = (w) => MONTHS.findIndex((m) => w === m || w === m.slice(0, 3)) + 1;
+function searchTerms(words) {
+	const year = words.some(monthNamed) && words.find((w) => /^\d{4}$/.test(w));
+	const isDate = (w) => /^\d{4}(-\d\d){0,2}$/.test(w);
+	return words
+		.filter((w) => w !== year)
+		.map((w) => (year && monthNamed(w) ? { words: [w, year], date: `${year}-${String(monthNamed(w)).padStart(2, '0')}` } : { words: [w], date: isDate(w) ? w : null }));
+}
 on('GET', `${A}/search`, ({ u, url }) => {
 	need(u);
-	const q = (url.searchParams.get('q') ?? '').toLowerCase();
+	const words = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 10);
+	const terms = searchTerms(words);
+	const has = (text) => (w) => text.toLowerCase().includes(w);
+	const localDay = (it) => new Date(it.taken_at + (it.tz ?? 0) * 60e3).toISOString().slice(0, 10);
+	const fits = (it) => terms.every((t) => t.words.every(has(it.path)) || (t.date && `${localDay(it)}-`.startsWith(`${t.date}-`)));
 	const from = Number(url.searchParams.get('from')) || -Infinity;
 	const to = Number(url.searchParams.get('to')) || Infinity;
 	const kind = url.searchParams.get('kind');
 	const limit = Number(url.searchParams.get('limit')) || 500;
-	const hits = visible(u).filter((it) => (!q || it.path.toLowerCase().includes(q)) && it.taken_at >= from && it.taken_at <= to && (!kind || it.kind === kind));
+	const hits = visible(u).filter((it) => fits(it) && it.taken_at >= from && it.taken_at <= to && (!kind || it.kind === kind));
 	const dirsHit = new Map();
-	if (q) for (const it of visible(u)) {
+	if (words.length) for (const it of visible(u)) {
 		const d = dirOf(it.path);
-		if (d.toLowerCase().includes(q)) dirsHit.set(`${it.library_id}:${d}`, { library_id: it.library_id, dir: d, count: (dirsHit.get(`${it.library_id}:${d}`)?.count ?? 0) + 1 });
+		if (words.every(has(d))) dirsHit.set(`${it.library_id}:${d}`, { library_id: it.library_id, dir: d, count: (dirsHit.get(`${it.library_id}:${d}`)?.count ?? 0) + 1 });
 	}
 	return { items: hits.sort(byNewest).slice(0, limit).map(pub), dirs: [...dirsHit.values()].slice(0, 20) };
 });

@@ -63,6 +63,17 @@ N=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] fo
 [[ "$N" == "15" ]] || fail "timeline count $N"
 pass "timeline lists 15 items"
 
+# A date finds what was taken then, whatever the names say (these photos' names are a year off).
+FOUND() { # the photos a search finds | its folders
+  curl -sf -G "${C[@]}" "$S/api/v1/search" --data-urlencode "q=$1" \
+    | J "print(' '.join(sorted(i['path'] for i in d['items'])) + ' | ' + ' '.join(x['dir'] for x in d['dirs']))" | tr -d '\r'
+}
+for _ in $(seq 1 20); do [[ $(FOUND 2023-07) == " | " ]] || break; sleep 0.5; done
+for q in 2023-07 2023-07-16 "July 2023" "2023 jul" "img 2023-07"; do
+  [[ $(FOUND "$q") == "2023/IMG_20240716_160600.jpg | " ]] || fail "searching for \"$q\": $(FOUND "$q")"
+done
+[[ $(FOUND "2023-07-15") == " | " && $(FOUND july) == " | " ]] || fail "another day, and a month's name without a year, find nothing"
+
 UIDS=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print(json.dumps([i['uid'] for i in d['items'] if i['kind']=='image'][:2]))")
 V=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['kind']=='video'][0])")
 [[ $(curl -s "${C[@]}" -o /dev/null -w "%{http_code}" "$S/api/v1/media/$V/thumb") == 200 ]] || fail "video poster"
@@ -75,6 +86,11 @@ FA=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"
 sleep 2
 CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Picks'][0])")
 [[ "$CNT" == "2" ]] || fail "curated album lost items after the move ($CNT)"
+for q in "Ski Trip 2026" "trip 2026 SKI"; do
+  [[ $(FOUND "$q") == "2026/Ski Trip/"*" 2026/Ski Trip/"*" | 2026/Ski Trip" ]] || fail "searching for \"$q\": $(FOUND "$q")"
+done
+[[ $(FOUND "Ski Trip 2025") == " | " ]] || fail "every word of a search has to fit: $(FOUND "Ski Trip 2025")"
+pass "search: dates, and words in any order"
 pass "folder album moved files; curated album kept them"
 ENC=$(python -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FA")
 curl -sf "${C[@]}" -X DELETE "$S/api/v1/albums/$ENC" >/dev/null

@@ -9,7 +9,8 @@ use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use cf_proto::*;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::types::Value;
+use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
 use serde::Deserialize;
 
 use crate::app::App;
@@ -450,12 +451,136 @@ struct SearchQ {
     limit: Option<u32>,
 }
 
+/// The most words of a search that count.
+const SEARCH_WORDS: usize = 10;
+
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// The month (1 to 12) an English name says, whole or its first three letters, in any case.
+fn month_named(w: &str) -> Option<usize> {
+    let w = w.to_ascii_lowercase();
+    let at = MONTHS.iter().position(|m| w == *m || w == m[..3])?;
+    Some(at + 1)
+}
+
+/// When a photo was taken, in its own local time: from one month to another (`YYYY-MM`), and the
+/// day (its first ms) when it's about one.
+struct Taken {
+    first: String,
+    last: String,
+    day: Option<i64>,
+}
+
+/// The date a word is, if it is one: `2024`, `2024-07` or `2024-07-15`.
+fn date_word(w: &str) -> Option<Taken> {
+    let shape: String = w
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '9' } else { c })
+        .collect();
+    let (first, last, day) = match shape.as_str() {
+        "9999" => (format!("{w}-01"), format!("{w}-12"), None),
+        "9999-99" => (w.into(), w.into(), None),
+        "9999-99-99" => {
+            let day = chrono::NaiveDate::parse_from_str(w, "%Y-%m-%d").ok()?;
+            let start = day.and_time(chrono::NaiveTime::MIN).and_utc();
+            let month = w[..7].to_string();
+            (month.clone(), month, Some(start.timestamp_millis()))
+        }
+        _ => return None,
+    };
+    Some(Taken { first, last, day })
+}
+
+/// One thing a search asks of a photo: all these words in its path, or that it was taken then.
+struct Term<'a> {
+    words: Vec<&'a str>,
+    taken: Option<Taken>,
+}
+
+/// What the words of a search ask for: each word one thing, but a month's name and the year beside
+/// it are one together. Without a year a month's name is only a name: `may` isn't every May.
+fn terms<'a>(words: &[&'a str]) -> Vec<Term<'a>> {
+    let months = words.iter().any(|w| month_named(w).is_some());
+    let is_year = |w: &&str| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit());
+    let year = words.iter().copied().find(is_year).filter(|_| months);
+    let mut out = vec![];
+    for &w in words {
+        let (words, taken) = match (year, month_named(w)) {
+            (Some(y), Some(m)) => (vec![w, y], date_word(&format!("{y}-{m:02}"))),
+            (Some(y), None) if y == w => continue,
+            _ => (vec![w], date_word(w)),
+        };
+        out.push(Term { words, taken });
+    }
+    out
+}
+
+/// A `LIKE` pattern (with `\` as its escape) for `w` anywhere in a name, as it was typed.
+fn anywhere(w: &str) -> String {
+    let w = w
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{w}%")
+}
+
+/// SQL condition: the photo `i` is in `libs`, and every word of the search fits it. What it compares
+/// with goes to `args` (the first of them is `?2`).
+fn fits(words: &[&str], libs: &str, args: &mut Vec<Value>) -> String {
+    if words.is_empty() {
+        return format!("i.library_id IN ({libs})");
+    }
+    let mut bind = |v: Value| {
+        args.push(v);
+        format!("?{}", args.len() + 1)
+    };
+    // The names are looked through once, in the index of paths, which is a fraction of the table.
+    // What was taken in some months comes from the index of those.
+    let mut sql = format!("p.library_id IN ({libs})");
+    for t in terms(words) {
+        let named: Vec<String> = t
+            .words
+            .iter()
+            .map(|w| format!("p.path LIKE {} ESCAPE '\\'", bind(anywhere(w).into())))
+            .collect();
+        let mut fit = format!("({})", named.join(" AND "));
+        if let Some(Taken { first, last, day }) = t.taken {
+            let mut then = format!(
+                "t.library_id IN ({libs}) AND t.month BETWEEN {} AND {}",
+                bind(first.into()),
+                bind(last.into())
+            );
+            if let Some(d) = day {
+                let d = bind(d.into());
+                then += &format!(
+                    " AND t.taken_at + COALESCE(t.tz, 0) * 60000 BETWEEN {d} AND {d} + 86399999"
+                );
+            }
+            fit += &format!(" OR p.rowid IN (SELECT t.rowid FROM items t WHERE {then})");
+        }
+        sql += &format!(" AND ({fit})");
+    }
+    format!("i.rowid IN (SELECT p.rowid FROM items p WHERE {sql})")
+}
+
 async fn search(
     State(app): S,
     caller: Caller,
     Query(q): Query<SearchQ>,
 ) -> ApiResult<Json<SearchResults>> {
-    let term = q.q.trim().to_string();
     let limit = q.limit.unwrap_or(500).min(2000) as i64;
     let (uid, libs) = (caller.user.id, caller.lib_sql());
     let kind = match q.kind.as_deref() {
@@ -467,26 +592,40 @@ async fn search(
     let res = app
         .cache
         .read(move |c| {
-            let like = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            // The names are looked through in the index of paths, which is a fraction of the table.
-            let named = if term.is_empty() {
-                format!("i.library_id IN ({libs}) AND ?2 = '%%'")
-            } else {
-                format!("i.rowid IN (SELECT rowid FROM items WHERE library_id IN ({libs}) AND path LIKE ?2 ESCAPE '\\')")
-            };
+            let words: Vec<&str> = q.q.split_whitespace().take(SEARCH_WORDS).collect();
+            let mut args: Vec<Value> = vec![from.into(), to.into()];
+            let fits = fits(&words, &libs, &mut args);
+            let args: Vec<&dyn ToSql> = args.iter().map(|a| a as &dyn ToSql).collect();
             let items = cache::query(
                 c,
                 uid,
-                &format!("{named} AND i.taken_at >= ?3 AND i.taken_at <= ?4{kind}"),
-                &[&like, &from, &to],
+                &format!("{fits} AND i.taken_at >= ?2 AND i.taken_at <= ?3{kind}"),
+                &args,
                 &format!("ORDER BY i.taken_at DESC LIMIT {limit}"),
             )?;
+            if words.is_empty() {
+                return Ok(SearchResults {
+                    items,
+                    dirs: vec![],
+                });
+            }
+            // Folders go by their names alone.
+            let named: Vec<String> = (1..=words.len())
+                .map(|n| format!("dir LIKE ?{n} ESCAPE '\\'"))
+                .collect();
             let mut st = c.prepare(&format!(
-                "SELECT library_id, dir, COUNT(*) FROM items WHERE library_id IN ({libs}) AND ?1 != '%%' AND dir LIKE ?1 ESCAPE '\\'
-                 GROUP BY library_id, dir ORDER BY COUNT(*) DESC LIMIT 50"
+                "SELECT library_id, dir, COUNT(*) FROM items WHERE library_id IN ({libs}) AND {}
+                 GROUP BY library_id, dir ORDER BY COUNT(*) DESC LIMIT 50",
+                named.join(" AND ")
             ))?;
             let dirs = st
-                .query_map([&like], |r| Ok(SearchDir { library_id: r.get(0)?, dir: r.get(1)?, count: r.get::<_, i64>(2)? as u64 }))?
+                .query_map(params_from_iter(words.iter().map(|w| anywhere(w))), |r| {
+                    Ok(SearchDir {
+                        library_id: r.get(0)?,
+                        dir: r.get(1)?,
+                        count: r.get::<_, i64>(2)? as u64,
+                    })
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(SearchResults { items, dirs })
         })
@@ -790,7 +929,8 @@ mod tests {
             .0
     }
 
-    /// Searching finds names and folders in the libraries the caller sees, and `%` and `_` as they are.
+    /// Searching finds names and folders in the libraries the caller sees, and `%` and `_` as they
+    /// are; every word counts, in any order, and dates are the photo's own, where it was taken.
     #[tokio::test]
     async fn search_finds_names_folders_and_dates() {
         let e = crate::ingest::props::env().await;
@@ -798,13 +938,33 @@ mod tests {
             "2024/Lake trip/IMG_20240601_120000.jpg",
             "2025/IMG_20250601_120000.jpg",
             "2025/100%.jpg",
+            "Phone/evening.jpg",
+            "Phone/May and Tom.jpg",
         ] {
             let p = e.lib.path.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, f).unwrap();
             scanner::index_one(&e.app, &e.lib, f, None).await.unwrap();
         }
-        let find = async |caller: &Caller, q: &str, from: Option<i64>| -> Vec<String> {
+        // Half past eleven at night in New York, already the next day (and month) in UTC.
+        for (name, day) in [
+            ("evening.jpg", "2024-07-31T23:30:00-04:00"),
+            ("May and Tom.jpg", "2023-02-03T12:00:00-04:00"),
+        ] {
+            let t = chrono::DateTime::parse_from_rfc3339(day).unwrap();
+            let t = t.timestamp_millis();
+            e.app
+                .cache
+                .write(move |c| {
+                    Ok(c.execute(
+                        "UPDATE items SET taken_at = ?2, tz = -240, month = ?3 WHERE name = ?1",
+                        params![name, t, scanner::month_key(t, -240)],
+                    )?)
+                })
+                .await
+                .unwrap();
+        }
+        let search_as = async |caller: &Caller, q: &str, from: Option<i64>| -> SearchResults {
             let q = SearchQ {
                 q: q.into(),
                 from,
@@ -813,7 +973,11 @@ mod tests {
                 limit: None,
             };
             let r = search(State(e.app.clone()), caller.clone(), Query(q)).await;
-            let mut found: Vec<_> = r.unwrap().0.items.into_iter().map(|i| i.path).collect();
+            r.unwrap().0
+        };
+        let find = async |caller: &Caller, q: &str, from: Option<i64>| -> Vec<String> {
+            let items = search_as(caller, q, from).await.items;
+            let mut found: Vec<_> = items.into_iter().map(|i| i.path).collect();
             found.sort();
             found
         };
@@ -824,7 +988,9 @@ mod tests {
             ["2025/IMG_20250601_120000.jpg"]
         );
         assert_eq!(find(me, "0%", None).await, ["2025/100%.jpg"]);
-        assert_eq!(find(me, "", None).await.len(), 3);
+        assert!(find(me, "i_g", None).await.is_empty());
+        assert_eq!(find(me, "", None).await.len(), 5);
+        assert_eq!(find(me, "  ", None).await.len(), 5);
         let y2025 = Some(1_735_689_600_000);
         assert_eq!(
             find(me, "img", y2025).await,
@@ -834,7 +1000,57 @@ mod tests {
             libs: vec![],
             ..e.caller.clone()
         };
-        assert!(find(&stranger, "img", None).await.is_empty());
+        for q in ["img", "2024", "2024-07-31", "july 2024"] {
+            assert!(find(&stranger, q, None).await.is_empty(), "{q}");
+        }
+
+        // Every word, in any order.
+        let lake = "2024/Lake trip/IMG_20240601_120000.jpg";
+        for q in [
+            "Lake trip 2024",
+            "2024 lake",
+            "trip  LAKE",
+            "june lake 2024",
+        ] {
+            assert_eq!(find(me, q, None).await, [lake], "{q}");
+        }
+        assert!(find(me, "lake 2025", None).await.is_empty());
+        // When it was taken, by the clock there. Its path says nothing of the kind.
+        let evening = "Phone/evening.jpg";
+        for q in [
+            "2024-07",
+            "2024-07-31",
+            "July 2024",
+            "2024 jul",
+            "phone 2024",
+        ] {
+            assert_eq!(find(me, q, None).await, [evening], "{q}");
+        }
+        for q in [
+            "2024-08",
+            "2024-08-01",
+            "2024-07-30",
+            "2024-07-32",
+            "aug 2024",
+        ] {
+            assert!(find(me, q, None).await.is_empty(), "{q}");
+        }
+        assert_eq!(find(me, "2024", None).await, [lake, evening]);
+        // A month's name is one only with a year; without, it's a name like any other.
+        let may = "Phone/May and Tom.jpg";
+        assert_eq!(find(me, "may", None).await, [may]);
+        assert_eq!(find(me, "February 2023", None).await, [may]);
+        assert!(find(me, "february", None).await.is_empty());
+
+        // Folders by their names alone.
+        let dirs = async |q: &str| -> Vec<String> {
+            let dirs = search_as(me, q, None).await.dirs;
+            dirs.into_iter().map(|d| d.dir).collect()
+        };
+        assert_eq!(dirs("trip 2024 lake").await, ["2024/Lake trip"]);
+        for q in ["", "2024-07", "phone 2024", "lake 2025"] {
+            assert!(dirs(q).await.is_empty(), "{q}");
+        }
     }
 
     /// A file seen again unchanged uses up numbers but saves none, and a restart counts on from
