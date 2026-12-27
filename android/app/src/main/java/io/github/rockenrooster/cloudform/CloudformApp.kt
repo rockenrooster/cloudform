@@ -59,8 +59,8 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
             override fun onAvailable(network: Network) = graph.core.networkChanged()
             override fun onLost(network: Network) = graph.core.networkChanged()
         })
-        // Files left going up when the app last stopped carry on.
-        if (graph.session.isPaired) FileUploads.start(this)
+        // Files left going up when the app last stopped carry on. Not on this thread: the list may be long.
+        if (graph.session.isPaired) graph.scope.launch(Dispatchers.IO) { FileUploads.start(this@CloudformApp) }
         // Copies of PC files opened or sent to other apps: kept a day, then cleared.
         graph.scope.launch(Dispatchers.IO) {
             val day = System.currentTimeMillis() - 24 * 3600 * 1000L

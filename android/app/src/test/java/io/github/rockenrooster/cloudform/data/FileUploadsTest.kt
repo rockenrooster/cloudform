@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * What the upload list knows of a kept-backed-up folder's files: which still have to go, which went,
@@ -63,5 +67,29 @@ class FileUploadsTest {
         val f = FileUploads.folderFiles(listOf(item("a", State.Done), item("a", State.Queued, stamp = "11:200")), "tree", 1, "Docs")
         assertEquals(setOf("a"), f.waiting)
         assertEquals(setOf(FileUploads.Went("a", "10:100", 1, "Docs")), f.sent)
+    }
+
+    @Test
+    fun theListIsReadOnceAndNobodyGoesOnWithoutIt() {
+        val once = Once()
+        val reads = AtomicInteger()
+        var list = emptyList<String>()
+        val seen = ConcurrentLinkedQueue<List<String>>()
+        val go = CountDownLatch(1)
+        val all = List(8) {
+            thread {
+                go.await()
+                once.run {
+                    reads.incrementAndGet()
+                    Thread.sleep(50)
+                    list = listOf("a", "b")
+                }
+                seen += list
+            }
+        }
+        go.countDown()
+        all.forEach { it.join() }
+        assertEquals(1, reads.get())
+        assertEquals(List(8) { listOf("a", "b") }, seen.toList())
     }
 }

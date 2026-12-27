@@ -41,6 +41,20 @@ import java.io.InputStream
 import io.github.rockenrooster.cloudform.text.plural
 import io.github.rockenrooster.cloudform.core.FfiException
 
+/** Something to be done once, however many ask for it at the same time: they all wait until it's done. */
+internal class Once {
+    @Volatile private var done = false
+
+    fun run(work: () -> Unit) {
+        if (done) return
+        synchronized(this) {
+            if (done) return
+            work()
+            done = true
+        }
+    }
+}
+
 /**
  * Files going up to the PC from this phone: picked in Files, or shared to CloudForm from another app.
  * Kept on disk so they carry on after the app closes, and each one resumes where the PC says it got to.
@@ -93,7 +107,8 @@ object FileUploads {
     val items: StateFlow<List<Item>> = _items
     private val lock = Mutex()
     private var runner: Job? = null
-    private var loaded = false
+    private val loaded = Once()
+    private val saving = Any()
 
     private fun file(ctx: Context) = File(ctx.filesDir, "file-uploads.json")
 
@@ -116,9 +131,8 @@ object FileUploads {
         }
     }.getOrNull()?.takeIf { it > 0 }
 
-    fun load(ctx: Context) {
-        if (loaded) return
-        loaded = true
+    /** Reads the list, the first time anyone asks for it; whoever asks meanwhile waits for it. */
+    fun load(ctx: Context) = loaded.run {
         _items.value = runCatching {
             val a = JSONArray(file(ctx).readText())
             (0 until a.length()).map { i ->
@@ -141,7 +155,7 @@ object FileUploads {
 
     private var savedAt = 0L
 
-    private fun save(ctx: Context) {
+    private fun save(ctx: Context) = synchronized(saving) { // so an older list never lands on a newer one
         savedAt = SystemClock.elapsedRealtime()
         val a = JSONArray()
         _items.value.forEach {
@@ -151,6 +165,7 @@ object FileUploads {
             a.put(o)
         }
         runCatching { file(ctx).writeAtomically(a.toString()) }
+        Unit
     }
 
     /**

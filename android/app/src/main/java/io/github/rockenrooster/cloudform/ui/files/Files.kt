@@ -199,7 +199,7 @@ private fun CloudSide() {
     var reload by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     val uploads by FileUploads.items.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { FileUploads.load(ctx) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { FileUploads.load(ctx) } }
     val libraries by produceState<List<MediaLibrary>?>(null, reload) {
         if (reload > 0) {
             try {
@@ -319,7 +319,7 @@ fun UploadsScreen() {
     val snack = LocalSnack.current
     val ctx = LocalContext.current
     val nav = LocalNav.current
-    LaunchedEffect(Unit) { FileUploads.load(ctx) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { FileUploads.load(ctx) } }
     val items by FileUploads.items.collectAsStateWithLifecycle()
     val bar = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
