@@ -10,7 +10,7 @@
 	import type PhotoSwipe from 'photoswipe';
 	import type { SlideData } from 'photoswipe';
 	import { api, originalUrl, previewSize, previewUrl, thumbUrl } from '#lib/api.ts';
-	import { canRotate, rotate, setFavorite } from '#lib/actions.ts';
+	import { canRotate, isWritable, rotate, setFavorite, trashItems } from '#lib/actions.ts';
 	import { basename, dirname, encPath, fmtBytes, fmtDate, fmtDuration, fmtTz, plural } from '#lib/format.ts';
 	import { isFav, latest, report } from '#lib/state.svelte.ts';
 	import type { AlbumSummary, ItemDetail, ItemSummary } from '#lib/types.ts';
@@ -239,6 +239,21 @@
 		goto(href, { replace: true });
 	}
 
+	/** Moves what's shown to the Trash, once that's confirmed, and goes back to the grid. */
+	async function trash() {
+		if (!current) return;
+		await trashItems([current], async (went) => {
+			const p = pswp;
+			if (!went.length || !p) return;
+			// Its place in the grid is about to be another photo's: it fades instead of flying there.
+			if (p.options.showHideAnimationType === 'zoom') p.options.showHideAnimationType = 'fade';
+			// Closing takes a step back in the history, and a page that's read again before that step is over stays as it was.
+			const back = pushed && new Promise((over) => addEventListener('popstate', over, { once: true }));
+			p.close();
+			await back;
+		});
+	}
+
 	function original() {
 		if (!current || !pswp) return;
 		originals = new Set([...originals, current.uid]);
@@ -363,6 +378,12 @@
 			<button type="button" class="icon-btn" aria-label="Details" title="Details (I)" aria-pressed={info} onclick={toggleInfo}>
 				<Icon name="info" />
 			</button>
+			{#if isWritable(current.library_id)}
+				<span class="mx-1 h-6 w-px shrink-0 bg-white/40" aria-hidden="true"></span>
+				<button type="button" class="icon-btn" aria-label="Move to Trash" title="Move to Trash" onclick={trash}>
+					<Icon name="trash" />
+				</button>
+			{/if}
 		</div>
 
 		{#if info}
