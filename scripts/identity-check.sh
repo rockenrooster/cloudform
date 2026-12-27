@@ -55,7 +55,7 @@ check() {
   local in_album hearts shared
   in_album=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Keep'][0])")
   hearts=$(curl -sf "${C[@]}" "$S/api/v1/favorites" | J "print(len(d['items']))")
-  shared=$(curl -sf "$S/s/$TOKEN" | python -c "import sys; print(sys.stdin.read().count('\"uid\"'))")
+  shared=$(curl -sf "$S/s/$TOKEN" | python -c "import sys; print(sys.stdin.read().count('$CC'))") # the very photo
   [[ "$in_album" == 1 && "$hearts" == 1 && "$shared" -ge 1 ]] || fail "$what: album $in_album, hearts $hearts, shared $shared"
   pass "$what: album, heart and share link keep their photos"
 }
