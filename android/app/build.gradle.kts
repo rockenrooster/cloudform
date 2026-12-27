@@ -121,12 +121,17 @@ abstract class CargoTask @Inject constructor(private val exec: ExecOperations) :
 val ndkHome: Provider<String> = providers.environmentVariable("ANDROID_NDK_HOME")
     .orElse(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
 
+// Where cargo builds: beside the sources, or where CARGO_TARGET_DIR says. The phone's library has a folder of
+// its own in there: with other settings than the PC's build, each would have the other build it all again.
+val rustTarget: Provider<String> = providers.environmentVariable("CARGO_TARGET_DIR")
+    .orElse(repoDir.dir("target").asFile.absolutePath)
+
 val rustAndroid = tasks.register<CargoTask>("rustAndroid") {
     description = "Builds libcf_ffi.so for arm64-v8a and x86_64 with cargo-ndk."
     enabled = !skipRust
     repo.set(repoDir)
     env.put("ANDROID_NDK_HOME", ndkHome)
-    env.put("CARGO_TARGET_DIR", repoDir.dir("target/android").asFile.absolutePath)
+    env.put("CARGO_TARGET_DIR", rustTarget.map { "$it/android" })
     commands.add(
         listOf(
             "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "--platform", "$minSdkVersion",
@@ -149,14 +154,15 @@ val uniffiBindings = tasks.register<CargoTask>("uniffiBindings") {
     enabled = !skipRust
     repo.set(repoDir)
     outputDir.set(bindingsDir)
+    env.put("CARGO_TARGET_DIR", rustTarget)
     commands.add(listOf("cargo", "build", "-p", "cf-ffi"))
     val config = layout.projectDirectory.file("uniffi.toml").asFile.absolutePath
     commands.add(
-        bindingsDir.map {
+        bindingsDir.zip(rustTarget) { out, target ->
             listOf(
                 "cargo", "run", "-p", "cf-ffi", "--features", "cli", "--bin", "uniffi-bindgen", "--",
-                "generate", "--library", "target/debug/$hostLib", "--language", "kotlin",
-                "--out-dir", it.asFile.absolutePath, "--no-format", "--config", config,
+                "generate", "--library", "$target/debug/$hostLib", "--language", "kotlin",
+                "--out-dir", out.asFile.absolutePath, "--no-format", "--config", config,
             )
         },
     )
