@@ -22,8 +22,13 @@ start() {
   for _ in $(seq 1 40); do curl -sf "$S/health" >/dev/null && return 0; sleep 0.25; done
   fail "server didn't start"
 }
+# Waits until a check holds, for 30 seconds at most; what comes after it says what's wrong if it never does.
+until_ok() { for _ in $(seq 1 150); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 0; }
 stop() { kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true; }
 trap 'kill $SERVER 2>/dev/null || true' EXIT
+# Starts it again and waits until it has looked through the library once.
+scans() { grep -c "scanned Media" "$WORK/server.log" || true; }
+again() { local n; n=$(scans); start; scanned() { (( $(scans) > n )); }; until_ok scanned; }
 start
 C=(-b "$WORK/cookies.txt" -c "$WORK/cookies.txt" -H "x-cloudform: 1")
 JSON=(-H "content-type: application/json")
@@ -36,8 +41,9 @@ CODE=$(python "$ROOT/scripts/totp.py" "$SECRET" | tr -d '\r' | cut -d' ' -f2)
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/account/totp/confirm" -d "{\"code\":\"$CODE\"}" >/dev/null || fail "authenticator setup"
 LINK=$(curl -sf "${C[@]}" -X POST "$S/api/v1/devices/pair-code" | J "print(d['pair_url'])")
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" pair "$LINK" --name "Phone" >/dev/null
-"$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" >/dev/null 2>&1
-sleep 2
+SENT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" 2>/dev/null | sed -n 's/.*Uploaded \([0-9]*\),.*/\1/p')
+listed() { [[ $(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))" | tr -d '\r') == "$SENT" ]]; }
+until_ok listed; listed || fail "the $SENT photos sent aren't all listed"
 MODE=$(grep -q "tracking files by path" "$WORK/server.log" && echo "path (drive pool)" || echo "file ids (normal drive)")
 echo "      identity mode: $MODE"
 
@@ -66,21 +72,23 @@ mv "$L/$PA" "$L/$(dirname "$PA")/renamed-$(basename "$PA")"
 mkdir -p "$L/$(dirname "$PB")/Trip"
 mv "$L/$PB" "$L/$(dirname "$PB")/Trip/$(basename "$PB")"
 mv "$L/$PC" "$L/$(dirname "$PC")/x-$(basename "$PC")"
-sleep 4
+finds() { curl -sf "${C[@]}" "$S/api/v1/search?q=$1" | J "assert len(d['items'])==1, d"; }
+seen() { finds "renamed-$(basename "$PA")" && finds "Trip/$(basename "$PB")" && finds "x-$(basename "$PC")"; }
+until_ok seen; seen || fail "the server never saw the renames and the move"
 check "after renames and a move in Explorer"
 
-stop; start; sleep 3
+stop; again
 check "after a restart"
 
 # Renamed while the server was off.
 stop
 mv "$L/$(dirname "$PA")/renamed-$(basename "$PA")" "$L/$(dirname "$PA")/again-$(basename "$PA")"
-start; sleep 3
+again; finds "again-$(basename "$PA")" || fail "the server never saw the rename"
 check "after a rename while stopped"
 
 # The cache is disposable: delete it and everything must still line up.
 stop
 rm -rf "$WORK/data/cache"
-start; sleep 5
+again
 check "after deleting the cache"
 echo "Identity checks passed ($MODE)."

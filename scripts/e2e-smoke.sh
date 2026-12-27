@@ -15,6 +15,8 @@ fail() { echo "FAIL  $*"; exit 1; }
 # `grep -q` on all of the input: on its own it stops at the first match, and a program still writing then
 # fails on a closed pipe (and with pipefail, the test does).
 has() { local all; all=$(cat); grep -q "$@" <<<"$all"; }
+# Waits until a check holds, for 30 seconds at most. The line after it looks once more, and says what's wrong.
+until_ok() { for _ in $(seq 1 150); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 0; }
 
 DATED() { # a zip, and the folder its files came from: each has its file's date (a zip knows every other second)
   python - "$1" "$2" <<'EOF' || fail "files in a zip must keep their dates"
@@ -36,6 +38,8 @@ curl -sf "$S/health" >/dev/null || fail "server didn't start"; pass "server up"
 
 C=(-b "$WORK/cookies.txt" -c "$WORK/cookies.txt" -H "x-cloudform: 1")
 JSON=(-H "content-type: application/json")
+COUNT() { curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))" | tr -d '\r'; }
+FINDS() { curl -sf "${C[@]}" "$S/api/v1/search?q=$1" | J "assert len(d['items'])==${2:-1}, d"; } # a name | how many have it
 LIBPATH=$(python -c "import os,sys; print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$WORK/lib/Media")
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/setup" \
   -d "{\"username\":\"owner\",\"display_name\":\"Owner\",\"password\":\"correct horse battery\",\"libraries\":[{\"name\":\"Media\",\"path\":\"$LIBPATH\",\"writable\":true}]}" >/dev/null
@@ -67,8 +71,9 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/phone" 2>/dev/null)
 echo "$OUT" | grep -q "0 new or changed" || fail "second run should send nothing: $OUT"
 pass "second run sends nothing"
 
-sleep 3
-N=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+LISTED() { [[ $(COUNT) == 15 ]]; }
+until_ok LISTED
+N=$(COUNT)
 [[ "$N" == "15" ]] || fail "timeline count $N"
 pass "timeline lists 15 items"
 
@@ -243,7 +248,7 @@ pass "self-check: damage raises an alert, PC edits don't"
 OLD=IMG_20260824_211100.jpg   # one of the two photos in the curated album "Picks"
 UIDBEFORE=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/$OLD')][0])")
 mv "$WORK/lib/Media/2026/$OLD" "$WORK/lib/Media/2026/renamed-$OLD"
-sleep 4
+until_ok FINDS "renamed-$OLD"
 UIDAFTER=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['uid'] for i in d['items'] if i['path'].endswith('/renamed-$OLD')][0])")
 [[ "$UIDBEFORE" == "$UIDAFTER" ]] || fail "rename changed the item id ($UIDBEFORE -> $UIDAFTER)"
 CNT=$(curl -sf "${C[@]}" "$S/api/v1/albums" | J "print([a['count'] for a in d if a['name']=='Picks'][0])")
@@ -376,7 +381,7 @@ OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/kidphone" 2>/dev/
 echo "$OUT" | grep -q "Uploaded 1, already there 1," || fail "kid's backup: $OUT"
 KREL=2026/VID_20261104_100000.mp4
 [[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's backup should be at $KREL"
-sleep 2
+until_ok FINDS "$KREL"
 KDEL() { curl -s -o "$WORK/kdel.json" -w "%{http_code}" "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d "$1"; }
 [[ $(KDEL "{\"library_id\":1,\"paths\":[\"$KREL\",\"$OREL\",\"2026\"],\"dry_run\":true}") == 200 ]] \
   && J "assert sorted(d['refused'])==sorted(['$OREL','2026']) and d['trash_ids']==[], d" <"$WORK/kdel.json" \
@@ -488,7 +493,7 @@ mkdir -p "$MP/Trip A" "$MP/Trip B"
 for f in "Trip A/MP_A.jpg" "Trip B/MP_B.jpg" "MP_top.jpg"; do
   python -c "import sys; open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read()+sys.argv[2].encode())" "$WORK/phone/DCIM/Camera/IMG_20240101_100000.jpg" "$MP/$f"
 done
-sleep 4
+until_ok FINDS MP_ 3
 LINKED() { curl -s -o "$WORK/link.json" -w "%{http_code}" "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums/folders" -d "$1"; }
 [[ $(LINKED '{"library_id":1,"dir":""}') == 400 ]] || fail "the library itself can't be an album"
 [[ $(LINKED '{"library_id":1,"dir":"Mission pics"}') == 200 ]] || fail "show in Albums: $(cat "$WORK/link.json")"
@@ -748,8 +753,8 @@ curl -sf "${C[@]}" "$S/api/v1/shares" | J "s=[x for x in d if x['id']==$DSID][0]
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "a=[x for x in d if x['key']=='drop:$DSID'][0]; assert 'Anna and Ben sent 2 files' in a['detail'], a" || fail "the owner gets one alert for the batch"
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/delete" -d '{"library_id":1,"paths":["Wedding/IMG_DROP (2).txt"],"dry_run":true}' \
   | J "assert d['refused']==[], d" || fail "what came in through a link is its owner's to delete"
-sleep 3
-curl -sf "${C[@]}" "$S/api/v1/search?q=DROP_wedding" | J "assert len(d['items'])==1, d" || fail "a photo sent into a photo library shows in Photos"
+until_ok FINDS DROP_wedding
+FINDS DROP_wedding || fail "a photo sent into a photo library shows in Photos"
 curl -sf "${C[@]}" "${JSON[@]}" -X PATCH "$S/api/v1/shares/$DSID" -d '{"per_person":true,"max_bytes":0}' | J "assert d['per_person'] and d['max_bytes'] is None, d" \
   || fail "change an upload link"
 [[ $(DSEND notes.txt "$WORK/drop-note.txt" "Cara") == notes.txt && -f "$WORK/lib/Media/Wedding/Cara/notes.txt" ]] || fail "a folder per person"
@@ -828,7 +833,8 @@ PGID=$(J "print(d['id'])" <"$WORK/group.json" | tr -d '\r')
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" backup "$WORK/privphone" 2>/dev/null | has "Uploaded 1," || fail "kid's backup before encryption"
 P1=$(find "$WORK/inlaws" -name "IMG_20261109_100000.jpg" | head -1); [[ -n "$P1" ]] || fail "kid's photo should be in the group's folder"
 SEALED "$P1" && fail "nothing is encrypted yet"
-sleep 2
+KIDS() { curl -sf "${K[@]}" "$S/api/v1/search?q=IMG_20261109_100000" | J "assert d['items'], d"; }
+until_ok KIDS
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/groups/$PGID/encrypt" -o "$WORK/code.json" || fail "turn on encryption"
 CODE=$(J "print(d['recovery_code'])" <"$WORK/code.json" | tr -d '\r')
 [[ ${#CODE} == 29 ]] || fail "recovery code: $CODE"
@@ -974,7 +980,9 @@ for _ in $(seq 1 40); do curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "c=[c for c in d['checks'] if c['id']=='https'][0]; assert c['level']=='error' and 'listen' not in c['detail'], c" || fail "certificate failure not reported (or the listener didn't restart)"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert any(a['title']=='HTTPS certificate' for a in d), d" || fail "no certificate alert"
 https_settings reverse_proxy "$DOMAIN"
-sleep 3
+STOPPED() { [[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] &&
+  curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d"; }
+until_ok STOPPED
 [[ $(curl "${TLS[@]}" -o /dev/null -w "%{http_code}" "https://$DOMAIN:$HTTPS_PORT/health") == 000 ]] || fail "CloudForm's HTTPS should stop when the proxy handles it"
 curl -sf "${C[@]}" "$S/api/v1/alerts" | J "assert not any(a['title']=='HTTPS certificate' for a in d), d" || fail "certificate alert should clear"
 pass "HTTPS by CloudForm: failures alert; switching back to the reverse proxy stops it"
@@ -1008,8 +1016,8 @@ dest "$XLIB"
 newfile "$WORK/usb1/DCIM/IMG_20261121_090000.jpg"
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb1" 2>/dev/null | has "Uploaded 1," || fail "backup to the external drive"
 [[ -f "$WORK/xdrive/Photos/2026/IMG_20261121_090000.jpg" ]] || fail "file should be on the external drive"
-sleep 2
-BEFORE=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+until_ok FINDS IMG_20261121_090000
+BEFORE=$(COUNT)
 unplug
 newfile "$WORK/usb2/DCIM/IMG_20261122_090000.jpg"
 OUT=$("$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null || true)
@@ -1018,7 +1026,7 @@ echo "$OUT" | grep -q "Uploaded 0," && echo "$OUT" | grep -qi "stopped: .*isn't 
 curl -sf "${C[@]}" "$S/api/v1/admin/health" | J "assert any(c['id']=='library:$XLIB' and c['level']=='error' for c in d['checks']), d" || fail "health: drive missing"
 curl -sf "${C[@]}" -X POST "$S/api/v1/admin/libraries/$XLIB/rescan" >/dev/null || true
 sleep 2
-AFTER=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+AFTER=$(COUNT)
 [[ "$AFTER" == "$BEFORE" ]] || fail "an unplugged drive must not empty the gallery ($BEFORE -> $AFTER)"
 plug
 "$BIN/cf-cli$EXE" --profile "$WORK/cli" backup "$WORK/usb2" 2>/dev/null | has "Uploaded 1," || fail "backups resume when the drive is back"
@@ -1035,9 +1043,10 @@ kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
 "$BIN/cloudform$EXE" serve --data-dir "$WORK/data" --listen "127.0.0.1:$PORT" >>"$WORK/server.log" 2>&1 &
 SERVER=$!
 for _ in $(seq 1 40); do curl -sf "$S/health" >/dev/null && break; sleep 0.25; done
-sleep 3
+REBUILT() { (( $(COUNT) >= 15 )); }
+until_ok REBUILT
 [[ -f "$WORK/cache2/metadata.db" ]] || fail "the cache should be in the new folder"
-N=$(curl -sf "${C[@]}" "$S/api/v1/timeline/buckets" | J "print(sum(b['count'] for b in d['buckets']))")
+N=$(COUNT)
 (( N >= 15 )) || fail "timeline after moving the cache: $N"
 pass "cache folder setting: rebuilt in the new folder after a restart ($N items)"
 
