@@ -143,7 +143,7 @@ paired address first and fail over to the others on connect errors or timeouts.
 | POST | `/api/v1/backup/uploads` | `UploadStart` → `UploadState` (resumes an existing upload of the same hash) |
 | PUT | `/api/v1/backup/uploads/{id}?offset=N` | raw bytes (≤ 8 MiB) → `UploadState`; 409 `offset_mismatch` with `detail.offset` |
 | POST | `/api/v1/backup/uploads/{id}/commit` | → `CommitResult` (422 `hash_mismatch`: restart from 0) |
-| POST | `/api/v1/backup/verify` | `VerifyRequest` → `VerifyResponse` (server re-hashes files on disk; only verified ids may be freed on the phone) |
+| POST | `/api/v1/backup/verify` | `VerifyRequest` → `VerifyResponse` (server re-hashes files on disk; only verified ids may be freed on the phone). That can take many minutes: a space goes out every 10 s until then, before the JSON. An answer that breaks off means the check failed |
 | POST | `/api/v1/backup/trash` | `PhoneTrash` (1–100 uids) → `PhoneTrashResult` (a mistaken picture: to the Trash, only files this device uploaded itself in the last 30 days, else 403 and nothing moves; answers with the phone's own ids for its copies). `dry_run` only sorts them into `trashed` (allowed) and `refused` |
 
 Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full` (below the free-space floor).

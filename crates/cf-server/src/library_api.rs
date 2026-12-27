@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use bytes::Bytes;
 use cf_proto::*;
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{App, PendingZip, random_token};
 use crate::auth::{Caller, Device};
@@ -997,8 +1000,37 @@ async fn backup_verify(
     State(app): S,
     Device(caller): Device,
     Json(req): Json<VerifyRequest>,
-) -> ApiResult<Json<VerifyResponse>> {
-    Ok(Json(ingest::verify(&app, &caller, req).await?))
+) -> ApiResult<Response> {
+    let work = ingest::verify(&app, &caller, req)?;
+    Ok(when_done(work, Duration::from_secs(10)))
+}
+
+/// Answers with the JSON that `work` ends in, however long that takes. Until then a space goes out `every`
+/// so often, which JSON may begin with: a phone gives up after two minutes without a byte, and
+/// proxies on the way sooner. When `work` fails the answer breaks off, so it never looks complete.
+fn when_done<T: Serialize + Send + 'static>(
+    work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+    every: Duration,
+) -> Response {
+    let answer = futures::stream::unfold(Some(Box::pin(work)), move |work| async move {
+        let mut work = work?;
+        let Ok(done) = tokio::time::timeout(every, &mut work).await else {
+            return Some((Ok(Bytes::from_static(b" ")), Some(work)));
+        };
+        let json = done.and_then(|v| Ok(Bytes::from(serde_json::to_vec(&v)?)));
+        let json = json.map_err(|e| {
+            tracing::error!("an answer broke off: {e:#}");
+            std::io::Error::other("failed half-way")
+        });
+        Some((json, None))
+    });
+    // Said to be as it is and unbuffered: a compressor, here or on the way, would hold the spaces back.
+    let headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CONTENT_ENCODING, "identity"),
+        (HeaderName::from_static("x-accel-buffering"), "no"),
+    ];
+    (headers, Body::from_stream(answer)).into_response()
 }
 
 #[cfg(test)]
@@ -1150,6 +1182,35 @@ mod tests {
         for q in ["", "2024-07", "phone 2024", "lake 2025"] {
             assert!(dirs(q).await.is_empty(), "{q}");
         }
+    }
+
+    /// The PC reads for minutes before it can say which of a phone's videos it has. The answer shows all
+    /// that time that it's coming, is one the phone understands, and never looks complete when it isn't.
+    #[tokio::test]
+    async fn an_answer_that_takes_long_shows_that_it_comes() {
+        use futures::StreamExt;
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let every = Duration::from_millis(1);
+        let r = when_done(async { Ok(told.await?) }, every);
+        assert_eq!(r.headers()[header::CONTENT_ENCODING], "identity");
+        let mut body = r.into_body().into_data_stream();
+        let mut got = vec![];
+        while got.len() < 3 {
+            got.extend(body.next().await.unwrap().unwrap());
+        }
+        assert_eq!(got, b"   ");
+        let verified = vec!["a".to_string()];
+        assert!(tell.send(VerifyResponse { verified }).is_ok());
+        while let Some(more) = body.next().await {
+            got.extend(more.unwrap());
+        }
+        let answer: VerifyResponse = serde_json::from_slice(&got).unwrap();
+        assert_eq!(answer.verified, ["a"]);
+
+        let fails = async { anyhow::bail!("the drive went away") };
+        let r = when_done::<VerifyResponse>(fails, every);
+        let whole = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+        assert!(whole.is_err());
     }
 
     /// Picked photos download as one zip, for whoever asked, with what they may see when it's

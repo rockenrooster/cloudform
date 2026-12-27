@@ -1235,11 +1235,13 @@ async fn place(
 // Free up space
 // ---------------------------------------------------------------------------
 
-pub async fn verify(
+/// Which of these files the PC has whole. Each is read again, so many long videos take many minutes:
+/// the future ends with the answer. Dropped before that, the reading stops after the file it's at.
+pub fn verify(
     app: &Arc<App>,
     caller: &Caller,
     req: VerifyRequest,
-) -> ApiResult<VerifyResponse> {
+) -> ApiResult<impl Future<Output = anyhow::Result<VerifyResponse>> + Send + 'static + use<>> {
     let device_id = caller
         .device_id
         .ok_or_else(|| AppError::forbidden("Only paired phones can do that."))?;
@@ -1247,10 +1249,13 @@ pub async fn verify(
         return Err(AppError::bad("Send at most 500 items at a time."));
     }
     let app2 = app.clone();
-    let verified = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<String>> {
+    let waiting = Arc::new(());
+    let waited_for = Arc::downgrade(&waiting);
+    let reading = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<String>> {
         let libs = app2.state.read_blocking(library::all)?;
         let mut ok = vec![];
         for it in req.items {
+            anyhow::ensure!(waited_for.strong_count() > 0, "nobody waits for it");
             let hash = it.hash.to_ascii_lowercase();
             // The photo as the phone has it, or a version CloudForm made of it (turned).
             let versions = app2
@@ -1291,10 +1296,12 @@ pub async fn verify(
             }
         }
         Ok(ok)
+    });
+    Ok(async move {
+        let _waiting = waiting;
+        let verified = reading.await.context("verify task")??;
+        Ok(VerifyResponse { verified })
     })
-    .await
-    .context("verify task")??;
-    Ok(VerifyResponse { verified })
 }
 
 /// Re-reads a sample of backed-up files (the last week's newest, plus some older ones at random) and
