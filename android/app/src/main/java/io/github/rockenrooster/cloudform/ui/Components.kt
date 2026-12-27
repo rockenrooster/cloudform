@@ -70,6 +70,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Done
@@ -457,6 +458,8 @@ fun Callout(
     modifier: Modifier = Modifier,
     title: String? = null,
     icon: ImageVector? = null,
+    /** More than one thing to do about it: a row of buttons under the text. */
+    buttons: (@Composable RowScope.() -> Unit)? = null,
     action: String? = null,
     onAction: () -> Unit = {},
 ) {
@@ -483,6 +486,9 @@ fun Callout(
             Column(Modifier.weight(1f)) {
                 title?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
                 Text(text, style = MaterialTheme.typography.bodyMedium)
+                buttons?.let {
+                    Row(Modifier.fillMaxWidth().padding(top = Tokens.Space.sm), Arrangement.spacedBy(Tokens.Space.sm, Alignment.End), content = it)
+                }
             }
             if (action != null) FilledTonalButton(onClick = onAction) { Text(action) }
         }

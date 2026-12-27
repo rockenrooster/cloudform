@@ -1,5 +1,6 @@
 package io.github.rockenrooster.cloudform.ui.backup
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -203,10 +204,7 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
                 TextButton(onClick = {
                     asking = null
                     if (start) {
-                        s.buckets = s.buckets + bucketId
-                        s.autoFolders = false
-                        s.mediaGenerations = emptySet() // rescan the set: what's already done is skipped
-                        Scheduler.backUpNow(ctx)
+                        backUpFolder(ctx, bucketId)
                         message = "“$name” backs up to Cloud now."
                     } else {
                         s.buckets = s.buckets - bucketId
@@ -217,6 +215,16 @@ fun PhoneFolderScreen(bucketId: String, name: String) {
             dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
         )
     }
+}
+
+/** Backs a phone folder up from now on, with what's in it already. */
+internal fun backUpFolder(ctx: Context, id: String) {
+    val s = ctx.graph.settings
+    s.buckets = s.buckets + id
+    s.autoFolders = false
+    s.openFolders = s.openFolders - id
+    s.mediaGenerations = emptySet() // rescan the set: what's already done is skipped
+    Scheduler.backUpNow(ctx)
 }
 
 /** Where a phone file lands on the PC: the backup folder template with its tokens filled in (as the PC does). */

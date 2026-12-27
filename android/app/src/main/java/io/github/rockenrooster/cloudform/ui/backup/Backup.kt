@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -92,6 +93,7 @@ import io.github.rockenrooster.cloudform.core.BackupPhase
 import io.github.rockenrooster.cloudform.core.FfiException
 import io.github.rockenrooster.cloudform.core.MonthCount
 import io.github.rockenrooster.cloudform.data.LocalThumb
+import io.github.rockenrooster.cloudform.data.Bucket
 import io.github.rockenrooster.cloudform.data.MediaAccess
 import io.github.rockenrooster.cloudform.data.PhoneItem
 import io.github.rockenrooster.cloudform.data.PhoneMedia
@@ -135,6 +137,7 @@ import io.github.rockenrooster.cloudform.ui.theme.LocalExtraColors
 import io.github.rockenrooster.cloudform.ui.theme.Tokens
 import io.github.rockenrooster.cloudform.work.BackupRunner
 import io.github.rockenrooster.cloudform.work.STALL_MS
+import io.github.rockenrooster.cloudform.work.Notifications
 import io.github.rockenrooster.cloudform.work.Scheduler
 import io.github.rockenrooster.cloudform.ui.viewer.PhoneViewer
 import java.time.Instant
@@ -294,6 +297,21 @@ fun BackupStatusScreen() {
                         Text("Fully backed up ${relativeTime(s.lastBackupAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+            }
+            // A folder that came later (another camera app, WhatsApp) doesn't back up until someone says so.
+            val folders by produceState(emptyList<Bucket>(), s.openFolders) {
+                value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.lookAtFolders(ctx, s).first }.getOrDefault(emptyList()) }
+                Notifications.dropFolders(ctx)
+            }
+            folders.filter { it.id in s.openFolders }.forEach { b ->
+                Callout(
+                    "This phone folder has ${plural(b.count, "photo or video", "photos and videos")}, only on this phone unless you back it up too.",
+                    Tone.Warning, title = "“${b.name}” isn't backed up", icon = Icons.Outlined.Folder,
+                    buttons = {
+                        TextButton(onClick = { s.openFolders = s.openFolders - b.id }) { Text("Leave it out") }
+                        FilledTonalButton(onClick = { backUpFolder(ctx, b.id) }) { Text("Back it up") }
+                    },
+                )
             }
             // Backups stall when Android stops the app: say so up here, with the way to fix it.
             if (!isBatteryExempt(ctx)) {

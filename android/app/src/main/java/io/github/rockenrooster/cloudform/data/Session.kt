@@ -63,6 +63,12 @@ class Settings(context: Context) {
     var buckets by stringSet("buckets", emptySet())
     /** Folders were saved before this phone had any photos: take the usual ones (camera, ...) once they appear. */
     var autoFolders by bool("auto_folders", false)
+    /** Every phone folder CloudForm has come across: one that isn't here is new ([PhoneMedia.lookAtFolders]). */
+    var knownFolders by stringSet("known_folders", emptySet())
+    /** Usual folders (camera, WhatsApp, ...) that don't back up and nobody has decided about: Backup asks. */
+    var openFolders by stringSet("open_folders", emptySet())
+    /** The phone's media as it was when its folders were last looked at (written like [mediaGenerations]). */
+    var foldersLookedAt by stringSet("folders_looked_at", emptySet())
     var backupMobileData by bool("backup_mobile", false)
     var backupChargingOnly by bool("backup_charging", false)
     /** The safety-net check between the instant triggers (new photo, Wi-Fi back), in minutes (15 at least). */

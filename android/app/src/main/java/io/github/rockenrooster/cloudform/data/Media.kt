@@ -52,6 +52,25 @@ data class PhoneItem(
 
 enum class MediaAccess { Full, Partial, None }
 
+/** The phone's folders after a look at them: [known] from now on, [open] to be asked about, [found] just now. */
+internal data class FolderLook(val known: Set<String>, val open: Set<String>, val found: List<Bucket>)
+
+/**
+ * Another camera app or WhatsApp, set up later, makes a folder that would have been ticked at the
+ * start. It doesn't back up by itself, so someone is asked about it, until they decide. The [first]
+ * look asks about what's there as well, but calls none of it found: that may have been left out on
+ * purpose. While nothing is [chosen] to back up, nobody is asked.
+ */
+internal fun folderLook(all: List<Bucket>, chosen: Set<String>, known: Set<String>, open: Set<String>, first: Boolean): FolderLook {
+    val missing = if (chosen.isEmpty()) emptySet() else PhoneMedia.defaultBuckets(all) - chosen
+    val new = missing - known
+    return FolderLook(
+        known = known + all.map { it.id },
+        open = (open intersect missing) + new,
+        found = if (first) emptyList() else all.filter { it.id in new },
+    )
+}
+
 object PhoneMedia {
     private val COLLECTION_TYPES = "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
 
@@ -112,6 +131,26 @@ object PhoneMedia {
         val p = b.path.lowercase()
         p.startsWith("dcim/") || p.endsWith("/screenshots") || p.endsWith("whatsapp images") || p.endsWith("whatsapp video")
     }.map { it.id }.toSet()
+
+    /**
+     * Looks for folders that came later and don't back up ([folderLook]); what it finds stays in
+     * [Settings.openFolders]. All folders there are, and those found just now (none while Android shows
+     * only some photos).
+     */
+    fun lookAtFolders(ctx: Context, s: Settings): Pair<List<Bucket>, List<Bucket>> {
+        val at = generations(ctx)
+        val all = buckets(ctx)
+        if (access(ctx) != MediaAccess.Full) return all to emptyList()
+        val look = folderLook(all, s.buckets, s.knownFolders, s.openFolders, first = s.foldersLookedAt.isEmpty())
+        s.knownFolders = look.known
+        s.openFolders = look.open
+        s.foldersLookedAt = at
+        return all to look.found
+    }
+
+    /** What changes whenever the phone's photos and videos do: "volume|version|generation". */
+    fun generations(ctx: Context): Set<String> =
+        MediaStore.getExternalVolumeNames(ctx).map { v -> "$v|${MediaStore.getVersion(ctx, v)}|${MediaStore.getGeneration(ctx, v)}" }.toSet()
 
     /**
      * New or edited media in the chosen folders since the last run (MediaStore generations).

@@ -186,6 +186,7 @@ class BackupRunner(private val g: Graph) {
         val access = PhoneMedia.access(g.app)
         val canSee = access != MediaAccess.None
         if (canSee) runCatching { enqueueDelta() }.onFailure { Log.w(TAG, "scan failed", it) }
+        if (canSee) runCatching { lookForFolders() }.onFailure { Log.w(TAG, "folders", it) }
         refreshQueue()
         val pending = queue.value?.pending ?: 0uL
         val result = if (pending > 0uL && status?.backupReady != false) upload() else null
@@ -308,6 +309,13 @@ class BackupRunner(private val g: Graph) {
         val (items, marks) = PhoneMedia.delta(g.app, g.settings)
         items.chunked(2000).forEach { g.core.enqueue(it) } // coarse FFI batches
         g.settings.mediaGenerations = marks
+    }
+
+    /** Says once that a folder that came since doesn't back up; looks only when the phone's media changed. */
+    private suspend fun lookForFolders() = withContext(Dispatchers.IO) {
+        if (PhoneMedia.generations(g.app) == g.settings.foldersLookedAt) return@withContext
+        val found = PhoneMedia.lookAtFolders(g.app, g.settings).second
+        if (found.isNotEmpty()) Notifications.folders(g.app, found.map { it.name })
     }
 
     private suspend fun upload(): BackupResult? {
@@ -547,6 +555,7 @@ object Notifications {
     private const val ID_STALL = 2
     const val ID_UPDATE = 3
     private const val ID_PARTIAL = 4
+    private const val ID_FOLDERS = 5
     private const val CH_BACKUP = "backup"
     private const val CH_ALERTS = "alerts"
     const val CH_UPDATES = "updates"
@@ -624,6 +633,27 @@ object Notifications {
             .setAutoCancel(true)
             .build(),
     )
+
+    /** Phone folders that are new and don't back up: Backup asks about each. */
+    fun folders(ctx: Context, names: List<String>) {
+        val quoted = names.joinToString(", ") { "“$it”" }
+        val text = if (names.size == 1) "Photos in this new phone folder stay only on this phone. Tap to back it up too."
+        else "Photos in these new phone folders stay only on this phone: $quoted. Tap to back them up too."
+        post(
+            ctx, ID_FOLDERS,
+            NotificationCompat.Builder(ctx, CH_ALERTS)
+                .setSmallIcon(R.drawable.ic_stat_photo)
+                .setContentTitle(if (names.size == 1) "$quoted isn't backed up" else "${names.size} folders aren't backed up")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(openApp(ctx, "backup"))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /** Backup is open and asks the same. */
+    fun dropFolders(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(ID_FOLDERS)
 
     @SuppressLint("MissingPermission")
     fun post(ctx: Context, id: Int, n: Notification) {

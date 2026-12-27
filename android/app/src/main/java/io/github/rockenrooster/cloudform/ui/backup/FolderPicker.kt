@@ -56,7 +56,7 @@ fun PhoneFolderPicker(
     val ctx = LocalContext.current
     val g = ctx.graph
     val buckets by produceState<List<Bucket>?>(null) {
-        value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.buckets(ctx) }.getOrDefault(emptyList()) }
+        value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.lookAtFolders(ctx, g.settings).first }.getOrDefault(emptyList()) }
     }
     val list = buckets
     if (list == null) {
@@ -106,4 +106,5 @@ fun saveFolders(s: io.github.rockenrooster.cloudform.data.Settings, chosen: Set<
         s.mediaGenerations = emptySet() // rescan everything in the new set (done items are skipped)
     }
     s.autoFolders = none
+    s.openFolders = emptySet() // They were all there to be ticked.
 }
