@@ -1568,6 +1568,24 @@ impl Write for ChannelWriter {
     }
 }
 
+/// A file's modified time as a zip keeps it: by this PC's clock, as zips know no time zones. A date
+/// they can't hold (before 1980, after 2107) gives their first day.
+fn zip_time(md: &std::fs::Metadata) -> zip::DateTime {
+    use chrono::{DateTime, Datelike, Local, Timelike};
+    let Ok(t) = md.modified().map(DateTime::<Local>::from) else {
+        return zip::DateTime::default();
+    };
+    zip::DateTime::from_date_and_time(
+        u16::try_from(t.year()).unwrap_or_default(),
+        t.month() as u8,
+        t.day() as u8,
+        t.hour() as u8,
+        t.minute() as u8,
+        t.second() as u8,
+    )
+    .unwrap_or_default()
+}
+
 fn write_zip(
     w: ChannelWriter,
     files: &[(std::path::PathBuf, String)],
@@ -1598,6 +1616,7 @@ fn write_zip(
         }
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
+            .last_modified_time(zip_time(&md))
             .large_file(md.len() >= 0xFFFF_FFFF);
         z.start_file(entry, opts)?;
         let patches = if strip_gps {
@@ -2219,6 +2238,37 @@ mod tests {
             let (app, me) = (State(e.app.clone()), e.caller.clone());
             let s = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
             assert_eq!(s.0.title, title);
+        }
+    }
+
+    /// What's in a zip has the date its file has, by this PC's clock, unless a zip can't hold it.
+    #[tokio::test]
+    async fn files_in_a_zip_keep_their_dates() {
+        use chrono::{Local, TimeZone};
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str, year| {
+            let p = d.path().join(name);
+            let t = Local.with_ymd_and_hms(year, 7, 4, 23, 34, 56).unwrap();
+            std::fs::write(&p, name).unwrap();
+            crate::fsutil::set_mtime_ms(&p, t.timestamp_millis()).unwrap();
+            (p, format!("in/{name}"))
+        };
+        let files = vec![
+            file("a.jpg", 2019),
+            file("old.jpg", 1975),
+            file("far.jpg", 2150),
+        ];
+        let r = zip_response(files, false, "Trip").unwrap();
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(body.unwrap())).unwrap();
+        let mut date = |name: &str| {
+            let t = z.by_name(name).unwrap().last_modified().unwrap();
+            let time = (t.hour(), t.minute(), t.second());
+            ((t.year(), t.month(), t.day()), time)
+        };
+        assert_eq!(date("in/a.jpg"), ((2019, 7, 4), (23, 34, 56)));
+        for name in ["in/old.jpg", "in/far.jpg"] {
+            assert_eq!(date(name), ((1980, 1, 1), (0, 0, 0)), "{name}");
         }
     }
 

@@ -143,6 +143,15 @@ PAGE=$(curl -sf "$S/s/$TOKEN")
 echo "$PAGE" | grep -q 'og:title' || fail "share page OG tags"
 curl -sf "$S/s/$TOKEN/zip" -o "$WORK/share.zip"
 python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())>=4, z.namelist()" "$WORK/share.zip" || fail "zip"
+DATED() { # a zip, and the folder its files came from: each has its file's date (a zip knows every other second)
+  python - "$1" "$2" <<'EOF' || fail "files in a zip must keep their dates"
+import os, sys, time, zipfile
+for i in zipfile.ZipFile(sys.argv[1]).infolist():
+    here, there = time.mktime(i.date_time + (0, 0, -1)), os.path.getmtime(os.path.join(sys.argv[2], i.filename))
+    assert abs(here - there) <= 2, (i.filename, i.date_time, time.localtime(there))
+EOF
+}
+DATED "$WORK/share.zip" "$WORK/lib/Media/2025"
 pass "share link page + streamed zip"
 PTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2024\"},\"password\":\"open sesame\"}" | J "print(d['token'])")
 curl -sf "$S/s/$PTOK" | has 'type="password"' || fail "password page"
@@ -501,7 +510,9 @@ curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&p
 H=$(curl -s -D - -o /dev/null "${C[@]}" "$S/api/v1/files/download?library_id=$FLIB&path=Docs/notes.txt&inline=1")
 echo "$H" | grep -qi "content-type: text/plain" && echo "$H" | grep -qi "content-security-policy: sandbox" && echo "$H" | grep -qi "content-disposition: inline" \
   || fail "text opens in the tab as plain text, sandboxed: $H"
+python -c "import os,sys,time; t=time.mktime((2019,7,4,12,34,56,0,0,-1)); os.utime(sys.argv[1],(t,t))" "$FL/Docs/notes.txt"
 curl -sf "${C[@]}" -o "$WORK/files.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=" || fail "zip the library"
+DATED "$WORK/files.zip" "$FL"
 python -c "import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); assert n==['Docs/Taxes/2025.csv','Docs/evil.svg','Docs/notes.txt','Trip/FILES_ONLY_beach.jpg'], n" "$WORK/files.zip" \
   || fail "the zip holds every file and none of CloudForm's own"
 curl -sf "${C[@]}" -o "$WORK/files2.zip" "$S/api/v1/files/zip?library_id=$FLIB&path=Docs&names=Taxes%0Anotes.txt" || fail "zip a pick"
