@@ -157,11 +157,12 @@ val uniffiBindings = tasks.register<CargoTask>("uniffiBindings") {
     env.put("CARGO_TARGET_DIR", rustTarget)
     commands.add(listOf("cargo", "build", "-p", "cf-ffi"))
     val config = layout.projectDirectory.file("uniffi.toml").asFile.absolutePath
+    val lib = hostLib // the configuration cache can't store a step that reaches back into this script
     commands.add(
         bindingsDir.zip(rustTarget) { out, target ->
             listOf(
                 "cargo", "run", "-p", "cf-ffi", "--features", "cli", "--bin", "uniffi-bindgen", "--",
-                "generate", "--library", "$target/debug/$hostLib", "--language", "kotlin",
+                "generate", "--library", "$target/debug/$lib", "--language", "kotlin",
                 "--out-dir", out.asFile.absolutePath, "--no-format", "--config", config,
             )
         },
