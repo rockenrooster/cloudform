@@ -715,6 +715,18 @@ async fn move_into_folder(
     Ok(format!("f{lib_id}:{dir}"))
 }
 
+/// Lists photos in a curated album, in the caller's transaction. It can be the whole library, so the
+/// statement is prepared once, not once per photo.
+fn list_in(c: &rusqlite::Connection, album: i64, uids: &[Uid], now: i64) -> rusqlite::Result<()> {
+    let mut st = c.prepare_cached(
+        "INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)",
+    )?;
+    for u in uids {
+        st.execute(params![album, u, now])?;
+    }
+    Ok(())
+}
+
 async fn create(
     State(app): S,
     caller: Caller,
@@ -747,9 +759,7 @@ async fn create(
             let tx = c.transaction()?;
             tx.execute("INSERT INTO albums(owner_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![uid, n2, now])?;
             let id = tx.last_insert_rowid();
-            for u in &uids {
-                tx.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![id, u, now])?;
-            }
+            list_in(&tx, id, &uids, now)?;
             tx.commit()?;
             Ok(id)
         })
@@ -880,16 +890,23 @@ async fn change_items(
                 .map(|f| f.uid)
                 .collect();
             let remove = ch.remove.clone();
+            // All in one go: each commit waits for the disk.
             app.state
                 .write(move |c| {
                     let now = now_ms();
-                    for u in &add {
-                        c.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![n, u, now])?;
-                    }
+                    let tx = c.transaction()?;
+                    list_in(&tx, n, &add, now)?;
                     for u in &remove {
-                        c.execute("DELETE FROM album_items WHERE album_id = ?1 AND uid = ?2", params![n, u])?;
+                        tx.prepare_cached(
+                            "DELETE FROM album_items WHERE album_id = ?1 AND uid = ?2",
+                        )?
+                        .execute(params![n, u])?;
                     }
-                    c.execute("UPDATE albums SET updated_at = ?2 WHERE id = ?1", params![n, now])?;
+                    tx.execute(
+                        "UPDATE albums SET updated_at = ?2 WHERE id = ?1",
+                        params![n, now],
+                    )?;
+                    tx.commit()?;
                     Ok(())
                 })
                 .await?;
@@ -1054,11 +1071,11 @@ async fn convert(
                 .state
                 .write(move |c| {
                     let now = now_ms();
-                    c.execute("INSERT INTO albums(owner_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![owner, name, now])?;
-                    let id = c.last_insert_rowid();
-                    for u in &uids {
-                        c.execute("INSERT OR IGNORE INTO album_items(album_id, uid, added_at) VALUES (?1, ?2, ?3)", params![id, u, now])?;
-                    }
+                    let tx = c.transaction()?;
+                    tx.execute("INSERT INTO albums(owner_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![owner, name, now])?;
+                    let id = tx.last_insert_rowid();
+                    list_in(&tx, id, &uids, now)?;
+                    tx.commit()?;
                     Ok(id)
                 })
                 .await?;
@@ -1154,6 +1171,67 @@ mod tests {
         for (row, end) in rows.iter().zip(ends) {
             assert!(row.ends_with(end), "{row} should end with {end}");
         }
+    }
+
+    /// Photos of the library, listed: their ids, in the order given.
+    async fn photos(e: &crate::ingest::props::Env, rels: &[&str]) -> Vec<Uid> {
+        let mut uids = vec![];
+        for rel in rels {
+            let p = e.lib.path.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, rel).unwrap();
+            scanner::index_one(&e.app, &e.lib, rel, None).await.unwrap();
+            let uid = |c: &rusqlite::Connection| {
+                let q = "SELECT uid FROM items WHERE path = ?1";
+                Ok(c.query_row(q, [rel], |r| r.get(0))?)
+            };
+            uids.push(e.app.cache.read_blocking::<Uid>(uid).unwrap());
+        }
+        uids
+    }
+
+    /// A change to an album is written in one go: when some of it can't be, none of it is.
+    #[tokio::test]
+    async fn an_album_changes_all_at_once() {
+        let e = crate::ingest::props::env().await;
+        let me = Caller {
+            device_id: None,
+            ..e.caller.clone()
+        };
+        let uids = photos(&e, &["2026/a.jpg", "2026/b.jpg", "2026/c.jpg"]).await;
+        let new = AlbumCreate {
+            name: "Picks".into(),
+            items: vec![uids[0].clone()],
+            move_into_folder: false,
+        };
+        let album = create(State(e.app.clone()), me.clone(), Json(new)).await;
+        let id = album.unwrap().0.id;
+        let stop = format!(
+            "CREATE TRIGGER stop BEFORE INSERT ON album_items WHEN NEW.uid = '{}'
+             BEGIN SELECT RAISE(ABORT, 'the PC went off'); END",
+            uids[2]
+        );
+        let sql = |q: String| e.app.state.write(move |c| Ok(c.execute_batch(&q)?));
+        sql(stop).await.unwrap();
+        let change = || {
+            let ch = AlbumItemsChange {
+                add: uids[1..].to_vec(),
+                remove: uids[..1].to_vec(),
+            };
+            change_items(State(e.app.clone()), me.clone(), Path(id.clone()), Json(ch))
+        };
+        let listed = || {
+            e.app.state.read_blocking(|c| {
+                let mut st = c.prepare("SELECT uid FROM album_items ORDER BY rowid")?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<Result<Vec<Uid>, _>>()?)
+            })
+        };
+        assert!(change().await.is_err());
+        assert_eq!(listed().unwrap(), uids[..1]);
+        sql("DROP TRIGGER stop".into()).await.unwrap();
+        assert_eq!(change().await.unwrap().0.count, 2);
+        assert_eq!(listed().unwrap(), uids[1..]);
     }
 
     #[test]
