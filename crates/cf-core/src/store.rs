@@ -27,8 +27,11 @@ CREATE TABLE IF NOT EXISTS items (
   size INTEGER NOT NULL, duration_ms INTEGER, thumbhash TEXT, thumb_v INTEGER NOT NULL,
   mime TEXT NOT NULL, origin_device INTEGER, favorite INTEGER NOT NULL DEFAULT 0);
 DROP INDEX IF EXISTS items_taken;
+DROP INDEX IF EXISTS items_path;
 CREATE INDEX IF NOT EXISTS items_when ON items(taken_at DESC, uid, tz);
-CREATE INDEX IF NOT EXISTS items_path ON items(library_id, path);
+CREATE INDEX IF NOT EXISTS items_place ON items(library_id, path, taken_at);
+CREATE INDEX IF NOT EXISTS items_hearts ON items(taken_at DESC, uid, tz) WHERE favorite = 1;
+CREATE INDEX IF NOT EXISTS items_videos ON items(taken_at DESC, uid, tz) WHERE kind = 2;
 "#;
 
 /// A phone file as it is now: which version of it a question is about.
@@ -142,6 +145,9 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Pages kept in memory, up to 8 MB, which is most of a big library's listing. With SQLite's own
+        // 2 MB, writing 45,000 photos went to the disk and back for nearly every one of them.
+        conn.pragma_update(None, "cache_size", -8000)?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -463,8 +469,8 @@ impl Store {
         let mut w = vec!["1=1".to_string()];
         let mut p: Vec<Value> = vec![];
         if let Some(k) = f.kind {
-            w.push(format!("kind = ?{}", p.len() + 1));
-            p.push(Value::Integer(kind_code(k)));
+            // As a number, not a parameter: only then does SQLite use the index of videos.
+            w.push(format!("kind = {}", kind_code(k)));
         }
         if f.favorites_only {
             w.push("favorite = 1".into());
@@ -618,7 +624,8 @@ impl Store {
             .optional()?)
     }
 
-    /// Folder view from the local copy: works offline.
+    /// Folder view from the local copy: works offline. What's below the folder is counted, and each
+    /// folder's newest photo found, in the index `items_place` alone; only the photos shown are read.
     pub fn folder(&self, library_id: i64, dir: &str) -> Result<FolderView> {
         let dir = dir.trim_matches('/');
         let prefix = if dir.is_empty() {
@@ -627,41 +634,68 @@ impl Store {
             format!("{dir}/")
         };
         let conn = self.c();
-        let mut st = conn.prepare(&format!(
-            "SELECT {COLS} FROM items WHERE library_id = ?1 AND substr(path, 1, ?2) = ?3 ORDER BY taken_at DESC, uid"
-        ))?;
-        let rows = st.query_map(
-            params![library_id, prefix.len() as i64, prefix],
-            row_to_item,
+        // In the order of paths what a folder holds comes in one piece, up to the one that would end
+        // in '0' ('0' comes right after '/').
+        let mut st = conn.prepare_cached(
+            "SELECT rowid, path, taken_at FROM items WHERE library_id = ?1 AND path > ?2 AND (?2 = '' OR path < ?3)
+             ORDER BY path",
         )?;
-        let mut dirs: Vec<FolderDir> = vec![];
-        let mut index = std::collections::HashMap::<String, usize>::new();
-        let mut items = vec![];
-        for r in rows {
-            let it = r?;
-            let rest = &it.path[prefix.len()..];
-            match rest.split_once('/') {
-                None => items.push(it),
-                Some((child, _)) => {
-                    let i = *index.entry(child.to_string()).or_insert_with(|| {
-                        dirs.push(FolderDir {
-                            name: child.to_string(),
-                            dir: format!("{prefix}{child}"),
-                            count: 0,
-                            cover: None,
-                        });
-                        dirs.len() - 1
-                    });
-                    let d = &mut dirs[i];
-                    d.count += 1;
-                    if d.cover.is_none() {
-                        d.cover = Some(it);
-                    }
-                }
+        let mut rows = st.query(params![library_id, prefix, format!("{dir}0")])?;
+        // Each folder with how many it holds, and its newest photo (several when they're as new).
+        struct Dir {
+            name: String,
+            count: u64,
+            taken_at: i64,
+            newest: Vec<i64>,
+        }
+        let mut dirs: Vec<Dir> = vec![];
+        let mut here: Vec<i64> = vec![];
+        while let Some(r) = rows.next()? {
+            let (row, taken_at) = (r.get(0)?, r.get(2)?);
+            let path = r.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let Some((name, _)) = path[prefix.len()..].split_once('/') else {
+                here.push(row);
+                continue;
+            };
+            if dirs.last().is_none_or(|d| d.name != name) {
+                dirs.push(Dir {
+                    name: name.to_string(),
+                    count: 0,
+                    taken_at,
+                    newest: vec![],
+                });
+            }
+            let d = dirs.last_mut().expect("just made");
+            d.count += 1;
+            if taken_at > d.taken_at {
+                d.taken_at = taken_at;
+                d.newest.clear();
+            }
+            if taken_at == d.taken_at {
+                d.newest.push(row);
             }
         }
-        dirs.sort_by_key(|d| d.name.to_lowercase());
-        Ok(FolderView { dirs, items })
+        let mut one = conn.prepare_cached(&format!("SELECT {COLS} FROM items WHERE rowid = ?1"))?;
+        let mut read = |rows: Vec<i64>| -> Result<Vec<ItemSummary>> {
+            let mut items = vec![];
+            for r in rows {
+                items.push(one.query_row([r], row_to_item)?);
+            }
+            items.sort_by(|a, b| (b.taken_at, &a.uid).cmp(&(a.taken_at, &b.uid)));
+            Ok(items)
+        };
+        let items = read(here)?;
+        let mut views = vec![];
+        for d in dirs {
+            views.push(FolderDir {
+                dir: format!("{prefix}{}", d.name),
+                name: d.name,
+                count: d.count,
+                cover: read(d.newest)?.into_iter().next(),
+            });
+        }
+        views.sort_by_cached_key(|d| d.name.to_lowercase());
+        Ok(FolderView { dirs: views, items })
     }
 
     pub fn libraries_in_listing(&self) -> Result<Vec<i64>> {
@@ -808,6 +842,26 @@ mod tests {
         assert_eq!(s.queue_stats().unwrap().failed, 1);
         s.retry_failed().unwrap();
         assert_eq!(s.next_batch(10).unwrap().len(), 1);
+    }
+
+    fn photo() -> ItemSummary {
+        ItemSummary {
+            uid: "u".into(),
+            library_id: 1,
+            path: "2020/a.jpg".into(),
+            kind: MediaKind::Image,
+            taken_at: 0,
+            tz: None,
+            width: 1,
+            height: 1,
+            size: 1,
+            duration_ms: None,
+            thumbhash: None,
+            thumb_v: 1,
+            mime: "image/jpeg".into(),
+            origin_device: None,
+            favorite: false,
+        }
     }
 
     /// A listing of `n` made-up photos over 130 years (some before 1970), in all sorts of time zones.
@@ -1012,6 +1066,136 @@ mod tests {
             s.month_counts(&ListFilter::default()).unwrap()[0].key,
             "1970-01"
         );
+    }
+
+    /// The quick way through the index shows what going through every photo shows, whatever folders
+    /// are called and however many photos have the same date.
+    #[test]
+    fn a_folder_shows_what_every_photo_says() {
+        let s = many(0);
+        let dirs = [
+            "",
+            "Trip/",
+            "Trip 2/",
+            "Trip-1/",
+            "Trip0/",
+            "trip/",
+            "Trip/Day 1/",
+            "Trip/Day 10/",
+            "Trip/Day 1/Best/",
+            "100%/",
+            "100_/",
+            "Köln/",
+            "Köln/Dom/",
+            "Cumpleaños/",
+            "\u{1F600}/",
+            "\u{1F600}/\u{1F3D6}/",
+            "A/",
+            "a/",
+            "z/",
+            "2024/",
+            "2024/07/",
+        ];
+        let mut items = vec![];
+        for (d, dir) in dirs.iter().enumerate() {
+            for n in 0..7u64 {
+                items.push(ItemSummary {
+                    uid: format!(
+                        "{:x}",
+                        (d as u64 * 7 + n).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ),
+                    library_id: 1 + n as i64 % 2,
+                    path: format!("{dir}IMG_{n}.jpg"),
+                    taken_at: (d as i64 + n as i64) / 3 % 5, // many at the same moment
+                    ..photo()
+                });
+            }
+        }
+        s.put_items(&items).unwrap();
+        let every = |lib: i64, dir: &str| -> (Vec<(String, u64, String)>, Vec<String>) {
+            let mut all: Vec<_> = items.iter().filter(|i| i.library_id == lib).collect();
+            all.sort_by_key(|i| (std::cmp::Reverse(i.taken_at), &i.uid));
+            let mut dirs: Vec<(String, u64, String)> = vec![];
+            let mut here = vec![];
+            for i in all {
+                let below = match dir {
+                    "" => Some(i.path.as_str()),
+                    _ => i.path.strip_prefix(dir).and_then(|p| p.strip_prefix('/')),
+                };
+                match below.map(|p| p.split_once('/')) {
+                    None => {}
+                    Some(None) => here.push(i.uid.clone()),
+                    Some(Some((name, _))) => match dirs.iter_mut().find(|d| d.0 == name) {
+                        Some(d) => d.1 += 1,
+                        None => dirs.push((name.into(), 1, i.uid.clone())),
+                    },
+                }
+            }
+            dirs.sort_by(|a, b| (a.0.to_lowercase(), &a.0).cmp(&(b.0.to_lowercase(), &b.0)));
+            (dirs, here)
+        };
+        for lib in [1, 2, 3] {
+            for dir in dirs
+                .iter()
+                .chain(&["Tri", "Nothing/", "IMG_1.jpg/", "/Trip/"])
+            {
+                let dir = dir.trim_end_matches('/');
+                let v = s.folder(lib, dir).unwrap();
+                let shown = v.dirs.iter().map(|d| {
+                    let at = if dir.is_empty() {
+                        d.name.clone()
+                    } else {
+                        format!("{}/{}", dir.trim_matches('/'), d.name)
+                    };
+                    assert_eq!(d.dir, at);
+                    (d.name.clone(), d.count, d.cover.clone().unwrap().uid)
+                });
+                let here: Vec<_> = v.items.iter().map(|i| i.uid.clone()).collect();
+                assert_eq!(
+                    (shown.collect(), here),
+                    every(lib, dir.trim_matches('/')),
+                    "{lib} {dir}"
+                );
+            }
+        }
+    }
+
+    /// Hearts and videos are found by indexes of their own, not by reading every photo.
+    #[test]
+    fn hearts_and_videos_have_their_own_indexes() {
+        let s = many(10);
+        for (f, index) in [
+            (
+                ListFilter {
+                    favorites_only: true,
+                    ..Default::default()
+                },
+                "items_hearts",
+            ),
+            (
+                ListFilter {
+                    kind: Some(MediaKind::Video),
+                    ..Default::default()
+                },
+                "items_videos",
+            ),
+        ] {
+            let (w, _) = Store::where_clause(&f);
+            for sql in [
+                format!("SELECT {COLS} FROM items WHERE {w} ORDER BY taken_at DESC, uid LIMIT 9"),
+                format!("SELECT taken_at, tz FROM items WHERE {w}"),
+                format!("SELECT COUNT(*) FROM items WHERE {w}"),
+            ] {
+                let c = s.c();
+                let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let plan = st.query_map([], |r| r.get::<_, String>(3)).unwrap();
+                let plan: Vec<_> = plan.map(|p| p.unwrap()).collect();
+                assert!(
+                    plan.len() == 1 && plan[0].contains(index),
+                    "{sql}: {plan:?}"
+                );
+            }
+        }
     }
 
     #[test]
