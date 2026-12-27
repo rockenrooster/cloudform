@@ -392,10 +392,11 @@ fun NavRow(icon: ImageVector, title: String, summary: String, onClick: () -> Uni
  * no on or off). The switch keeps the room it took as a button, so rows look as they did.
  */
 @Composable
-fun Toggle(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+fun Toggle(title: String, body: String, checked: Boolean, icon: ImageVector? = null, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(body) },
+        leadingContent = icon?.let { { Icon(it, null, tint = MaterialTheme.colorScheme.primary) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize()) },
         modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
     )

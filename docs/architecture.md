@@ -469,6 +469,12 @@ requests straight from the home network, never through a proxy. Away from home, 
 answering at the home address can't fetch the answer through the public address, so the phone
 uses HTTPS there.
 
+While the phone app is on screen it asks its server every 15 seconds, signed in, whether it's there
+(`GET /api/v1/alerts`, a database answer that wakes no drive), sooner after losing it and at once when
+the network changes. The dot on the account button, the line above the tabs and the Account screen
+show the answer to that request, never a guess from the phone having Wi-Fi. "Show transfer speed"
+reads Android's own count of the app's bytes (`TrafficStats`), and only while a screen shows it.
+
 The phone's Rust core checks certificates with Android's own verifier (rustls-platform-verifier,
 set up by `TlsInit` at app start), so the phone's certificate store applies, including user-installed
 CAs (the app's network security config allows them). The public roots built into the app are

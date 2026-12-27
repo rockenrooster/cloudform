@@ -58,6 +58,8 @@ class Settings(context: Context) {
     var canEditPhotos by bool("can_edit_photos", false)
     var onboarded by bool("onboarded", false)
     var signedOutReason by string("signed_out_reason", "")
+    /** When the PC last answered (to the minute): "Last connected 5 minutes ago". */
+    var lastConnectedAt by long("last_connected_at", 0)
 
     // Backup
     var buckets by stringSet("buckets", emptySet())
@@ -93,6 +95,8 @@ class Settings(context: Context) {
     var prefetchMobile by int("prefetch_mobile", 1)
     var gridColumns by int("grid_columns", 4)
     var theme by string("theme", "dark") // dark | light | system
+    /** The live up and down speeds, above the tabs and on the Backup and Sending screens. */
+    var showSpeed by bool("show_speed", false)
     /** Files: which side was open last, `cloud` or `phone`. */
     var filesSide by string("files_side", "cloud")
     /** Files: `name`, `newest` or `size` (folders always come first). */
@@ -113,7 +117,7 @@ class Settings(context: Context) {
 
     fun clearSession() = p.edit {
         listOf("server_url", "alt_urls", "token_enc", "server_id", "admin", "server_name", "user_name", "device_id", "media_gen", "last_backup_at",
-            "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts").forEach(::remove)
+            "last_run_at", "stall_warned_at", "paused_reason", "last_run_error", "notified_alerts", "last_connected_at").forEach(::remove)
     }.also { reloadAll() }
 
     private fun reloadAll() {

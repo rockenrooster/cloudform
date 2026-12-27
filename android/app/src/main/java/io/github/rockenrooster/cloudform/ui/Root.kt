@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -83,6 +84,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import io.github.rockenrooster.cloudform.data.Link
 import io.github.rockenrooster.cloudform.data.Session
 import io.github.rockenrooster.cloudform.graph
 import io.github.rockenrooster.cloudform.text.Words
@@ -212,22 +214,25 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
                         enter = expandVertically(tween(Tokens.Motion.slow)) + fadeIn(tween(Tokens.Motion.slow)),
                         exit = shrinkVertically(tween(Tokens.Motion.slow)) + fadeOut(tween(Tokens.Motion.base)),
                     ) {
-                        NavigationBar {
-                            tabs.forEach { t ->
-                                val selected = current == t.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        nav.navigate(t.route) {
-                                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
-                                    icon = { Icon(if (selected) t.selectedIcon else t.icon, null) },
-                                    label = { Text(t.label) },
-                                )
-                            }
+                        Column {
+                            LinkStrip()
+                            NavigationBar {
+                                tabs.forEach { t ->
+                                    val selected = current == t.route
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            nav.navigate(t.route) {
+                                                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        },
+                                        icon = { Icon(if (selected) t.selectedIcon else t.icon, null) },
+                                        label = { Text(t.label) },
+                                    )
+                                }
+                        }
                         }
                     }
                 },
@@ -299,10 +304,12 @@ private fun MainScaffold(openRoute: MutableState<String?>) {
             }
             ViewerOverlay(viewer)
             // Above the tab bar, a selection's actions and the viewer's buttons, never over them.
+            val strip = linkStripHeight()
             val lift by animateDpAsState(
                 when {
                     viewer.request != null -> 64.dp
-                    showTabs || chrome.selectionBars > 0 -> 80.dp
+                    showTabs -> 80.dp + strip
+                    chrome.selectionBars > 0 -> 80.dp
                     else -> 0.dp
                 },
                 label = "snack",
@@ -330,6 +337,9 @@ private fun PhotosScreen(padding: PaddingValues) {
         vm.refresh()
         onStopOrDispose { }
     }
+    val link = rememberLink()
+    // The PC answers again: what couldn't be fetched meanwhile is, without a tap.
+    LaunchedEffect(link is Link.Connected) { if (link is Link.Connected && vm.syncError != null) vm.sync() }
     Scaffold(
         modifier = Modifier.padding(bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom)).nestedScroll(bar.nestedScrollConnection),
         topBar = {
@@ -356,6 +366,7 @@ private fun PhotosScreen(padding: PaddingValues) {
         val empty = vm.source.loaded && vm.source.totalItems == 0
         RefreshBox(refreshing = vm.syncing && !empty, onRefresh = { vm.sync() }, modifier = Modifier.padding(top = pad.calculateTopPadding())) {
             val err = vm.syncError
+            val callout = err.takeIf { !link.showsTrouble } // the line above the tabs says it then
             when {
                 empty && vm.syncing -> Loading(label = "Getting your library from Cloud…")
                 empty && err != null ->
@@ -375,11 +386,11 @@ private fun PhotosScreen(padding: PaddingValues) {
                         modifier = Modifier.testTag("timeline"),
                         contentPadding = PaddingValues(bottom = Tokens.Space.xl + pad.calculateBottomPadding()),
                         // A sync error is the grid's first row, in the flow: never over the photos.
-                        headerCount = (if (err != null) 1 else 0) + (if (memories.isEmpty()) 0 else 1),
+                        headerCount = (if (callout != null) 1 else 0) + (if (memories.isEmpty()) 0 else 1),
                         header = {
-                            if (err != null) {
+                            if (callout != null) {
                                 fullWidth("sync-error") {
-                                    Callout(err, Tone.Warning, Modifier.padding(Tokens.Space.md), action = "Try again") { vm.sync() }
+                                    Callout(callout, Tone.Warning, Modifier.padding(Tokens.Space.md), action = "Try again") { vm.sync() }
                                 }
                             }
                             if (memories.isNotEmpty()) {

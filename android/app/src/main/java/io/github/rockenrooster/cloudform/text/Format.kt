@@ -24,6 +24,9 @@ fun formatBytes(bytes: Long): String {
     return if (i == 0) "$bytes B" else String.format(Locale.getDefault(), if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
 }
 
+/** "4.2 MB/s"; less than a kilobyte a second is as good as nothing. */
+fun formatRate(perSecond: Long): String = if (perSecond < 1000) "0 KB/s" else "${formatBytes(perSecond)}/s"
+
 /** Date and time as they were where the photo was taken (no raw UTC offset in the text). */
 fun formatTaken(takenAt: Long, tzMinutes: Int?, style: FormatStyle = FormatStyle.MEDIUM): String =
     DateTimeFormatter.ofLocalizedDateTime(style, FormatStyle.SHORT).format(takenLocal(takenAt, tzMinutes))

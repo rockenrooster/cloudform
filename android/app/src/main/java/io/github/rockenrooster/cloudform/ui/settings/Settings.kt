@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
@@ -109,7 +111,11 @@ import io.github.rockenrooster.cloudform.ui.backup.rememberBackupHeadline
 import io.github.rockenrooster.cloudform.ui.backup.image
 import io.github.rockenrooster.cloudform.ui.backup.toneColor
 import io.github.rockenrooster.cloudform.work.BackupHeadline
+import io.github.rockenrooster.cloudform.ui.LinkBadge
+import io.github.rockenrooster.cloudform.ui.LinkRow
 import io.github.rockenrooster.cloudform.ui.Routes
+import io.github.rockenrooster.cloudform.ui.rememberLink
+import io.github.rockenrooster.cloudform.data.Link
 import io.github.rockenrooster.cloudform.ui.theme.ThemeMode
 import io.github.rockenrooster.cloudform.text.plural
 
@@ -163,18 +169,21 @@ fun AccountScreen() {
     Page("Account") {
         // Who and where.
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm)) {
-            Row(Modifier.padding(Tokens.Space.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
-                Initial(s.userName, 48.dp, MaterialTheme.typography.titleLarge)
-                Column(Modifier.weight(1f)) {
-                    Text(s.userName.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${s.serverName.ifEmpty { "CloudForm" }} · ${s.serverUrl.substringAfter("://")}",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    device?.deviceName?.let {
-                        Text("This phone: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column {
+                Row(Modifier.padding(Tokens.Space.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)) {
+                    Initial(s.userName, 48.dp, MaterialTheme.typography.titleLarge)
+                    Column(Modifier.weight(1f)) {
+                        Text(s.userName.ifEmpty { "Signed in" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            s.serverName.ifEmpty { "CloudForm" },
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        device?.deviceName?.let {
+                            Text("This phone: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
+                LinkRow(Modifier.padding(start = Tokens.Space.lg, end = Tokens.Space.sm, bottom = Tokens.Space.sm))
             }
         }
         // The backup at a glance: the card opens Backup; Back up now works from here.
@@ -245,6 +254,7 @@ fun AccountScreen() {
                 "${labelOf(qualities, s.qualityWifi)} on Wi-Fi · ${labelOf(qualities, s.qualityMobile)} on mobile data",
             ) { nav.navigate(Routes.settings(SettingsPage.Viewing)) }
             DropdownRow("Theme", themes, s.theme, icon = Icons.Outlined.Palette) { s.theme = it }
+            Toggle("Show transfer speed", "Live upload and download speed, in a thin line above the tabs.", s.showSpeed, Icons.Outlined.Speed) { s.showSpeed = it }
             NavRow(Icons.Outlined.Storage, "Storage", "Space on this phone" + if (device?.admin == true) " and your PC" else "") { nav.navigate(Routes.settings(SettingsPage.Storage)) }
             NavRow(
                 Icons.Outlined.Info, "About and updates",
@@ -288,14 +298,17 @@ private fun Initial(name: String, size: Dp, style: TextStyle) {
 
 /**
  * Every tab's way to the Account screen: your initial in a circle, with a ring while a backup
- * uploads and a warning dot when something needs you. Read out as "Account. Backup: …".
+ * uploads, a warning dot when something needs you, and whether the PC answers (LinkBadge).
+ * Read out as "Account. Connected. Backup: …".
  */
 @Composable
 fun AccountButton() {
     val g = LocalContext.current.graph
     val nav = LocalNav.current
     val h = rememberBackupHeadline()
-    IconButton(onClick = { nav.navigate(Routes.ACCOUNT) }, modifier = Modifier.semantics { contentDescription = "Account. Backup: ${h.title}" }) {
+    val link = rememberLink()
+    val linked = if (link is Link.Connected) "Connected" else if (link.isOffline) "Not connected" else "Connecting"
+    IconButton(onClick = { nav.navigate(Routes.ACCOUNT) }, modifier = Modifier.semantics { contentDescription = "Account. $linked. Backup: ${h.title}" }) {
         // Said once, by that description: not the initial ("capital G") or the ring's percent as well.
         Box(Modifier.size(40.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             if (h.tone == BackupHeadline.Tone.Busy) {
@@ -306,11 +319,13 @@ fun AccountButton() {
             Initial(g.settings.userName, 30.dp, MaterialTheme.typography.labelLarge)
             if (h.tone == BackupHeadline.Tone.Problem) {
                 Box(
-                    Modifier.align(Alignment.TopEnd).size(12.dp)
+                    // Inside the button's round edge, which cuts off what sticks out.
+                    Modifier.align(Alignment.TopEnd).offset((-3).dp, 3.dp).size(12.dp)
                         .background(MaterialTheme.colorScheme.background, CircleShape).padding(2.dp)
                         .background(LocalExtraColors.current.warning, CircleShape),
                 )
             }
+            LinkBadge(link, Modifier.align(Alignment.BottomEnd).offset((-3).dp, (-3).dp))
         }
     }
 }

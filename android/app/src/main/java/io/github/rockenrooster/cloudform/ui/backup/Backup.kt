@@ -107,6 +107,7 @@ import io.github.rockenrooster.cloudform.ui.LocalSnack
 import io.github.rockenrooster.cloudform.ui.LocalChrome
 import androidx.compose.runtime.DisposableEffect
 import io.github.rockenrooster.cloudform.ui.PhotoPress
+import io.github.rockenrooster.cloudform.ui.SpeedText
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.text.formatDay
@@ -268,6 +269,7 @@ fun BackupStatusScreen() {
         topBar = {
             TopAppBar(
                 title = { Text("Backup") },
+                actions = { SpeedText(Modifier.padding(end = Tokens.Space.lg)) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 scrollBehavior = bar,
             )

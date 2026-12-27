@@ -52,6 +52,8 @@ subscription, and nothing leaves the house unless you share it.
 - The phone app shows the whole family library, not just its own photos: browse, search, favourite,
   share, make albums, and cast photos and videos to a TV.
 - **Free up space** removes photos from the phone once they're safely on the PC.
+- See at a glance whether the phone is connected to your PC, on every tab, and turn on a thin line
+  with live upload and download speeds if you like.
 - The app updates itself from your PC.
 
 ### 🖼️ One gallery for the whole family

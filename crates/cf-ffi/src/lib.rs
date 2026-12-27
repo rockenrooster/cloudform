@@ -243,6 +243,13 @@ pub struct DeviceState {
     pub can_edit_photos: bool,
 }
 
+/// The server answered: at this address, this fast.
+#[derive(uniffi::Record)]
+pub struct Reached {
+    pub url: String,
+    pub ms: u32,
+}
+
 /// The PC's cache folder, as an admin's phone sees it.
 #[derive(uniffi::Record)]
 pub struct PcCache {
@@ -818,6 +825,16 @@ impl CloudformCore {
             .login_mfa(&server_url, &mfa_token, &method, &code)
             .await?;
         Ok(login_result(&server_url, r))
+    }
+
+    /// Asks the server, signed in, whether it's there (failing over between its addresses).
+    pub async fn check_connection(&self) -> R<Reached> {
+        let c = self.core.client()?;
+        let took = c.reach().await?;
+        Ok(Reached {
+            url: c.base_url(),
+            ms: (took.as_millis() as u32).max(1),
+        })
     }
 
     /// Heartbeat for the background job: alerts, app update, whether backup can run.

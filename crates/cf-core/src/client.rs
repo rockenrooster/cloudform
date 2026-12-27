@@ -15,6 +15,9 @@ use url::Url;
 
 use crate::error::{CoreError, Result};
 
+/// How long the PC has to answer "are you there?".
+const REACH_WAIT: Duration = Duration::from_secs(10);
+
 /// A request body that can be sent again to another address of the server.
 enum Payload {
     None,
@@ -421,6 +424,24 @@ impl Client {
 
     pub async fn device_status(&self) -> Result<DeviceStatus> {
         self.get("/api/v1/device/me").await
+    }
+
+    /// Whether the server answers this phone, signed in, and how long that takes. Asks for the
+    /// alerts: a small answer from the database that wakes no drive, unlike [`Self::device_status`].
+    pub async fn reach(&self) -> Result<Duration> {
+        let took = self.reach_once().await?;
+        if took < Duration::from_millis(100) {
+            return Ok(took);
+        }
+        // That may have been the time to connect, or to try another address first: once more.
+        Ok(self.reach_once().await.map_or(took, |t| t.min(took)))
+    }
+
+    async fn reach_once(&self) -> Result<Duration> {
+        let asked = Instant::now();
+        self.call::<Vec<Alert>>(Method::GET, "/api/v1/alerts", Payload::None, REACH_WAIT)
+            .await?;
+        Ok(asked.elapsed())
     }
 
     pub async fn me(&self) -> Result<Me> {
@@ -1041,6 +1062,47 @@ mod tests {
             c.ensure_verified_base_url().await,
             Some(format!("http://127.0.0.1:{ours}"))
         );
+    }
+
+    #[tokio::test]
+    async fn reaching_the_server_needs_a_real_signed_in_answer() {
+        let (url, seen) = scripted(|req| {
+            if req.starts_with("GET /api/v1/alerts ") {
+                (200, b"[]".to_vec())
+            } else {
+                (404, Vec::new())
+            }
+        })
+        .await;
+        // The first address refuses connections: the one that answered is the one in use after.
+        let c = Client::new("http://127.0.0.1:9", Some("t".into()))
+            .unwrap()
+            .with_alternates(std::slice::from_ref(&url));
+        assert!(c.reach().await.unwrap() < REACH_WAIT);
+        assert_eq!(c.base_url(), url);
+        assert!(
+            seen.lock().unwrap()[0]
+                .to_lowercase()
+                .contains("authorization: bearer t")
+        );
+
+        // Something that answers but isn't well (a proxy whose server is down), a page that isn't
+        // the server's answer (a hotel's sign-in page), a signed-out phone, nobody at all.
+        let (down, _) = scripted(|_| (502, b"Bad Gateway".to_vec())).await;
+        let c = Client::new(&down, Some("t".into())).unwrap();
+        assert!(c.reach().await.is_err());
+        let (page, _) = scripted(|_| (200, b"<html>Welcome</html>".to_vec())).await;
+        let c = Client::new(&page, Some("t".into())).unwrap();
+        assert!(c.reach().await.is_err());
+        let (out, _) =
+            scripted(|_| (401, br#"{"error":"unauthorized","message":"m"}"#.to_vec())).await;
+        let c = Client::new(&out, Some("t".into())).unwrap();
+        assert!(matches!(
+            c.reach().await,
+            Err(CoreError::Api { status: 401, .. })
+        ));
+        let c = Client::new("http://127.0.0.1:9", Some("t".into())).unwrap();
+        assert!(matches!(c.reach().await, Err(CoreError::Network(_))));
     }
 
     #[tokio::test]

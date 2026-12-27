@@ -16,7 +16,9 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import io.github.rockenrooster.cloudform.core.CloudformCore
 import io.github.rockenrooster.cloudform.data.LocalThumbFetcher
+import io.github.rockenrooster.cloudform.data.Connection
 import io.github.rockenrooster.cloudform.data.Session
+import io.github.rockenrooster.cloudform.data.Traffic
 import io.github.rockenrooster.cloudform.data.Settings
 import io.github.rockenrooster.cloudform.text.Words
 import io.github.rockenrooster.cloudform.work.BackupRunner
@@ -56,8 +58,12 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         graph.backup.watchHeadline()
         // Another network: plain-HTTP addresses are asked who they are again before the token goes there.
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = graph.core.networkChanged()
-            override fun onLost(network: Network) = graph.core.networkChanged()
+            override fun onAvailable(network: Network) = changed(true)
+            override fun onLost(network: Network) = changed(false)
+            private fun changed(there: Boolean) {
+                graph.core.networkChanged()
+                graph.connection.network(there)
+            }
         })
         // Files left going up when the app last stopped carry on. Not on this thread: the list may be long.
         if (graph.session.isPaired) graph.scope.launch(Dispatchers.IO) { FileUploads.start(this@CloudformApp) }
@@ -71,8 +77,12 @@ class CloudformApp : Application(), SingletonImageLoader.Factory {
         Scheduler.ensure(this)
         // An update downloaded while the app was open installs once it's left (never under the user).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStop(owner: LifecycleOwner) = Updater.installWaiting(this@CloudformApp)
+            override fun onStop(owner: LifecycleOwner) {
+                graph.connection.stop()
+                Updater.installWaiting(this@CloudformApp)
+            }
             override fun onStart(owner: LifecycleOwner) {
+                graph.connection.start()
                 Updater.resumed()
                 graph.scope.launch(Dispatchers.IO) { runCatching { graph.backup.refreshDevice() } }
             }
@@ -103,6 +113,9 @@ class Graph(val app: Application) {
 
     val session = Session(this)
 
+    /** Whether the PC answers right now. */
+    val connection = Connection(this)
+
     /** Google Cast: the TV shows what the viewer shows (nothing where Play services is missing). */
     val casting = Casting(this)
 
@@ -122,6 +135,9 @@ class Graph(val app: Application) {
 
     val backup = BackupRunner(this)
 
+    /** How fast the app is sending and receiving. */
+    val traffic = Traffic(this)
+
     /**
      * Adds the device token to requests for the paired server only, sent to an address known to be
      * it (HTTPS, or a plain-HTTP one that proved it's the paired server on this network).
@@ -140,8 +156,13 @@ class Graph(val app: Application) {
                 // URLs built before a failover still point at the old address: send them to the live one.
                 val active = core.verifiedServerUrl() ?: runBlocking { core.ensureVerifiedServerUrl() }
                     ?: throw IOException("${Words.current.pcStart} can't be reached from this network.")
-                chain.proceed(req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build())
-                    .also { if (it.code == 401) session.confirmSignedOut() } // refused: the core says whether we're signed out
+                val sent = req.newBuilder().url(active + url.removePrefix(base)).header("Authorization", "Bearer $token").build()
+                try {
+                    chain.proceed(sent)
+                } catch (e: IOException) {
+                    if (!chain.call().isCanceled()) connection.doubt()
+                    throw e
+                }.also { if (it.code == 401) session.confirmSignedOut() } // refused: the core says whether we're signed out
             } else {
                 chain.proceed(req)
             }

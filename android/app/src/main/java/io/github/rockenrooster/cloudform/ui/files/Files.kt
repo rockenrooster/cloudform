@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.rockenrooster.cloudform.ui.Loading
 import io.github.rockenrooster.cloudform.ui.LocalNav
+import io.github.rockenrooster.cloudform.ui.SpeedText
 import io.github.rockenrooster.cloudform.ui.StateMessage
 import io.github.rockenrooster.cloudform.text.formatBytes
 import io.github.rockenrooster.cloudform.text.plural
@@ -330,6 +331,7 @@ fun UploadsScreen() {
                 title = { Text("Sending to Cloud") },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    SpeedText(Modifier.padding(end = Tokens.Space.sm))
                     if (items.any { it.state == FileUploads.State.Done || it.state == FileUploads.State.Failed }) {
                         TextButton(onClick = { FileUploads.clearFinished(ctx) }) { Text("Clear finished") }
                     }
