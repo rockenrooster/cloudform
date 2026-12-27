@@ -215,11 +215,7 @@ fn refusal(e: anyhow::Error) -> AppError {
         );
     }
     if crypto::is_locked_any(&e) {
-        return AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            codes::READ_ONLY,
-            crypto::Locked.to_string(),
-        );
+        return AppError::locked();
     }
     // Windows: another program has the file open (a sharing or lock violation).
     if e.chain()

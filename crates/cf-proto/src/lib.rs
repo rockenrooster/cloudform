@@ -865,6 +865,21 @@ pub struct RotateRequest {
     pub op: Option<String>,
 }
 
+/// `POST /api/v1/media/zip` → `ZipTicket`: photos and videos to download as one zip.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZipRequest {
+    pub uids: Vec<Uid>,
+    /// What the zip is called, without `.zip` (an album's name); else what's in it: `23 photos`.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `GET /api/v1/media/zip/{ticket}` is the zip, for 15 minutes and for the account that asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZipTicket {
+    pub ticket: String,
+}
+
 /// `GET /api/v1/library/changes?cache_id=&since=&limit=` (phone listing sync).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangesResponse {

@@ -192,6 +192,7 @@ export const api = {
 		get<T.SearchResults>('/search', q),
 	favorites: () => get<T.ItemList>('/favorites'),
 	favorite: (uid: string, on: boolean) => (on ? put : del)(`/favorites/${enc(uid)}`),
+	zip: (b: T.ZipRequest) => post<T.ZipTicket>('/media/zip', b),
 	/** Turns a photo or video `degrees` clockwise on the PC; the item as it is now. `op` is new per turn. */
 	rotate: (uid: string, degrees: number, op: string) => post<T.ItemSummary>(`/items/${enc(uid)}/rotate`, { degrees, op }),
 
@@ -235,6 +236,8 @@ export const previewUrl = (uid: string, size: number, v?: number | null) =>
 	`${BASE}/media/${enc(uid)}/preview?size=${size}${v ? `&v=${v}` : ''}`;
 export const originalUrl = (uid: string, download = false, v?: number | null) =>
 	withQuery(`${BASE}/media/${enc(uid)}/original`, { download: download ? 1 : undefined, v: v || undefined });
+/** Picked photos as one zip (`api.zip` gives the ticket). */
+export const mediaZipUrl = (ticket: string) => `${BASE}/media/zip/${enc(ticket)}`;
 export const fileUrl = (library_id: number, path: string) => `${BASE}/files/download?library_id=${library_id}&path=${enc(path)}`;
 /** Shown in the tab when that's safe (pictures, video, audio, PDF, text); anything else downloads. */
 export const fileOpenUrl = (library_id: number, path: string) => `${fileUrl(library_id, path)}&inline=1`;

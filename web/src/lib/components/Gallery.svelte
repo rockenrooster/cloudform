@@ -2,8 +2,7 @@
 	// Grid + viewer + selection action bar: the photo surface every gallery page shares.
 	import type { Snippet } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { originalUrl } from '#lib/api.ts';
-	import { canRotate, download, isWritable, rotateItems, setFavorite, trashItems } from '#lib/actions.ts';
+	import { canRotate, downloadItems, isWritable, rotateItems, setFavorite, trashItems } from '#lib/actions.ts';
 	import { fmtNum } from '#lib/format.ts';
 	import { isFav, latest } from '#lib/state.svelte.ts';
 	import { sectionCount, type Section } from '#lib/timeline.svelte.ts';
@@ -127,8 +126,8 @@
 				type="button"
 				class="btn btn-ghost px-2.5 lg:px-3"
 				aria-label="Download"
-				title="Download originals"
-				onclick={() => download(selected.map((it) => originalUrl(it.uid, true, latest(it).thumb_v)))}
+				title={selected.length > 1 ? 'Download as one zip' : 'Download the original'}
+				onclick={() => downloadItems(selected)}
 			>
 				<Icon name="download" /><span class="max-lg:hidden">Download</span>
 			</button>

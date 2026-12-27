@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
-	import { api } from '#lib/api.ts';
+	import { api, zipUrl } from '#lib/api.ts';
+	import { download, downloadItems } from '#lib/actions.ts';
 	import { fmtRange, plural } from '#lib/format.ts';
 	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
 	import { groupByMonth } from '#lib/timeline.svelte.ts';
@@ -131,6 +132,12 @@
 		await invalidateAll();
 	}
 
+	/** All of it as one zip; with albums inside, the folder's own, which has them in folders. */
+	function downloadAlbum() {
+		if (data.detail.subalbums?.length) download(zipUrl(album.library_id!, album.dir!));
+		else downloadItems(data.detail.items, album.name);
+	}
+
 	async function addPhotos(items: ItemSummary[]) {
 		const have = new Set(data.detail.items.map((i) => i.uid));
 		const add = items.filter((i) => !have.has(i.uid)).map((i) => i.uid);
@@ -151,6 +158,10 @@
 		</button>
 	{/if}
 	<button type="button" class="icon-btn" aria-label="Share album" title="Share album" onclick={() => (shareOpen = true)}><Icon name="share" /></button>
+	{#if album.count}
+		<!-- Not on a phone, where it would take what's left of the title's room (a selection downloads there too). -->
+		<button type="button" class="icon-btn max-sm:hidden" aria-label="Download album" title="Download album" onclick={downloadAlbum}><Icon name="download" /></button>
+	{/if}
 	{#if album.editable}
 		<button type="button" class="icon-btn" aria-label="Rename" title="Rename" onclick={rename}><Icon name="pencil" /></button>
 	{/if}

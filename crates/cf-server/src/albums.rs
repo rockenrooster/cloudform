@@ -512,7 +512,7 @@ async fn detail(
 }
 
 /// Visible items for uids, with their library.
-async fn files_for(
+pub(crate) async fn files_for(
     app: &Arc<App>,
     caller: &Caller,
     uids: &[Uid],

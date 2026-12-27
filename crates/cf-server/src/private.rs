@@ -1223,8 +1223,21 @@ pub fn seal_output(made: &Path, out: &Path, g: i64) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Encrypted group `g` has this library. It's locked: nobody in it has signed in.
+    pub(crate) async fn encrypted_group(app: &App, g: i64, lib_id: i64) {
+        let new = app.state.write(move |c| {
+            c.execute(
+                "INSERT INTO user_groups(id, name, created_at, private) VALUES (?1, 'Family', 0, 1)",
+                [g],
+            )?;
+            c.execute("INSERT INTO group_libraries VALUES (?1, ?2)", [g, lib_id])?;
+            Ok(())
+        });
+        new.await.unwrap();
+    }
 
     fn lib(dir: &Path) -> Library {
         Library {

@@ -419,31 +419,24 @@ fn items_json(p: &SharePage<'_>) -> String {
         .replace('&', "\\u0026")
 }
 
-pub fn share_page(p: &SharePage<'_>) -> String {
-    let photos = p
-        .items
-        .iter()
-        .filter(|i| i.kind == MediaKind::Image)
-        .count();
-    let videos = p.items.len() - photos;
+/// How many photos and videos: "3 photos and 1 video", "1 photo", or "Empty".
+pub fn counted(kinds: impl Iterator<Item = MediaKind>) -> String {
+    let (videos, photos): (Vec<_>, Vec<_>) = kinds.partition(|k| *k == MediaKind::Video);
     let mut parts = vec![];
-    if photos > 0 {
-        parts.push(format!(
-            "{photos} photo{}",
-            if photos == 1 { "" } else { "s" }
-        ));
+    for (n, what) in [(photos.len(), "photo"), (videos.len(), "video")] {
+        if n > 0 {
+            parts.push(format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+        }
     }
-    if videos > 0 {
-        parts.push(format!(
-            "{videos} video{}",
-            if videos == 1 { "" } else { "s" }
-        ));
-    }
-    let summary = if parts.is_empty() {
+    if parts.is_empty() {
         "Empty".to_string()
     } else {
         parts.join(" and ")
-    };
+    }
+}
+
+pub fn share_page(p: &SharePage<'_>) -> String {
+    let summary = counted(p.items.iter().map(|i| i.kind));
     let total: u64 = p.items.iter().map(|i| i.size).sum();
     // One photo or video shows large, not as a grid of one, unless people can add more to it. (A
     // locked one shows a padlock, which isn't its size.)

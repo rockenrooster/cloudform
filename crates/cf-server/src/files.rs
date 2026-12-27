@@ -41,7 +41,12 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/trash/{id}", delete(purge_one))
 }
 
-async fn lib_for(app: &Arc<App>, caller: &crate::auth::Caller, id: i64) -> ApiResult<Library> {
+/// A library the caller sees, whose drive is here.
+pub(crate) async fn lib_for(
+    app: &Arc<App>,
+    caller: &crate::auth::Caller,
+    id: i64,
+) -> ApiResult<Library> {
     caller.check_lib(id)?;
     let lib = app
         .state
@@ -248,6 +253,11 @@ struct ZipQ {
 /// A folder, or some of what's in it, as one zip (subfolders included).
 async fn zip(State(app): S, caller: Caller, Query(q): Query<ZipQ>) -> ApiResult<Response> {
     let lib = lib_for(&app, &caller, q.library_id).await?;
+    // Its files can't be read now: the zip would come out without them, and not say so.
+    let locked = app.state.read(crate::private::locked_libraries).await?;
+    if locked.contains(&lib.id) {
+        return Err(AppError::locked());
+    }
     let dir = norm_rel(&q.path);
     let names: Vec<String> = q
         .names
@@ -1264,6 +1274,34 @@ mod tests {
                 drop: vec![2]
             }
         );
+    }
+
+    /// The files of an encrypted group can't be read while it's locked. A zip of its folder says so,
+    /// instead of coming out empty.
+    #[tokio::test]
+    async fn a_locked_folder_gives_no_zip() {
+        use super::*;
+        use crate::crypto;
+        let e = crate::ingest::props::env().await;
+        std::fs::create_dir_all(e.lib.path.join("Trip")).unwrap();
+        std::fs::write(e.lib.path.join("Trip/a.txt"), b"a").unwrap();
+        let g = 850_003; // no other test's group
+        crate::private::tests::encrypted_group(&e.app, g, e.lib.id).await;
+        let ask = || {
+            let q = ZipQ {
+                library_id: e.lib.id,
+                path: "Trip".into(),
+                names: String::new(),
+            };
+            super::zip(State(e.app.clone()), e.caller.clone(), Query(q))
+        };
+        let r = ask().await.unwrap_err();
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.message, crypto::Locked.to_string());
+        crypto::insert(g, crypto::random());
+        let open = ask().await;
+        crypto::forget(g);
+        assert!(open.is_ok());
     }
 
     #[test]

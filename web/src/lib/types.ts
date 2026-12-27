@@ -730,6 +730,18 @@ export interface DeleteResult {
 	refused: string[];
 }
 
+/** Photos and videos to download as one zip. */
+export interface ZipRequest {
+	uids: Uid[];
+	/** What it's called, without `.zip`; else what's in it ("23 photos"). */
+	name?: string;
+}
+
+/** The zip's address (`mediaZipUrl`), for 15 minutes and for the same account. */
+export interface ZipTicket {
+	ticket: string;
+}
+
 export interface FileUploadStart {
 	library_id: number;
 	dir: string;

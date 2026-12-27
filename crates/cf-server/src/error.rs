@@ -60,6 +60,14 @@ impl AppError {
             "That folder is read-only in CloudForm.",
         )
     }
+    /// Files of an encrypted group that nobody in it has unlocked since the server started.
+    pub fn locked() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            codes::READ_ONLY,
+            crate::crypto::Locked.to_string(),
+        )
+    }
     pub fn rate_limited(secs: u64) -> Self {
         Self::new(
             StatusCode::TOO_MANY_REQUESTS,

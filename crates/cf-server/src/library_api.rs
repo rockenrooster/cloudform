@@ -1,6 +1,7 @@
 //! Gallery routes: listing sync, timeline, folders, items, search, favorites, media bytes, backup.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -13,13 +14,13 @@ use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
 use serde::Deserialize;
 
-use crate::app::App;
+use crate::app::{App, PendingZip, random_token};
 use crate::auth::{Caller, Device};
 use crate::cache::{self, Filter};
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library;
-use crate::{albums, ingest, media, scanner};
+use crate::{albums, files, ingest, media, scanner, templates};
 
 type S = State<Arc<App>>;
 /// Per library: item count, newest item uid, its thumbnail version, newest date.
@@ -38,6 +39,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/media/{uid}/thumb", get(thumb))
         .route("/media/{uid}/preview", get(preview))
         .route("/media/{uid}/original", get(original))
+        .route("/media/zip", post(ask_zip))
+        .route("/media/zip/{ticket}", get(zip))
         .route("/backup/check", post(backup_check))
         .route("/backup/uploads", post(backup_start))
         .route("/backup/uploads/{id}", put(backup_chunk))
@@ -865,6 +868,83 @@ async fn original(
     Ok(media::serve_original(&path, &headers, q.download == Some(1), &f.name).await)
 }
 
+/// How long a zip that was asked for can be fetched.
+const ZIP_MS: i64 = 15 * 60_000;
+
+/// The files of picked photos, each with its name, and what a zip of them is called. Only what the
+/// caller may see now; refused while some can't be read (their drive is away, their group is
+/// locked), rather than leaving those out.
+async fn picked(
+    app: &Arc<App>,
+    caller: &Caller,
+    uids: &[Uid],
+) -> ApiResult<(Vec<(std::path::PathBuf, String)>, String)> {
+    let picked = albums::files_for(app, caller, uids).await?;
+    if picked.is_empty() {
+        return Err(AppError::not_found("Those photos aren't there anymore."));
+    }
+    let locked = app.state.read(crate::private::locked_libraries).await?;
+    let mut libs = HashMap::new();
+    let mut out = Vec::with_capacity(picked.len());
+    for f in &picked {
+        if locked.contains(&f.library_id) {
+            return Err(AppError::locked());
+        }
+        if let Entry::Vacant(e) = libs.entry(f.library_id) {
+            e.insert(files::lib_for(app, caller, f.library_id).await?);
+        }
+        let path = library::safe_join(&libs[&f.library_id].path, &f.path)?;
+        out.push((path, f.name.clone()));
+    }
+    Ok((out, templates::counted(picked.iter().map(|f| f.kind))))
+}
+
+/// Picked photos as one zip, in two steps: a browser downloads from an address, and thousands of
+/// ids don't fit in one. This one answers with a ticket for that address, or with what's wrong: a
+/// browser doesn't show why a download failed.
+async fn ask_zip(
+    State(app): S,
+    caller: Caller,
+    Json(r): Json<ZipRequest>,
+) -> ApiResult<Json<ZipTicket>> {
+    picked(&app, &caller, &r.uids).await?;
+    let (ticket, now) = (random_token(24), now_ms());
+    let zip = PendingZip {
+        user_id: caller.user.id,
+        uids: r.uids,
+        name: r.name.filter(|n| !n.trim().is_empty()),
+        created_at: now,
+    };
+    let mut pending = app.pending_zips.lock().unwrap_or_else(|p| p.into_inner());
+    pending.retain(|_, z| now - z.created_at < ZIP_MS);
+    pending.insert(ticket.clone(), zip);
+    Ok(Json(ZipTicket { ticket }))
+}
+
+async fn zip(State(app): S, caller: Caller, Path(ticket): Path<String>) -> ApiResult<Response> {
+    let asked = {
+        let pending = app.pending_zips.lock().unwrap_or_else(|p| p.into_inner());
+        pending
+            .get(&ticket)
+            .filter(|z| z.user_id == caller.user.id && now_ms() - z.created_at < ZIP_MS)
+            .map(|z| (z.uids.clone(), z.name.clone()))
+    };
+    let Some((uids, name)) = asked else {
+        return Err(AppError::not_found(
+            "That download has expired. Start it again.",
+        ));
+    };
+    let (files, counted) = picked(&app, &caller, &uids).await?;
+    app.audit(
+        Some(caller.user.id),
+        caller.client.ip,
+        "download",
+        format!("{counted} as a zip"),
+    )
+    .await;
+    crate::shares::zip_response(files, false, &name.unwrap_or(counted))
+}
+
 // ---------------------------------------------------------------------------
 // Backup (device token)
 // ---------------------------------------------------------------------------
@@ -1070,6 +1150,131 @@ mod tests {
         for q in ["", "2024-07", "phone 2024", "lake 2025"] {
             assert!(dirs(q).await.is_empty(), "{q}");
         }
+    }
+
+    /// Picked photos download as one zip, for whoever asked, with what they may see when it's
+    /// fetched; never with a drive's photos left out because it's away.
+    #[tokio::test]
+    async fn picked_photos_download_as_one_zip() {
+        let e = crate::ingest::props::env().await;
+        let theirs = library::Library {
+            path: e.dir.path().join("theirs"),
+            ..e.lib.clone()
+        };
+        let (path, marker) = (theirs.path.display().to_string(), theirs.marker_id.clone());
+        let id = e.app.state.write(move |c| {
+            c.execute(
+                "INSERT INTO libraries(name, path, writable, marker_id, created_at) VALUES ('Theirs', ?1, 1, ?2, 0)",
+                [path, marker],
+            )?;
+            Ok(c.last_insert_rowid())
+        });
+        let theirs = library::Library {
+            id: id.await.unwrap(),
+            ..theirs
+        };
+        theirs.write_marker("test").unwrap();
+        let mut uids = vec![];
+        for (lib, rel) in [
+            (&e.lib, "2024/a.jpg"),
+            (&e.lib, "2025/A.jpg"),
+            (&e.lib, "2025/clip.mp4"),
+            (&theirs, "2025/secret.jpg"),
+        ] {
+            let p = lib.path.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, rel).unwrap();
+            scanner::index_one(&e.app, lib, rel, None).await.unwrap();
+            let uid = "SELECT uid FROM items WHERE library_id = ?1 AND path = ?2";
+            let uid = |c: &rusqlite::Connection| {
+                Ok(c.query_row(uid, params![lib.id, rel], |r| r.get(0))?)
+            };
+            uids.push(e.app.cache.read_blocking::<String>(uid).unwrap());
+        }
+        let ask = async |caller: &Caller, name: Option<&str>| {
+            let r = ZipRequest {
+                uids: uids.clone(),
+                name: name.map(str::to_string),
+            };
+            let r = ask_zip(State(e.app.clone()), caller.clone(), Json(r)).await;
+            r.map(|t| t.0.ticket)
+        };
+        // The zip's name, and the name and contents of each file in it.
+        let fetch = async |caller: &Caller, ticket: &str| -> ApiResult<(String, Vec<String>)> {
+            let r = zip(State(e.app.clone()), caller.clone(), Path(ticket.into())).await?;
+            let named = r.headers()[axum::http::header::CONTENT_DISPOSITION].to_str();
+            let named = named.unwrap().to_string();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(body.unwrap())).unwrap();
+            let mut files = vec![];
+            for i in 0..z.len() {
+                let mut f = z.by_index(i).unwrap();
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut f, &mut text).unwrap();
+                files.push(format!("{}: {text}", f.name().unwrap()));
+            }
+            Ok((named, files))
+        };
+        let me = &e.caller;
+        let ticket = ask(me, None).await.unwrap();
+        let (named, files) = fetch(me, &ticket).await.unwrap();
+        assert!(named.contains("2 photos and 1 video.zip"), "{named}");
+        // Names that differ only in case would be one file on Windows.
+        assert_eq!(
+            files,
+            [
+                "a.jpg: 2024/a.jpg",
+                "A (2).jpg: 2025/A.jpg",
+                "clip.mp4: 2025/clip.mp4"
+            ]
+        );
+        let album = ask(me, Some("Beach: 2025")).await.unwrap();
+        let (named, _) = fetch(me, &album).await.unwrap();
+        assert!(named.contains("Beach_ 2025.zip"), "{named}");
+
+        // Not for another account, though it sees the same photos, and not for long.
+        let mut other = me.clone();
+        other.user.id += 1;
+        let gone = |r: ApiResult<_>| r.unwrap_err().status == StatusCode::NOT_FOUND;
+        assert!(gone(fetch(&other, &ticket).await) && gone(fetch(me, "made-up").await));
+        for z in e.app.pending_zips.lock().unwrap().values_mut() {
+            z.created_at -= ZIP_MS;
+        }
+        assert!(gone(fetch(me, &ticket).await));
+        // What was taken away since isn't in it.
+        let ticket = ask(me, None).await.unwrap();
+        let none = Caller {
+            libs: vec![],
+            ..me.clone()
+        };
+        assert!(gone(fetch(&none, &ticket).await) && ask(&none, None).await.is_err());
+
+        // While their group is locked, the photos would be left out: refused, both times.
+        let g = 850_002; // no other test's group
+        crate::private::tests::encrypted_group(&e.app, g, e.lib.id).await;
+        let locked = |e: AppError| {
+            let words = crate::crypto::Locked.to_string();
+            (e.status, e.message) == (StatusCode::SERVICE_UNAVAILABLE, words)
+        };
+        assert!(locked(ask(me, None).await.unwrap_err()));
+        assert!(locked(fetch(me, &ticket).await.unwrap_err()));
+        crate::crypto::insert(g, crate::crypto::random());
+        let open = (ask(me, None).await, fetch(me, &ticket).await);
+        crate::crypto::forget(g);
+        assert!(open.0.is_ok() && open.1.unwrap().1.len() == 3);
+        let sql = "UPDATE user_groups SET private = 0";
+        let plain = e.app.state.write(move |c| Ok(c.execute(sql, [])?));
+        plain.await.unwrap();
+
+        let away = e.dir.path().join("away");
+        std::fs::rename(&e.lib.path, &away).unwrap();
+        let both = Caller {
+            libs: vec![e.lib.id, theirs.id],
+            ..me.clone()
+        };
+        let offline = |e: AppError| e.code == codes::LIBRARY_OFFLINE;
+        assert!(offline(ask(&both, None).await.unwrap_err()));
+        assert!(offline(fetch(&both, &ticket).await.unwrap_err()));
     }
 
     /// A file seen again unchanged uses up numbers but saves none, and a restart counts on from

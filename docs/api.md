@@ -170,6 +170,11 @@ Errors that pause backup: 503 `library_offline` (drive missing), 507 `disk_full`
 | `/api/v1/media/{uid}/thumb?v={thumb_v}` | Grid thumbnail (WebP or JPEG). Immutable per `v`; cache forever. |
 | `/api/v1/media/{uid}/preview?size=1080\|1600\|2160\|4096&v={thumb_v}` | Viewer preview, made on first request. Cached a year: clients add `v` so a turned photo is fetched again. |
 | `/api/v1/media/{uid}/original` | The original file, Range supported (video seeking). `?download=1` forces a download. |
+| `POST /api/v1/media/zip` | `ZipRequest` (`uids`, and a `name` for the zip if it shouldn't be called `23 photos`) → `ZipTicket`, for the address below. |
+| `/api/v1/media/zip/{ticket}` | Those originals as one zip (stored, not recompressed; locations kept; a number after names that clash). For 15 minutes, and only for the account that asked: what it may see is looked up again. |
+
+Rather than leaving some out, both zip routes answer 503 while a drive the photos are on is away
+(`library_offline`) or their encrypted group is locked (`/files/zip` too); 404 when none of them is there any more.
 
 `<img>` tags in the web app work through the session cookie. Phones send the bearer token.
 

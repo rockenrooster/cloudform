@@ -1,9 +1,9 @@
 // Actions shared by the grid selection bar, the viewer and the pages.
 import { invalidateAll } from '$app/navigation';
 import { page } from '$app/state';
-import { api } from '#lib/api.ts';
+import { api, mediaZipUrl, originalUrl } from '#lib/api.ts';
 import { plural } from '#lib/format.ts';
-import { confirmDialog, favs, isFav, noteEdited, report, toast } from '#lib/state.svelte.ts';
+import { confirmDialog, favs, isFav, latest, noteEdited, report, toast } from '#lib/state.svelte.ts';
 import type { ItemSummary } from '#lib/types.ts';
 
 /** Runs `fn` over `items` with at most `n` in flight; returns the errors. */
@@ -73,23 +73,22 @@ export async function rotateItems(items: ItemSummary[], degrees: number) {
 	if (done) toast(`Turned ${plural(done, 'item')}${skipped ? `. ${plural(skipped, 'item')} can't be turned here.` : '.'}`);
 }
 
-/** Starts one browser download per URL. */
-export async function download(urls: string[]) {
-	if (
-		urls.length > 10 &&
-		!(await confirmDialog({
-			title: `Download ${urls.length} files?`,
-			body: 'Your browser saves them one at a time and may ask once to allow several downloads.',
-			confirm: 'Download'
-		}))
-	)
-		return;
-	for (const href of urls) {
-		const a = Object.assign(document.createElement('a'), { href, download: '' });
-		document.body.append(a);
-		a.click();
-		a.remove();
-		await new Promise((r) => setTimeout(r, 350));
+/** Starts a browser download. */
+export function download(href: string) {
+	const a = Object.assign(document.createElement('a'), { href, download: '' });
+	document.body.append(a);
+	a.click();
+	a.remove();
+}
+
+/** Downloads originals: one as it is, several as one zip (called `name`, or after what's in it). */
+export async function downloadItems(items: ItemSummary[], name?: string) {
+	if (items.length === 1) return download(originalUrl(items[0].uid, true, latest(items[0]).thumb_v));
+	try {
+		const { ticket } = await api.zip({ uids: items.map((it) => it.uid), name });
+		download(mediaZipUrl(ticket));
+	} catch (e) {
+		report(e);
 	}
 }
 

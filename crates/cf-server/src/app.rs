@@ -78,6 +78,14 @@ pub struct PendingMfa {
     pub webauthn_challenge: Option<Vec<u8>>,
 }
 
+/// Photos an account asked for as one zip, until it's fetched (`library_api::zip`).
+pub struct PendingZip {
+    pub user_id: i64,
+    pub uids: Vec<cf_proto::Uid>,
+    pub name: Option<String>,
+    pub created_at: i64,
+}
+
 pub struct App {
     pub paths: Paths,
     pub state: Arc<Db>,
@@ -94,6 +102,7 @@ pub struct App {
     /// Authenticator-app secrets waiting for their first code: user -> (hex secret, started at).
     pub pending_totp: Mutex<HashMap<i64, (String, i64)>>,
     pub passkey_challenges: Mutex<HashMap<i64, (Vec<u8>, i64)>>,
+    pub pending_zips: Mutex<HashMap<String, PendingZip>>,
     pub media: crate::media::Media,
     pub scanner: crate::scanner::Scanner,
     pub music: crate::music::Music,
@@ -198,6 +207,7 @@ impl App {
             pending_mfa: Mutex::new(HashMap::new()),
             pending_totp: Mutex::new(HashMap::new()),
             passkey_challenges: Mutex::new(HashMap::new()),
+            pending_zips: Mutex::new(HashMap::new()),
             seq: AtomicI64::new(seq),
             cache_id,
             untrusted_proxy: Mutex::new(None),

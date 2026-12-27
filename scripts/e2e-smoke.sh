@@ -16,6 +16,15 @@ fail() { echo "FAIL  $*"; exit 1; }
 # fails on a closed pipe (and with pipefail, the test does).
 has() { local all; all=$(cat); grep -q "$@" <<<"$all"; }
 
+DATED() { # a zip, and the folder its files came from: each has its file's date (a zip knows every other second)
+  python - "$1" "$2" <<'EOF' || fail "files in a zip must keep their dates"
+import os, sys, time, zipfile
+for i in zipfile.ZipFile(sys.argv[1]).infolist():
+    here, there = time.mktime(i.date_time + (0, 0, -1)), os.path.getmtime(os.path.join(sys.argv[2], i.filename))
+    assert abs(here - there) <= 2, (i.filename, i.date_time, time.localtime(there))
+EOF
+}
+
 rm -rf "$WORK"; mkdir -p "$WORK/lib/Media/2025"
 python "$ROOT/scripts/make-test-media.py" "$WORK/phone" 12 >/dev/null 2>&1
 cp "$WORK/phone/DCIM/Camera/IMG_20250608_110100.jpg" "$WORK/lib/Media/2025/"   # "already synced" file
@@ -80,6 +89,19 @@ V=$(curl -sf "${C[@]}" "$S/api/v1/folders?library_id=1&dir=2026" | J "print([i['
 [[ $(curl -s "${C[@]}" -o /dev/null -w "%{http_code}" -H "Range: bytes=0-9" "$S/api/v1/media/$V/original") == 206 ]] || fail "range"
 pass "thumbnails, video poster, range requests"
 
+# Several photos download as one zip: a ticket, then the zip, for the account that asked.
+ZIPTICKET() { curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/media/zip" -d "{\"uids\":$UIDS}" | J "print(d['ticket'])" | tr -d '\r'; }
+ZT=$(ZIPTICKET)
+curl -sf "${C[@]}" -D "$WORK/pick.h" "$S/api/v1/media/zip/$ZT" -o "$WORK/pick.zip" || fail "download picked photos"
+grep -qi '^content-disposition: attachment.*2 photos.zip' "$WORK/pick.h" || fail "a zip of picked photos says what it holds: $(cat "$WORK/pick.h")"
+python -c "
+import os,sys,zipfile
+z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==2, z.namelist()
+for n in z.namelist(): assert z.read(n)==open(os.path.join(sys.argv[2],n),'rb').read(), n" "$WORK/pick.zip" "$WORK/lib/Media/2026" || fail "the zip holds the picked photos as they are"
+DATED "$WORK/pick.zip" "$WORK/lib/Media/2026"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$S/api/v1/media/zip/$ZT") == 401 ]] || fail "a zip's ticket is no way in"
+pass "picked photos download as one zip"
+
 curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Picks\",\"items\":$UIDS}" >/dev/null
 FA=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/albums" -d "{\"name\":\"Ski Trip\",\"items\":$UIDS,\"move_into_folder\":true}" | J "print(d['id'])")
 [[ -d "$WORK/lib/Media/2026/Ski Trip" ]] || fail "folder album folder"
@@ -143,14 +165,6 @@ PAGE=$(curl -sf "$S/s/$TOKEN")
 echo "$PAGE" | grep -q 'og:title' || fail "share page OG tags"
 curl -sf "$S/s/$TOKEN/zip" -o "$WORK/share.zip"
 python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())>=4, z.namelist()" "$WORK/share.zip" || fail "zip"
-DATED() { # a zip, and the folder its files came from: each has its file's date (a zip knows every other second)
-  python - "$1" "$2" <<'EOF' || fail "files in a zip must keep their dates"
-import os, sys, time, zipfile
-for i in zipfile.ZipFile(sys.argv[1]).infolist():
-    here, there = time.mktime(i.date_time + (0, 0, -1)), os.path.getmtime(os.path.join(sys.argv[2], i.filename))
-    assert abs(here - there) <= 2, (i.filename, i.date_time, time.localtime(there))
-EOF
-}
 DATED "$WORK/share.zip" "$WORK/lib/Media/2025"
 pass "share link page + streamed zip"
 PTOK=$(curl -sf "${C[@]}" "${JSON[@]}" -X POST "$S/api/v1/shares" -d "{\"target\":{\"type\":\"folder\",\"library_id\":1,\"dir\":\"2024\"},\"password\":\"open sesame\"}" | J "print(d['token'])")
@@ -400,6 +414,8 @@ curl -sf -H "Authorization: Bearer $PTOKEN" "$S/api/v1/device/server-update" | J
 "$BIN/cf-cli$EXE" --profile "$WORK/kidcli" trash-list | has "2024/$MIS" && fail "kid's phone sees the owner's Trash"
 curl -sf "${K[@]}" -X POST "$S/api/v1/trash/$KTID/restore" >/dev/null || fail "kid's undo"
 [[ -f "$WORK/lib/Media/$KREL" ]] || fail "kid's undo didn't put the video back"
+# A zip someone else asked for isn't kid's, though kid sees the same photos.
+[[ $(curl -s -o /dev/null -w "%{http_code}" "${K[@]}" "$S/api/v1/media/zip/$(ZIPTICKET)") == 404 ]] || fail "kid fetched the owner's zip"
 # A browser upload is its uploader's.
 UP=$(curl -sf "${K[@]}" "${JSON[@]}" -X POST "$S/api/v1/files/uploads" -d '{"library_id":1,"dir":"2026","name":"kid-note.txt","size":5}' | J "print(d['upload_id'])" | tr -d '\r')
 printf hello | curl -sf "${K[@]}" -H "content-type: application/octet-stream" -X PUT --data-binary @- "$S/api/v1/files/uploads/$UP?offset=0" >/dev/null || fail "kid's upload"

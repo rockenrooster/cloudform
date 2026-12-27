@@ -822,6 +822,17 @@ on('DELETE', `${A}/favorites/([^/]+)`, ({ u, m }) => {
 	const it = items.get(m[1]);
 	if (it) it.favorite = false;
 });
+// Several photos as one zip: a ticket, then the zip (the mock's is empty).
+on('POST', `${A}/media/zip`, ({ u, body }) => {
+	need(u);
+	if (!body.uids?.some((id) => items.has(id))) fail(404, 'not_found', "Those photos aren't there anymore.");
+	return { ticket: token(24) };
+});
+on('GET', `${A}/media/zip/([^/]+)`, ({ u, res }) => {
+	need(u);
+	res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="photos.zip"', 'X-Cloudform-Version': VERSION });
+	res.end(Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'binary'));
+});
 // Turning: a new version, and the shape swapped for a quarter turn (the mock's pictures don't turn).
 const turnedOps = new Set();
 on('POST', `${A}/items/([^/]+)/rotate`, ({ u, m, body }) => {

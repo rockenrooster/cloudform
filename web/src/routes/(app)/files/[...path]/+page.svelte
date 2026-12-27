@@ -196,7 +196,7 @@
 	/** One file downloads as it is; folders and several things come as one zip. */
 	function downloadPicked() {
 		const one = picked.length === 1 && !picked[0].is_dir;
-		download([one ? fileUrl(L!.library_id, pathOf(picked[0])) : zipUrl(L!.library_id, L!.path, picked.map((e) => e.name))]);
+		download(one ? fileUrl(L!.library_id, pathOf(picked[0])) : zipUrl(L!.library_id, L!.path, picked.map((e) => e.name)));
 	}
 
 	async function showInAlbums() {
@@ -388,7 +388,7 @@
 						role="menuitem"
 						onclick={() => {
 							menuOpen = false;
-							download([zipUrl(L.library_id, L.path)]);
+							download(zipUrl(L.library_id, L.path));
 						}}><Icon name="archive" size={18} />Download as zip</button
 					>
 					{#if photoLib}
