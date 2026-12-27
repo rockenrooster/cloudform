@@ -777,17 +777,24 @@ on('GET', `${A}/items/([^/]+)`, ({ u, m }) => {
 });
 // Every word, in any order: in the path, or a date the photo was taken on (a month's name needs a year beside it).
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-const monthNamed = (w) => MONTHS.findIndex((m) => w === m || w === m.slice(0, 3)) + 1;
+const monthNamed = (w) => (w.length >= 3 ? MONTHS.findIndex((m) => m.startsWith(w)) + 1 : 0);
 function searchTerms(words) {
-	const year = words.some(monthNamed) && words.find((w) => /^\d{4}$/.test(w));
+	const two = (n) => String(n).padStart(2, '0');
+	const named = words.find(monthNamed);
+	const year = named && words.find((w) => /^\d{4}$/.test(w));
 	const isDate = (w) => /^\d{4}(-\d\d){0,2}$/.test(w);
 	return words
 		.filter((w) => w !== year)
-		.map((w) => (year && monthNamed(w) ? { words: [w, year], date: `${year}-${String(monthNamed(w)).padStart(2, '0')}` } : { words: [w], date: isDate(w) ? w : null }));
+		.map((w) => {
+			if (year && monthNamed(w)) return { words: [w, year], date: `${year}-${two(monthNamed(w))}` };
+			const day = year && /^\d\d?$/.test(w) ? `${year}-${two(monthNamed(named))}-${two(w)}` : null;
+			return { words: [w], date: isDate(w) ? w : day };
+		});
 }
 on('GET', `${A}/search`, ({ u, url }) => {
 	need(u);
-	const words = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 10);
+	const typed = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/);
+	const words = typed.map((w) => w.replace(/,+$/, '')).filter(Boolean).slice(0, 10);
 	const terms = searchTerms(words);
 	const has = (text) => (w) => text.toLowerCase().includes(w);
 	const localDay = (it) => new Date(it.taken_at + (it.tz ?? 0) * 60e3).toISOString().slice(0, 10);

@@ -69,7 +69,7 @@ FOUND() { # the photos a search finds | its folders
     | J "print(' '.join(sorted(i['path'] for i in d['items'])) + ' | ' + ' '.join(x['dir'] for x in d['dirs']))" | tr -d '\r'
 }
 for _ in $(seq 1 20); do [[ $(FOUND 2023-07) == " | " ]] || break; sleep 0.5; done
-for q in 2023-07 2023-07-16 "July 2023" "2023 jul" "img 2023-07"; do
+for q in 2023-07 2023-07-16 "July 2023" "2023 jul" "July 16, 2023" "img 2023-07"; do
   [[ $(FOUND "$q") == "2023/IMG_20240716_160600.jpg | " ]] || fail "searching for \"$q\": $(FOUND "$q")"
 done
 [[ $(FOUND "2023-07-15") == " | " && $(FOUND july) == " | " ]] || fail "another day, and a month's name without a year, find nothing"

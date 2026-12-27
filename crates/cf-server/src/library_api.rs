@@ -469,10 +469,13 @@ const MONTHS: [&str; 12] = [
     "december",
 ];
 
-/// The month (1 to 12) an English name says, whole or its first three letters, in any case.
+/// The month (1 to 12) an English name says, whole or cut short after three letters or more
+/// (`Sept`), in any case.
 fn month_named(w: &str) -> Option<usize> {
     let w = w.to_ascii_lowercase();
-    let at = MONTHS.iter().position(|m| w == *m || w == m[..3])?;
+    let at = MONTHS
+        .iter()
+        .position(|m| w.len() >= 3 && m.starts_with(&w))?;
     Some(at + 1)
 }
 
@@ -511,17 +514,22 @@ struct Term<'a> {
 }
 
 /// What the words of a search ask for: each word one thing, but a month's name and the year beside
-/// it are one together. Without a year a month's name is only a name: `may` isn't every May.
+/// it are one together, and a number with them is that day too (`July 4, 2024`). Without a year a
+/// month's name is only a name: `may` isn't every May.
 fn terms<'a>(words: &[&'a str]) -> Vec<Term<'a>> {
-    let months = words.iter().any(|w| month_named(w).is_some());
+    let month = words.iter().find_map(|w| month_named(w));
     let is_year = |w: &&str| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit());
-    let year = words.iter().copied().find(is_year).filter(|_| months);
+    let year = words.iter().copied().find(is_year);
     let mut out = vec![];
     for &w in words {
-        let (words, taken) = match (year, month_named(w)) {
-            (Some(y), Some(m)) => (vec![w, y], date_word(&format!("{y}-{m:02}"))),
-            (Some(y), None) if y == w => continue,
-            _ => (vec![w], date_word(w)),
+        let (words, taken) = match (year.zip(month), month_named(w)) {
+            (Some((y, _)), Some(m)) => (vec![w, y], date_word(&format!("{y}-{m:02}"))),
+            (Some((y, _)), None) if y == w => continue,
+            (Some((y, m)), None) => {
+                let day = || date_word(&format!("{y}-{m:02}-{w:0>2}"));
+                (vec![w], date_word(w).or_else(day))
+            }
+            (None, _) => (vec![w], date_word(w)),
         };
         out.push(Term { words, taken });
     }
@@ -592,7 +600,8 @@ async fn search(
     let res = app
         .cache
         .read(move |c| {
-            let words: Vec<&str> = q.q.split_whitespace().take(SEARCH_WORDS).collect();
+            let words = q.q.split_whitespace().map(|w| w.trim_end_matches(','));
+            let words: Vec<&str> = words.filter(|w| !w.is_empty()).take(SEARCH_WORDS).collect();
             let mut args: Vec<Value> = vec![from.into(), to.into()];
             let fits = fits(&words, &libs, &mut args);
             let args: Vec<&dyn ToSql> = args.iter().map(|a| a as &dyn ToSql).collect();
@@ -990,7 +999,7 @@ mod tests {
         assert_eq!(find(me, "0%", None).await, ["2025/100%.jpg"]);
         assert!(find(me, "i_g", None).await.is_empty());
         assert_eq!(find(me, "", None).await.len(), 5);
-        assert_eq!(find(me, "  ", None).await.len(), 5);
+        assert_eq!(find(me, " , ", None).await.len(), 5);
         let y2025 = Some(1_735_689_600_000);
         assert_eq!(
             find(me, "img", y2025).await,
@@ -1023,6 +1032,10 @@ mod tests {
             "July 2024",
             "2024 jul",
             "phone 2024",
+            // As people type them. Its name has no 31 in it.
+            "July 31, 2024",
+            "31 july 2024",
+            "Phone, 2024",
         ] {
             assert_eq!(find(me, q, None).await, [evening], "{q}");
         }
@@ -1032,6 +1045,10 @@ mod tests {
             "2024-07-30",
             "2024-07-32",
             "aug 2024",
+            "July 30, 2024",
+            "July 32, 2024",
+            "ju 2024",
+            "julyish 2024",
         ] {
             assert!(find(me, q, None).await.is_empty(), "{q}");
         }
@@ -1039,7 +1056,9 @@ mod tests {
         // A month's name is one only with a year; without, it's a name like any other.
         let may = "Phone/May and Tom.jpg";
         assert_eq!(find(me, "may", None).await, [may]);
-        assert_eq!(find(me, "February 2023", None).await, [may]);
+        for q in ["February 2023", "Febr 2023", "febru, 2023", "Feb 3, 2023"] {
+            assert_eq!(find(me, q, None).await, [may], "{q}");
+        }
         assert!(find(me, "february", None).await.is_empty());
 
         // Folders by their names alone.
