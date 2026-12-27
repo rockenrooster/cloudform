@@ -64,6 +64,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Windows' answer while another program has a file open: a sharing or a lock violation.
+pub fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
 /// Renames within a drive, failing if `to` exists (std::fs::rename would replace it on Windows).
 #[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {

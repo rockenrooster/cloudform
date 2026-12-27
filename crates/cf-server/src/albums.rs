@@ -18,7 +18,7 @@ use crate::cache;
 use crate::db::now_ms;
 use crate::error::{ApiResult, AppError};
 use crate::library::{self, Library, free_name, sanitize_name};
-use crate::{fsutil, scanner};
+use crate::scanner;
 
 type S = State<Arc<App>>;
 
@@ -591,9 +591,8 @@ async fn move_item(
     }
     let name = f.name.clone();
     let to = tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
-        std::fs::create_dir_all(&to_dir)?;
         let target = free_name(&to_dir, &name, None);
-        fsutil::rename_no_replace(&from, &target)?;
+        library::move_no_replace(&from, &target)?;
         Ok(target)
     })
     .await
@@ -860,8 +859,7 @@ async fn patch(
             };
             let from = library::safe_join(&lib.path, &dir)?;
             let to = library::safe_join(&lib.path, &new_dir)?;
-            library::move_no_replace(&from, &to)
-                .map_err(|_| AppError::conflict("A folder with that name already exists."))?;
+            library::move_no_replace(&from, &to)?;
             fix_paths(&app, lib_id, &dir, &new_dir).await?;
             crate::shares::fix_paths(&app, lib_id, &dir, &new_dir).await?;
             scanner::moved(&app, &lib, &dir, &new_dir).await?;

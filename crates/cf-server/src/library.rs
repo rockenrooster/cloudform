@@ -352,16 +352,36 @@ fn only_case(from: &Path, to: &Path) -> bool {
     cfg!(windows) && from != to && fold(from) == fold(to)
 }
 
-/// Moves a file or folder within one drive without ever replacing an existing target.
+/// Moves a file or folder within one drive without ever replacing an existing target. A refusal the
+/// person can do something about is an [`AppError`] that says so.
 pub fn move_no_replace(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let taken = || AppError::conflict("Something with that name is already there.");
     if to.exists() && !only_case(from, to) {
-        anyhow::bail!("{} already exists", to.display());
+        return Err(taken().into());
     }
-    crate::fsutil::rename_no_replace(from, to)
-        .with_context(|| format!("move {} -> {}", from.display(), to.display()))
+    let Err(e) = crate::fsutil::rename_no_replace(from, to) else {
+        return Ok(());
+    };
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    let refusal = if e.kind() == std::io::ErrorKind::AlreadyExists {
+        taken()
+    } else if crate::fsutil::in_use(&e) {
+        AppError::open_elsewhere(&format!("“{name}”"))
+    } else if cfg!(windows) && e.raw_os_error() == Some(5) && from.is_dir() {
+        // What Windows calls "access denied" is, for a folder, nearly always an open file in it.
+        AppError::conflict(format!(
+            "“{name}” can't be moved now. Something in it is probably open in another program: close it there, then try again."
+        ))
+    } else if e.kind() == std::io::ErrorKind::NotFound && !from.exists() {
+        AppError::not_found(format!("“{name}” isn't there anymore."))
+    } else {
+        return Err(e).with_context(|| format!("move {} -> {}", from.display(), to.display()));
+    };
+    tracing::info!("can't move {}: {e}", from.display());
+    Err(refusal.into())
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {
@@ -488,8 +508,19 @@ mod tests {
         std::fs::create_dir(p("trip")).unwrap();
         std::fs::write(p("trip/a.jpg"), b"a").unwrap();
         std::fs::write(p("trip/b.jpg"), b"b").unwrap();
-        assert!(move_no_replace(&p("trip/a.jpg"), &p("trip/b.jpg")).is_err());
+        let refusal = |from: &str, to: &str| {
+            let e = move_no_replace(&p(from), &p(to)).unwrap_err();
+            e.downcast::<AppError>().unwrap().message
+        };
+        assert_eq!(
+            refusal("trip/a.jpg", "trip/b.jpg"),
+            "Something with that name is already there."
+        );
         assert_eq!(std::fs::read(p("trip/b.jpg")).unwrap(), b"b");
+        assert_eq!(
+            refusal("trip/gone.jpg", "c.jpg"),
+            "“gone.jpg” isn't there anymore."
+        );
         move_no_replace(&p("trip"), &p("Trip")).unwrap();
         move_no_replace(&p("Trip/a.jpg"), &p("Trip/A.JPG")).unwrap();
         let names = |dir: std::path::PathBuf| -> Vec<String> {

@@ -217,15 +217,6 @@ fn refusal(e: anyhow::Error) -> AppError {
     if crypto::is_locked_any(&e) {
         return AppError::locked();
     }
-    // Windows: another program has the file open (a sharing or lock violation).
-    if e.chain()
-        .filter_map(|x| x.downcast_ref::<io::Error>())
-        .any(|io| matches!(io.raw_os_error(), Some(32 | 33)))
-    {
-        return AppError::conflict(
-            "That file is open in another program. Close it there, then try again.",
-        );
-    }
     e.into()
 }
 

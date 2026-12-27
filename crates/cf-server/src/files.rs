@@ -392,8 +392,7 @@ async fn rename(
         format!("{parent_rel}/{name}")
     };
     let to = safe_join(&lib.path, &to_rel)?;
-    library::move_no_replace(&from, &to)
-        .map_err(|_| AppError::conflict("Something with that name is already there."))?;
+    library::move_no_replace(&from, &to)?;
     albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
     crate::shares::fix_paths(&app, lib.id, &rel, &to_rel).await?;
     scanner::moved(&app, &lib, &rel, &to_rel).await?;
@@ -431,8 +430,7 @@ async fn move_files(
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or_else(|| AppError::bad("Bad path."))?;
         let target = free_name(&dest, &name, None);
-        library::move_no_replace(&from, &target)
-            .map_err(|e| AppError::internal(format!("{e:#}")))?;
+        library::move_no_replace(&from, &target)?;
         let to_rel = library::rel_of(&lib.path, &target).unwrap_or_default();
         albums::fix_paths(&app, lib.id, &rel, &to_rel).await?;
         crate::shares::fix_paths(&app, lib.id, &rel, &to_rel).await?;
@@ -505,7 +503,7 @@ pub(crate) async fn trash_one(
             .state
             .write(move |c| Ok(c.execute("DELETE FROM trash WHERE id = ?1", [id])?))
             .await;
-        return Err(AppError::internal(format!("{e:#}")));
+        return Err(e.into());
     }
     // Who added it goes into the Trash with it (and back out on restore): a file put at its old
     // path later isn't theirs.
@@ -547,8 +545,14 @@ async fn delete_files(
         }));
     }
     let mut trash_ids = vec![];
-    for rel in rels {
-        if let Some(id) = trash_one(&app, &lib, &rel, caller.user.id).await? {
+    for (done, rel) in rels.iter().enumerate() {
+        // One can't go (it's open in another program, say): those before it are in the Trash by now.
+        // The app says so, and can put them back.
+        let stopped = |e: AppError| {
+            e.with_detail(serde_json::json!({ "trash_ids": trash_ids, "done": done }))
+        };
+        let moved = trash_one(&app, &lib, rel, caller.user.id).await;
+        if let Some(id) = moved.map_err(stopped)? {
             trash_ids.push(id);
             app.audit(
                 Some(caller.user.id),
@@ -961,7 +965,7 @@ async fn restore(State(app): S, caller: Caller, Path(id): Path<i64>) -> ApiResul
     }
     std::fs::create_dir_all(&parent)?;
     let target = free_name(&parent, &name, None);
-    library::move_no_replace(&from, &target).map_err(|e| AppError::internal(format!("{e:#}")))?;
+    library::move_no_replace(&from, &target)?;
     if let Some(slot) = from.parent() {
         let _ = std::fs::remove_dir(slot);
     }
@@ -1302,6 +1306,75 @@ mod tests {
         let open = ask().await;
         crypto::forget(g);
         assert!(open.is_ok());
+    }
+
+    /// While another program has a file open, Windows lets nobody move it. Deleting or renaming it says
+    /// so in words that help, and when several were to go, which of them did.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_open_in_another_program_stays_and_is_named() {
+        use super::*;
+        use std::os::windows::fs::OpenOptionsExt;
+        let e = crate::ingest::props::env().await;
+        let me = Caller {
+            device_id: None,
+            ..e.caller.clone()
+        };
+        let at = |rel: &str| e.lib.path.join(rel);
+        std::fs::create_dir_all(at("Trip")).unwrap();
+        for f in ["a.txt", "b.txt", "c.txt", "Trip/d.txt"] {
+            std::fs::write(at(f), f).unwrap();
+        }
+        // Like most programs open a file: others may read it, and no more.
+        let open = |rel: &str| {
+            let mut how = std::fs::OpenOptions::new();
+            how.read(true).share_mode(1).open(at(rel)).unwrap()
+        };
+        let delete = async |paths: &[&str]| {
+            let r = DeleteRequest {
+                library_id: e.lib.id,
+                paths: paths.iter().map(|p| p.to_string()).collect(),
+                dry_run: false,
+            };
+            let r = delete_files(State(e.app.clone()), me.clone(), Json(r)).await;
+            r.map(|r| r.0.trash_ids)
+        };
+        let rename_to = async |path: &str, new_name: &str| {
+            let r = RenameRequest {
+                library_id: e.lib.id,
+                path: path.into(),
+                new_name: new_name.into(),
+            };
+            rename(State(e.app.clone()), me.clone(), Json(r)).await
+        };
+        let trash = || {
+            let ids = |c: &rusqlite::Connection| {
+                let mut st = c.prepare("SELECT id FROM trash")?;
+                let ids = st.query_map([], |r| r.get(0))?;
+                Ok(ids.collect::<Result<Vec<i64>, _>>()?)
+            };
+            e.app.state.read_blocking(ids).unwrap()
+        };
+        const OPEN: &str = "“b.txt” is open in another program. Close it there, then try again.";
+
+        let held = open("b.txt");
+        let r = delete(&["a.txt", "b.txt", "c.txt"]).await.unwrap_err();
+        assert_eq!((r.status, r.message.as_str()), (StatusCode::CONFLICT, OPEN));
+        let went = serde_json::json!({ "trash_ids": trash(), "done": 1 });
+        assert_eq!(r.detail, Some(went));
+        assert_eq!(trash().len(), 1, "a record of a file that didn't go");
+        assert!(!at("a.txt").exists() && at("b.txt").exists() && at("c.txt").exists());
+        assert_eq!(rename_to("b.txt", "x.txt").await.unwrap_err().message, OPEN);
+        drop(held);
+        // A folder can't move while something in it is open.
+        let held = open("Trip/d.txt");
+        let r = rename_to("Trip", "Trip 2").await.unwrap_err();
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        assert!(r.message.starts_with("“Trip” can't be moved now."), "{r}");
+        drop(held);
+
+        rename_to("Trip", "Trip 2").await.unwrap();
+        assert_eq!(delete(&["b.txt", "c.txt"]).await.unwrap().len(), 2);
     }
 
     #[test]

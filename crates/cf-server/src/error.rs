@@ -46,6 +46,13 @@ impl AppError {
     pub fn conflict(m: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, codes::CONFLICT, m)
     }
+    /// Something on the PC that `what` names can't be moved or changed now: Windows keeps it as it is
+    /// while another program has it open.
+    pub fn open_elsewhere(what: &str) -> Self {
+        Self::conflict(format!(
+            "{what} is open in another program. Close it there, then try again."
+        ))
+    }
     pub fn home_only() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,
@@ -105,6 +112,14 @@ impl From<anyhow::Error> for AppError {
         // Typed errors raised deep inside blocking code travel through anyhow.
         match e.downcast::<AppError>() {
             Ok(a) => a,
+            Err(e)
+                if e.chain()
+                    .filter_map(|x| x.downcast_ref::<std::io::Error>())
+                    .any(crate::fsutil::in_use) =>
+            {
+                tracing::warn!("open in another program: {e:#}");
+                AppError::open_elsewhere("That file")
+            }
             Err(e) => {
                 tracing::error!("internal error: {e:#}");
                 AppError::internal(
