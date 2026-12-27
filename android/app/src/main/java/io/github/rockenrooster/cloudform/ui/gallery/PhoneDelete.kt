@@ -1,12 +1,8 @@
 package io.github.rockenrooster.cloudform.ui.gallery
 
-import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rockenrooster.cloudform.ui.Routes
+import io.github.rockenrooster.cloudform.ui.backup.rememberAndroidAsk
 
 /**
  * Deleting mistaken pictures from this phone, for the viewer and the selection bar. Only photos this
@@ -50,9 +47,10 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
     /** Deleted: where to put it back is one tap away. */
     fun saidDeleted(text: String) = snack.show(text, "Trash") { nav.navigate(Routes.TRASH) }
 
-    val phoneTrash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+    var here by remember { mutableIntStateOf(0) } // how many of them this phone still had
+    val phoneTrash = rememberAndroidAsk({ resolver, uris -> MediaStore.createTrashRequest(resolver, uris, true) }) { allowed, _ ->
         saidDeleted(
-            if (r.resultCode == Activity.RESULT_OK) deleted(count)
+            if (allowed == here) deleted(count)
             else if (count == 1) "In Cloud's Trash. The phone's copy stays."
             else "In Cloud's Trash. The phone's copies stay.",
         )
@@ -79,8 +77,8 @@ fun rememberPhoneDelete(onDone: () -> Unit): (List<String>) -> Unit {
                             trashed.mapNotNull { t -> t.localId?.let(Uri::parse) }.filter { stillOnPhone(ctx, it) }
                         }
                         if (local.isNotEmpty()) {
-                            val request = MediaStore.createTrashRequest(ctx.contentResolver, local, true)
-                            phoneTrash.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                            here = local.size
+                            phoneTrash.ask(local)
                         } else {
                             saidDeleted(deleted(count))
                             done()

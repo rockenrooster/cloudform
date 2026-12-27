@@ -1,13 +1,11 @@
 package io.github.rockenrooster.cloudform.ui.backup
 
-import android.app.Activity
 import android.content.Context
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -61,6 +59,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.Job
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -638,6 +638,7 @@ internal class FreeUp {
     var busy by mutableStateOf<String?>(null)
     var message by mutableStateOf<String?>(null)
     var asking by mutableStateOf<List<PhoneItem>?>(null)
+    internal var checking by mutableStateOf<Job?>(null)
 
     fun ask(chosen: List<PhoneItem>) {
         asking = chosen
@@ -645,9 +646,29 @@ internal class FreeUp {
 
     @Composable
     fun Notices() {
-        busy?.let { Callout(it, modifier = Modifier.padding(Tokens.Space.md)) }
+        busy?.let {
+            val job = checking
+            Callout(it, modifier = Modifier.padding(Tokens.Space.md), action = if (job != null) "Stop" else null) {
+                job?.cancel()
+                message = "Stopped. Nothing was deleted."
+            }
+        }
         message?.let { Callout(it, modifier = Modifier.padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.xs)) }
     }
+}
+
+/** What the PC reads again before it answers once: so many files or bytes that it's done in a minute or so. */
+private const val CHECK_FILES = 200
+private const val CHECK_BYTES = 1_000_000_000L
+
+/** What came of it: [freed] bytes of [all] files' worth, and [kept] files the PC couldn't confirm. */
+internal fun freedText(freed: Long, all: Boolean, kept: Int): String {
+    val left = if (kept == 0) "" else " ${plural(kept, "file")} couldn't be confirmed in Cloud, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
+    return when {
+        freed == 0L -> "Nothing was deleted."
+        all -> "Freed ${formatBytes(freed)} on this phone. Cloud keeps its copies."
+        else -> "Freed ${formatBytes(freed)} on this phone. Cloud keeps its copies. The rest is still here."
+    } + left
 }
 
 @Composable
@@ -657,14 +678,23 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
     val scope = rememberCoroutineScope()
     val f = remember { FreeUp() }
     val freed by rememberUpdatedState(onFreed)
-    var pending by remember { mutableStateOf<List<PhoneItem>>(emptyList()) }
-    val deleter = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-        if (r.resultCode == Activity.RESULT_OK) {
-            f.message = "Freed ${formatBytes(pending.sumOf { it.size })} on this phone. Cloud keeps its copies."
-            freed()
-        } else {
-            f.message = "Nothing was deleted."
-        }
+    var confirmed by remember { mutableStateOf<List<PhoneItem>>(emptyList()) }
+    var kept by remember { mutableIntStateOf(0) }
+    val android = rememberAndroidAsk({ resolver, uris -> MediaStore.createDeleteRequest(resolver, uris) }) { allowed, refused ->
+        val bytes = confirmed.take(allowed).sumOf { it.size }
+        f.busy = null
+        f.message = if (refused) "Android didn't let CloudForm ask about these. Try fewer at a time." else freedText(bytes, allowed == confirmed.size, kept)
+        if (allowed > 0) freed()
+    }
+    LaunchedEffect(android.part) {
+        if (android.of > 1 && android.part > 0) f.busy = "Android asks about 2,000 at a time. This is part ${android.part} of ${android.of}."
+    }
+    // Thousands of files take the PC minutes: the screen stays on, so the phone doesn't stop asking.
+    val view = LocalView.current
+    val working = f.checking != null
+    DisposableEffect(working) {
+        view.keepScreenOn = working
+        onDispose { view.keepScreenOn = false }
     }
     f.asking?.let { chosen ->
         DangerConfirm(
@@ -674,26 +704,27 @@ internal fun rememberFreeUp(onFreed: () -> Unit): FreeUp {
             confirm = "Check and free up",
             onConfirm = {
                 f.asking = null
-                f.busy = "Checking with Cloud that it still has these…"
                 f.message = null
-                scope.launch {
+                f.checking = scope.launch {
                     try {
-                        val verified = g.core.verifyForFreeUp(chosen.map { it.toLocal() }).toSet()
-                        val ok = chosen.filter { it.localId in verified }
-                        val kept = chosen.size - ok.size
-                        if (ok.isEmpty()) {
-                            f.message = "Cloud couldn't confirm these files yet, so nothing was deleted."
-                        } else {
-                            pending = ok
-                            if (kept > 0) f.message = "${plural(kept, "file")} couldn't be confirmed in Cloud, so ${if (kept == 1) "it stays" else "they stay"} on this phone."
-                            val request = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
-                            deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                        val ok = mutableListOf<PhoneItem>()
+                        var asked = 0
+                        for (part in chosen.inPortions(CHECK_FILES, CHECK_BYTES) { it.size }) {
+                            f.busy = "Checking that Cloud still has these…" + if (asked > 0) " ${grouped(asked.toLong())} of ${grouped(chosen.size.toLong())}" else ""
+                            val verified = g.core.verifyForFreeUp(part.map { it.toLocal() }).toSet()
+                            ok += part.filter { it.localId in verified }
+                            asked += part.size
                         }
+                        confirmed = ok
+                        kept = chosen.size - ok.size
+                        if (ok.isEmpty()) f.message = "Cloud couldn't confirm these files yet, so nothing was deleted."
+                        else android.ask(ok.map { it.uri })
                     } catch (e: FfiException) {
                         g.session.check(e)
                         f.message = e.plain()
                     } finally {
                         f.busy = null
+                        f.checking = null
                     }
                 }
             },
