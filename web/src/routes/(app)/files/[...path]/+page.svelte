@@ -89,9 +89,14 @@
 	// ------------------------------------------------------------------ selection
 	const sel = new SvelteSet<string>();
 	let gallery = $state<ReturnType<typeof Gallery>>();
+	// Another folder begins with nothing picked. The same one read again (an upload arrived, say) keeps what's still in it.
+	let pickedIn = '';
 	$effect.pre(() => {
-		void L;
-		untrack(() => sel.clear());
+		const [folder, names] = [viewKey, new Set(L?.entries.map((e) => e.name))];
+		untrack(() => {
+			for (const n of [...sel]) if (folder !== pickedIn || !names.has(n)) sel.delete(n);
+			pickedIn = folder;
+		});
 	});
 	$effect(() => {
 		if (sel.size) untrack(() => gallery?.clearSelection());
