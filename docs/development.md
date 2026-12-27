@@ -54,8 +54,9 @@ nothing else.
 
 Every push to `main` (docs and Markdown aside) builds and publishes a signed release
 (`.github/workflows/release.yml`): `v<major>.<minor>.<build>`, with major.minor from `Cargo.toml` and
-build = one more than the latest release's (from its tag), so don't delete release tags. It runs all
-of CI's tests (`ci.yml`) first and releases nothing if one fails. Then it builds
+build = one more than the latest release's (from its tag), so don't delete release tags. All of CI's
+tests (`ci.yml`), the phone's app and the server's programs run side by side, and nothing is signed or
+released if one of them fails. Once all are done it signs, builds
 `Cloudform-Setup.exe` from the signed server zip (`installer/Cloudform.iss`, Inno Setup 6) and tests
 it on the runner first: a silent install, the service answering as the new version, and a silent
 uninstall that leaves no service or files. The notes list the commits since the previous release.
