@@ -1,6 +1,6 @@
 //! Albums: curated (files stay put) and folder albums (real subfolders of a year folder).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -511,13 +511,15 @@ async fn detail(
     }))
 }
 
-/// Visible items for uids, with their library.
+/// Visible items for uids, each once, with their library.
 pub(crate) async fn files_for(
     app: &Arc<App>,
     caller: &Caller,
     uids: &[Uid],
 ) -> ApiResult<Vec<cache::ItemFile>> {
-    let uids = uids.to_vec();
+    let mut seen = HashSet::new();
+    let once = uids.iter().filter(|u| seen.insert(*u));
+    let uids: Vec<Uid> = once.cloned().collect();
     let files: Vec<cache::ItemFile> = app
         .cache
         .read(move |c| {

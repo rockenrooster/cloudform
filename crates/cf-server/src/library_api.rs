@@ -1192,8 +1192,9 @@ mod tests {
             uids.push(e.app.cache.read_blocking::<String>(uid).unwrap());
         }
         let ask = async |caller: &Caller, name: Option<&str>| {
+            // One of them picked twice is in the zip once.
             let r = ZipRequest {
-                uids: uids.clone(),
+                uids: uids.iter().chain(&uids[..1]).cloned().collect(),
                 name: name.map(str::to_string),
             };
             let r = ask_zip(State(e.app.clone()), caller.clone(), Json(r)).await;
