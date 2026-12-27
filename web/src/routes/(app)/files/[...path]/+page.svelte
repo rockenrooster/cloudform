@@ -12,7 +12,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, fileOpenUrl, fileThumbUrl, fileUrl, zipUrl } from '#lib/api.ts';
-	import { deletable, download, NOT_YOURS, staying, trashed } from '#lib/actions.ts';
+	import { deletable, download, moveToTrash, NOT_YOURS, staying } from '#lib/actions.ts';
 	import { basename, encPath, fmtBytes, fmtDateTime, fmtDay, joinPath, plural } from '#lib/format.ts';
 	import { confirmDialog, promptDialog, report, toast } from '#lib/state.svelte.ts';
 	import { enqueue } from '#lib/uploads.svelte.ts';
@@ -154,10 +154,13 @@
 	}
 
 	async function trash(list0: FileEntry[]) {
+		// Where they are now: this page may show another folder by the time they go.
+		const { library_id } = L!;
+		const at = new Map(list0.map((e) => [e, pathOf(e)]));
 		let list: FileEntry[];
 		try {
-			const ok = new Set(await deletable(L!.library_id, list0.map(pathOf)));
-			list = list0.filter((e) => ok.has(pathOf(e)));
+			const ok = new Set(await deletable(library_id, [...at.values()]));
+			list = list0.filter((e) => ok.has(at.get(e)!));
 		} catch (e) {
 			report(e);
 			return;
@@ -179,14 +182,8 @@
 			danger: true
 		});
 		if (!ok) return;
-		try {
-			const { trash_ids } = await api.deleteFiles({ library_id: L!.library_id, paths: list.map(pathOf) });
-			trashed(trash_ids, `Moved ${plural(list.length, 'item')} to the Trash`);
-			sel.clear();
-		} catch (e) {
-			report(e);
-		}
-		await invalidateAll();
+		const files = list.map((e) => ({ library_id, path: at.get(e)!, of: e }));
+		await moveToTrash(files, (went) => went.forEach((e) => sel.delete(e.name)));
 	}
 
 	function share(target: ShareTarget, title?: string) {

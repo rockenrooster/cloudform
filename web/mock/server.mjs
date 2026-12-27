@@ -985,10 +985,13 @@ on('POST', `${A}/files/move`, ({ u, body }) => {
 on('POST', `${A}/files/delete`, ({ u, body }) => {
 	need(u);
 	const l = lib(u, body.library_id, true);
+	if (body.dry_run) return { trash_ids: [], refused: [] };
+	const first = nextTrash;
 	for (const p of body.paths) {
 		const out = takeOut(l.id, p);
 		trash.push({ id: nextTrash++, library_id: l.id, original_path: p, is_dir: out.isDir, size: out.size, deleted_at: Date.now(), purge_at: Date.now() + settings.trash_retention_days * DAY, _out: out });
 	}
+	return { trash_ids: body.paths.map((_, i) => first + i), refused: [] };
 });
 on('POST', `${A}/files/uploads`, ({ u, body }) => {
 	need(u);

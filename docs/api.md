@@ -221,7 +221,7 @@ folder. Who added a file follows it through renames and moves.
 | POST | `/api/v1/files/mkdir` | `MkdirRequest` → 204 |
 | POST | `/api/v1/files/rename` | `RenameRequest` → 204 |
 | POST | `/api/v1/files/move` | `MoveRequest` → 204 |
-| POST | `/api/v1/files/delete` | `DeleteRequest` → `DeleteResult` (`trash_ids`: moved to the Trash; restoring them is the undo). Admins may delete anything, others only what they added (else 403, nothing moves); `dry_run` only lists those in `refused` |
+| POST | `/api/v1/files/delete` | `DeleteRequest` → `DeleteResult` (`trash_ids`: moved to the Trash; restoring them is the undo). Admins may delete anything, others only what they added (else 403, nothing moves); `dry_run` only lists those in `refused`. When one can't go (409: it's open in another program), those before it have: the error's `detail` has their `trash_ids`, and how many of `paths` are `done` |
 | POST | `/api/v1/files/uploads` | `FileUploadStart` → `UploadState`. `modified_at` (optional, ms): the file's own modified time, which the copy on the PC keeps |
 | PUT | `/api/v1/files/uploads/{id}?offset=N` | raw bytes → `UploadState` |
 | POST | `/api/v1/files/uploads/{id}/commit` | → `FileUploadDone`. The same file already there, under its name or a copy's (`name (2).ext`, ...), is the answer and nothing new is written (it stays whoever's it was); any other name clash gets a suffix |

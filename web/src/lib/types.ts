@@ -730,6 +730,13 @@ export interface DeleteResult {
 	refused: string[];
 }
 
+/** In a delete's error when one couldn't go: what went before it. */
+export interface DeleteStopped {
+	trash_ids: number[];
+	/** How many of `paths` are dealt with, from the first. */
+	done: number;
+}
+
 /** Photos and videos to download as one zip. */
 export interface ZipRequest {
 	uids: Uid[];

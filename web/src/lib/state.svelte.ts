@@ -18,6 +18,7 @@ export type Toast = {
 export const toasts = $state<Toast[]>([]);
 let toastId = 0;
 
+/** Says something for a while, or with `ms: 0` until it's dismissed. Its id: `retoast` changes what it says. */
 export function toast(
 	text: string,
 	opts: { kind?: Toast['kind']; action?: Toast['action']; ms?: number } = {}
@@ -25,7 +26,14 @@ export function toast(
 	const t: Toast = { id: ++toastId, text, kind: opts.kind ?? 'info', action: opts.action };
 	toasts.push(t);
 	if (toasts.length > 3) toasts.shift();
-	setTimeout(() => dismissToast(t.id), opts.ms ?? (t.kind === 'error' ? 8000 : 4500));
+	const ms = opts.ms ?? (t.kind === 'error' ? 8000 : 4500);
+	if (ms) setTimeout(() => dismissToast(t.id), ms);
+	return t.id;
+}
+
+export function retoast(id: number, text: string) {
+	const t = toasts.find((t) => t.id === id);
+	if (t) t.text = text;
 }
 
 export function dismissToast(id: number) {

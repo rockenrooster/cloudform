@@ -138,9 +138,7 @@
 					class="btn btn-ghost px-2.5 text-danger lg:px-3"
 					aria-label="Move to Trash"
 					title="Move to Trash"
-					onclick={async () => {
-						if (await trashItems(selected)) clear();
-					}}
+					onclick={() => trashItems(selected, (went) => went.forEach((it) => selection.delete(it.uid)))}
 				>
 					<Icon name="trash" /><span class="max-lg:hidden">Delete</span>
 				</button>

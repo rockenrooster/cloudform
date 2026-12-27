@@ -1,10 +1,10 @@
 // Actions shared by the grid selection bar, the viewer and the pages.
 import { invalidateAll } from '$app/navigation';
 import { page } from '$app/state';
-import { api, mediaZipUrl, originalUrl } from '#lib/api.ts';
-import { plural } from '#lib/format.ts';
-import { confirmDialog, favs, isFav, latest, noteEdited, report, toast } from '#lib/state.svelte.ts';
-import type { ItemSummary } from '#lib/types.ts';
+import { api, mediaZipUrl, originalUrl, type ApiError } from '#lib/api.ts';
+import { fmtNum, plural } from '#lib/format.ts';
+import { confirmDialog, dismissToast, favs, isFav, latest, noteEdited, report, retoast, toast } from '#lib/state.svelte.ts';
+import type { DeleteStopped, ItemSummary } from '#lib/types.ts';
 
 /** Runs `fn` over `items` with at most `n` in flight; returns the errors. */
 export async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<unknown>) {
@@ -111,13 +111,16 @@ export function staying(readOnly: number, others: number) {
 
 export const NOT_YOURS = 'You can delete only photos and files you added. An admin can delete the others.';
 
-/** Moves items to their drive's Trash folder: writable libraries only, and only this account's own
- * photos unless it's an admin. */
-export async function trashItems(items: ItemSummary[]) {
+/** What a page does about files that went to the Trash (its selection, the viewer), before it's read again. */
+type Gone<X> = (went: X[]) => unknown;
+
+/** Moves items to their drive's Trash folder, once that's confirmed: writable libraries only, and only this
+ * account's own photos unless it's an admin. */
+export async function trashItems(items: ItemSummary[], gone: Gone<ItemSummary>) {
 	const writable = items.filter((it) => isWritable(it.library_id));
 	if (!writable.length) {
 		toast("These are in read-only folders, so they can't be deleted from CloudForm.", { kind: 'error' });
-		return false;
+		return;
 	}
 	const mine: ItemSummary[] = [];
 	try {
@@ -127,49 +130,82 @@ export async function trashItems(items: ItemSummary[]) {
 		}
 	} catch (e) {
 		report(e);
-		return false;
+		return;
 	}
 	if (!mine.length) {
 		toast(NOT_YOURS, { kind: 'error' });
-		return false;
+		return;
 	}
+	const one = mine.length === 1;
 	const ok = await confirmDialog({
-		title: `Move ${plural(mine.length, 'item')} to the Trash?`,
+		title: `Move ${one ? `this ${mine[0].kind === 'video' ? 'video' : 'photo'}` : plural(mine.length, 'item')} to the Trash?`,
 		body:
-			'They go to the Trash folder on their own drive. You can undo this right after, or restore them from the Trash page until they expire.' +
+			(one
+				? 'It goes to the Trash folder on its own drive. You can undo this right after, or restore it from the Trash page until it expires.'
+				: 'They go to the Trash folder on their own drive. You can undo this right after, or restore them from the Trash page until they expire.') +
 			staying(items.length - writable.length, writable.length - mine.length),
 		items: mine.map((it) => ({ name: it.path.split('/').pop() ?? it.path, uid: it.uid, v: it.thumb_v })),
-		confirm: `Move ${plural(mine.length, 'item')} to Trash`,
+		confirm: one ? 'Move to Trash' : `Move ${plural(mine.length, 'item')} to Trash`,
 		danger: true
 	});
-	if (!ok) return false;
+	if (ok) await moveToTrash(mine.map((it) => ({ library_id: it.library_id, path: it.path, of: it })), gone);
+}
+
+/** How many files go to the Trash with one request. More than that, and a toast says how far it is. */
+const AT_ONCE = 100;
+
+function howFar(total: number, say: (done: string, total: string) => string) {
+	const text = (n: number) => say(fmtNum(n), fmtNum(total));
+	const id = total > AT_ONCE ? toast(text(0), { ms: 0 }) : 0;
+	return { at: (n: number) => retoast(id, text(n)), end: () => dismissToast(id) };
+}
+
+/** Moves files (`of`: what each one is to the page) to their drive's Trash, with an Undo. When one can't go (it's open
+ * in another program, say) that's the end of it, but those before it went: they can be undone all the same. */
+export async function moveToTrash<X>(files: { library_id: number; path: string; of: X }[], gone: Gone<X>) {
 	const ids: number[] = [];
+	const went: X[] = [];
+	const far = howFar(files.length, (n, all) => `Moving ${n} of ${all} to the Trash…`);
+	let part: typeof files = [];
 	try {
-		for (const [library_id, its] of Map.groupBy(mine, (it) => it.library_id)) {
-			ids.push(...(await api.deleteFiles({ library_id, paths: its.map((it) => it.path) })).trash_ids);
+		for (const [library_id, its] of Map.groupBy(files, (f) => f.library_id)) {
+			for (let i = 0; i < its.length; i += AT_ONCE) {
+				part = its.slice(i, i + AT_ONCE);
+				ids.push(...(await api.deleteFiles({ library_id, paths: part.map((f) => f.path) })).trash_ids);
+				went.push(...part.map((f) => f.of));
+				far.at(went.length);
+			}
 		}
-		trashed(ids, `Moved ${plural(mine.length, 'item')} to the Trash`);
-		await invalidateAll();
-		return true;
 	} catch (e) {
+		const before = (e as ApiError).detail as DeleteStopped | undefined;
+		ids.push(...(before?.trash_ids ?? []));
+		went.push(...part.slice(0, before?.done ?? 0).map((f) => f.of));
 		report(e);
-		if (ids.length) await invalidateAll();
-		return false;
 	}
+	far.end();
+	const some = went.length < files.length ? `${fmtNum(went.length)} of ` : '';
+	if (ids.length) undoable(ids, `Moved ${some}${plural(files.length, 'item')} to the Trash`);
+	await gone(went);
+	await invalidateAll();
 }
 
 /** The toast after a move to the Trash, with Undo (puts everything back where it was). */
-export function trashed(ids: number[], text: string) {
-	if (!ids.length) return;
+function undoable(ids: number[], text: string) {
 	toast(text, {
 		ms: 12_000,
 		action: {
 			label: 'Undo',
 			run: async () => {
-				const errors = await pool(ids, 4, (id) => api.restore(id));
+				const far = howFar(ids.length, (n, all) => `Putting back ${n} of ${all}…`);
+				let n = 0;
+				const errors = await pool(ids, 4, async (id) => {
+					await api.restore(id);
+					far.at(++n);
+				});
+				far.end();
 				await invalidateAll();
 				if (errors.length) report(errors[0]);
-				else toast(`Put back ${plural(ids.length, 'item')}`);
+				if (n) toast(`Put back ${n < ids.length ? `${fmtNum(n)} of ` : ''}${plural(ids.length, 'item')}`);
 			}
 		}
 	});
