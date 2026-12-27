@@ -429,6 +429,8 @@ pub struct SearchFolder {
 pub struct SearchHits {
     pub items: Vec<MediaItem>,
     pub folders: Vec<SearchFolder>,
+    /// These are only the newest: there may be older ones too.
+    pub more: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -1145,6 +1147,7 @@ impl CloudformCore {
     pub async fn search(&self, query: String) -> R<SearchHits> {
         let r = self.core.client()?.search(&query).await?;
         Ok(SearchHits {
+            more: r.items.len() >= cf_core::client::SEARCH_LIMIT,
             items: r.items.into_iter().map(Into::into).collect(),
             folders: r
                 .dirs

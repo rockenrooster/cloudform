@@ -277,6 +277,17 @@ private fun QuickChip(icon: ImageVector, label: String, onClick: () -> Unit) {
     )
 }
 
+/** How many a search found ([shown] of them, with a filter). [more]: they're only the newest, so it's no count. */
+internal fun foundText(shown: Int, found: Int, more: Boolean): String {
+    val all = grouped(found.toLong())
+    return when {
+        more && shown == found -> "The newest $all are shown. Add a word or a date to find older ones."
+        more -> "${grouped(shown.toLong())} of the newest $all. Add a word or a date to find older ones."
+        shown == found -> plural(found, "photo or video", "photos and videos") + " found"
+        else -> "${grouped(shown.toLong())} of $all found"
+    }
+}
+
 /**
  * What a search found: how many, a filter (all, photos, videos, favorites), folders and albums by
  * name, then the photos by day. [onOpen] keeps the search in Recent once something is opened.
@@ -318,8 +329,7 @@ private fun Results(
             fullWidth("count") {
                 Column {
                     Text(
-                        if (shown.size == hits.items.size) plural(hits.items.size, "photo or video", "photos and videos") + " found"
-                        else "${grouped(shown.size.toLong())} of ${grouped(hits.items.size.toLong())} found",
+                        foundText(shown.size, hits.items.size, hits.more),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.xs),
                     )

@@ -494,8 +494,10 @@ impl Client {
             .await
     }
 
+    /// The newest [`SEARCH_LIMIT`] photos that fit, and folders.
     pub async fn search(&self, q: &str) -> Result<SearchResults> {
-        self.get(&format!("/api/v1/search?q={}", url_escape(q)))
+        let q = url_escape(q);
+        self.get(&format!("/api/v1/search?q={q}&limit={SEARCH_LIMIT}"))
             .await
     }
 
@@ -833,6 +835,9 @@ pub fn url_escape(s: &str) -> String {
 }
 
 /// Where the web app shows the pairing link, for messages about the wrong kind of link.
+/// The most photos one search on a phone gives: the newest that fit. The server's own limit is higher.
+pub const SEARCH_LIMIT: usize = 500;
+
 const WHERE_PAIRING_LINKS_ARE: &str = "In the web app, open Settings → Devices → Pair a phone: the pairing link is under the QR code.";
 
 /// Parses a pairing link into (server url, code). Two forms: the page link the web app shows and
