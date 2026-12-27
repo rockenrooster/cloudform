@@ -249,7 +249,8 @@ a suffix), get Windows' downloaded-from-the-internet mark, count as the link own
 
 Public share pages are rendered by the server (no SvelteKit): `/s/{token}` (page with Open Graph tags),
 `/s/{token}/unlock` (POST form: password), `/s/{token}/t/{uid}` thumb, `/s/{token}/p/{uid}?size=` preview,
-`/s/{token}/o/{uid}` original, `/s/{token}/zip` download all. A folder link into a Files library is a
+`/s/{token}/o/{uid}` original, `/s/{token}/zip` download all. A link to just one photo or video shows it
+large instead of as a grid, and downloads the original itself. A folder link into a Files library is a
 file list instead: `/s/{token}?p=sub` opens a subfolder, `/s/{token}/f?p=` a file (in the tab when
 safe), `/s/{token}/ft?p=&size=` a picture of a photo or video, `/s/{token}/zip?p=` a subfolder's zip.
 `p` is relative to the shared folder and can't leave it. A file link's page plays its video or song

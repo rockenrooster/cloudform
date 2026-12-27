@@ -76,6 +76,31 @@ const SHARE: &str = r##"{% extends "base" %}
 <script src="/_cf/share.js?v={{ v }}" defer></script>
 {% endblock %}"##;
 
+/// A gallery link's only photo or video, large (its preview tags are the gallery's). The size keeps
+/// its place on the page until it's there.
+const ONE: &str = r##"{% extends "share" %}
+{% block body %}
+<header class="top">
+  <div>
+    <h1>{{ title }}</h1>
+    <div class="meta">{{ summary }} · shared from {{ server }}</div>
+  </div>
+  {% if allow_download %}
+  <a class="btn btn-primary" href="/s/{{ token }}/o/{{ one.uid }}?download=1&v={{ one.v }}" download>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
+    Download{% if size %} ({{ size }}){% endif %}
+  </a>
+  {% endif %}
+</header>
+{% if locked %}<p class="empty">This {{ "video" if one.video else "photo" }} can't be shown right now. Try again in a little while.</p>{% endif %}
+<main class="one">
+  {% if one.video %}<video src="/s/{{ token }}/o/{{ one.uid }}?v={{ one.v }}" poster="/s/{{ token }}/p/{{ one.uid }}?size=1080&v={{ one.v }}"{% if one.w %} width="{{ one.w }}" height="{{ one.h }}"{% endif %} controls playsinline preload="metadata"></video>
+  {% else %}<a href="/s/{{ token }}/p/{{ one.uid }}?size=4096&v={{ one.v }}" title="Open it full size"><img src="/s/{{ token }}/p/{{ one.uid }}?size=1600&v={{ one.v }}" alt="{{ title }}"{% if one.w %} width="{{ one.w }}" height="{{ one.h }}"{% endif %}></a>{% endif %}
+</main>
+<p class="foot">Shared privately with CloudForm. Only people with this link can see it.</p>
+{% if one.video %}<script src="/_cf/share.js?v={{ v }}" defer></script>{% endif %}
+{% endblock %}"##;
+
 const FILE: &str = r##"{% extends "base" %}
 {% block body %}
 {% if kind %}
@@ -295,6 +320,7 @@ fn env() -> &'static Environment<'static> {
         for (n, t) in [
             ("base", BASE),
             ("share", SHARE),
+            ("one", ONE),
             ("file", FILE),
             ("folder", FOLDER),
             ("drop", DROP),
@@ -419,9 +445,22 @@ pub fn share_page(p: &SharePage<'_>) -> String {
         parts.join(" and ")
     };
     let total: u64 = p.items.iter().map(|i| i.size).sum();
+    // One photo or video shows large, not as a grid of one, unless people can add more to it. (A
+    // locked one shows a padlock, which isn't its size.)
+    let one = match (p.items, &p.add) {
+        ([i], None) => {
+            let sized = i.width > 0 && i.height > 0 && !p.locked;
+            Some(context! {
+                uid => i.uid, v => i.thumb_v, video => i.kind == MediaKind::Video,
+                w => sized.then_some(i.width), h => i.height,
+            })
+        }
+        _ => None,
+    };
     render(
-        "share",
+        if one.is_some() { "one" } else { "share" },
         context! {
+            one,
             title => p.title, token => p.token, url => p.url, og => p.og, og_image => p.og_image,
             summary => summary, server => p.server, allow_download => p.allow_download,
             count => p.items.len(), size => (total > 0).then(|| human_size(total)), locked => p.locked,
@@ -585,6 +624,89 @@ mod tests {
         assert!(!locked.contains("og:title"));
         assert!(locked.contains("can't be shown right now"));
         assert!(app_page("Home", None).contains("doesn't carry"));
+    }
+
+    /// A link to one photo or video shows it large; two are still a grid.
+    #[test]
+    fn a_link_to_one_photo_shows_it() {
+        let item = |uid: &str, kind| ItemSummary {
+            uid: uid.into(),
+            library_id: 1,
+            path: "2024/IMG_1.jpg".into(),
+            kind,
+            taken_at: 0,
+            tz: None,
+            width: 4000,
+            height: 3000,
+            size: 200_000,
+            duration_ms: None,
+            thumbhash: None,
+            thumb_v: 7,
+            mime: "image/jpeg".into(),
+            origin_device: None,
+            favorite: false,
+        };
+        // As a browser reads its attributes.
+        let page = |items: &[ItemSummary], allow_download, locked, add| {
+            share_page(&SharePage {
+                title: "Lake",
+                token: "tok",
+                url: "https://x/s/tok",
+                items,
+                locked,
+                allow_download,
+                og_image: Some("https://x/s/tok/p/a?size=1080"),
+                og: true,
+                server: "Home",
+                add,
+            })
+            .replace("&#x2f;", "/")
+        };
+        let (photo, video) = (item("a", MediaKind::Image), item("b", MediaKind::Video));
+        let is_grid = |html: &str| html.contains("id=\"grid\"") && html.contains("id=\"items\"");
+
+        let html = page(std::slice::from_ref(&photo), true, false, None);
+        assert!(!is_grid(&html) && !html.contains("Download all"), "{html}");
+        assert!(html.contains(
+            "<a href=\"/s/tok/p/a?size=4096&v=7\" title=\"Open it full size\"><img src=\"/s/tok/p/a?size=1600&v=7\" alt=\"Lake\" width=\"4000\" height=\"3000\"></a>"
+        ), "{html}");
+        // The original itself, not a zip of it.
+        assert!(html.contains("href=\"/s/tok/o/a?download=1&v=7\" download>"));
+        assert!(html.contains("Download (200 KB)") && !html.contains("/zip"));
+        assert!(html.contains("property=\"og:image\" content=\"https://x/s/tok/p/a?size=1080\""));
+        assert!(html.contains("1 photo · shared from Home") && html.contains("<h1>Lake</h1>"));
+
+        let html = page(std::slice::from_ref(&video), true, false, None);
+        assert!(html.contains(
+            "<video src=\"/s/tok/o/b?v=7\" poster=\"/s/tok/p/b?size=1080&v=7\" width=\"4000\" height=\"3000\" controls"
+        ), "{html}");
+        assert!(!is_grid(&html) && html.contains("href=\"/s/tok/o/b?download=1&v=7\" download>"));
+
+        // Downloads off: it still shows or plays, with nothing to download.
+        for i in [&photo, &video] {
+            let html = page(std::slice::from_ref(i), false, false, None);
+            assert!(
+                html.contains("class=\"one\"") && !html.contains("download"),
+                "{html}"
+            );
+        }
+        // Its group is locked: said so, beside a padlock that isn't the photo's size.
+        let html = page(std::slice::from_ref(&photo), true, true, None);
+        assert!(
+            html.contains("This photo can't be shown right now")
+                && !html.contains("width=\"4000\"")
+        );
+
+        // Two are a grid, and so is one in a folder people add to.
+        let html = page(&[photo.clone(), video], true, false, None);
+        assert!(is_grid(&html) && html.contains("Download all"));
+        let add = AddFiles {
+            token: "tok",
+            p: "",
+            secure: true,
+        };
+        let html = page(&[photo], true, false, Some(add));
+        assert!(is_grid(&html) && html.contains("Add files"));
     }
 
     #[test]

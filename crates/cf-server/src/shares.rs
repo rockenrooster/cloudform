@@ -334,8 +334,10 @@ async fn list(
     Ok(Json(out))
 }
 
-fn default_title(t: &ShareTarget) -> String {
+/// `video`: it's of one video.
+fn default_title(t: &ShareTarget, video: bool) -> String {
     match t {
+        ShareTarget::Items { .. } if video => "A video".into(),
         ShareTarget::Items { uids } if uids.len() == 1 => "A photo".into(),
         ShareTarget::Items { uids } => format!("{} photos", uids.len()),
         ShareTarget::Album { .. } => "An album".into(),
@@ -363,6 +365,7 @@ async fn create(
 ) -> ApiResult<Json<ShareInfo>> {
     // Validate the target against what the caller can see.
     let mut uids = vec![];
+    let mut video = false;
     let mut title = req.title.clone().filter(|t| !t.trim().is_empty());
     match &req.target {
         ShareTarget::Items { uids: u } => {
@@ -370,13 +373,12 @@ async fn create(
                 return Err(AppError::bad("Pick something to share."));
             }
             let (user, libs, list) = (caller.user.id, caller.lib_sql(), u.clone());
-            uids = app
+            let items = app
                 .cache
                 .read(move |c| cache::items_by_uids(c, user, &libs, &list))
-                .await?
-                .into_iter()
-                .map(|i| i.uid)
-                .collect();
+                .await?;
+            video = matches!(items.as_slice(), [i] if i.kind == MediaKind::Video);
+            uids = items.into_iter().map(|i| i.uid).collect();
             if uids.is_empty() {
                 return Err(AppError::not_found("Those photos aren't there anymore."));
             }
@@ -432,7 +434,7 @@ async fn create(
     }
     let title = match title {
         Some(t) => t.trim().chars().take(120).collect(),
-        None => default_title(&req.target),
+        None => default_title(&req.target, video),
     };
     let pw = match req.password.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => Some(hash_password(p)?),
@@ -2175,6 +2177,49 @@ mod tests {
             fetch(&e.app, &f.token, Some("notes.txt"), true).await.0,
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// A link says what it holds when its maker gave it no name.
+    #[tokio::test]
+    async fn a_link_to_one_video_is_called_a_video() {
+        let e = crate::ingest::props::env().await;
+        for f in ["clip.mp4", "pic.jpg"] {
+            std::fs::write(e.lib.path.join(f), f).unwrap();
+            crate::scanner::index_one(&e.app, &e.lib, f, None)
+                .await
+                .unwrap();
+        }
+        let uid = |path: &'static str| {
+            e.app.cache.read_blocking(move |c| {
+                Ok(
+                    c.query_row("SELECT uid FROM items WHERE path = ?1", [path], |r| {
+                        r.get::<_, String>(0)
+                    })?,
+                )
+            })
+        };
+        let (video, photo) = (uid("clip.mp4").unwrap(), uid("pic.jpg").unwrap());
+        for (uids, title) in [
+            (vec![video.clone()], "A video"),
+            (vec![photo.clone()], "A photo"),
+            (vec![video, photo], "2 photos"),
+        ] {
+            let req = ShareCreate {
+                target: ShareTarget::Items { uids },
+                note: None,
+                max_bytes: None,
+                per_person: false,
+                title: None,
+                password: None,
+                expires_at: None,
+                allow_download: true,
+                show_location: false,
+                allow_upload: false,
+            };
+            let (app, me) = (State(e.app.clone()), e.caller.clone());
+            let s = create(app, me, HeaderMap::new(), Json(req)).await.unwrap();
+            assert_eq!(s.0.title, title);
+        }
     }
 
     /// Sends one file through a link the way its page does; the name it landed under.

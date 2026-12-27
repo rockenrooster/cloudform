@@ -1,6 +1,20 @@
 // Share page: grid with instant blurred placeholders, swipe-through viewer, video playback.
 'use strict';
 (function () {
+  const cantPlay = (downloads) => {
+    const n = document.createElement('div');
+    n.className = 'note';
+    n.textContent = downloads ? "This video can't play in your browser. Download it to watch." : "This video can't play in your browser.";
+    return n;
+  };
+  // A link's only video, on the page itself. (It may have given up before this script ran.)
+  const one = document.querySelector('.one video');
+  if (one) {
+    const say = () => one.after(cantPlay(document.querySelector('.top a[download]')));
+    if (one.error) say();
+    else one.onerror = say;
+    return;
+  }
   const data = JSON.parse(document.getElementById('items').textContent);
   const grid = document.getElementById('grid');
   const viewer = document.getElementById('viewer');
@@ -111,12 +125,7 @@
       v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.autoplay = true;
       v.poster = base + '/p/' + it.uid + '?size=1080&v=' + it.thumb_v;
       v.src = base + '/o/' + it.uid + '?v=' + it.thumb_v;
-      v.onerror = () => {
-        const n = document.createElement('div');
-        n.className = 'note';
-        n.textContent = data.allow_download ? "This video can't play in your browser. Download it to watch." : "This video can't play in your browser.";
-        stage.appendChild(n);
-      };
+      v.onerror = () => stage.appendChild(cantPlay(data.allow_download));
       stage.appendChild(v);
     } else {
       const img = document.createElement('img');
