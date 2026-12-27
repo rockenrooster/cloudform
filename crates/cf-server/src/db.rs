@@ -40,6 +40,9 @@ impl Db {
             Ok(c)
         };
         let mut w = open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
+        // Pages kept in memory, up to 8 MB. With SQLite's own 2 MB, writing an album of 45,000 photos
+        // went to the disk and back for nearly every one: 12 seconds, not 2, and nobody else can write.
+        w.pragma_update(None, "cache_size", -8000)?;
         migrate(&mut w, migrations)?;
         if let Some(f) = init {
             f(&w)?;
