@@ -47,6 +47,8 @@ subscription, and nothing leaves the house unless you share it.
   background, into year folders (`2026\`, `2027\`, … made as they're needed).
 - Uploads pick up where they stopped, every file is checked after it arrives, and a phone never
   overwrites anything on the PC.
+- When a new camera app or WhatsApp brings a folder of its own, the phone asks whether to back it up
+  too.
 - The phone app shows the whole family library, not just its own photos: browse, search, favourite,
   share, make albums, and cast photos and videos to a TV.
 - **Free up space** removes photos from the phone once they're safely on the PC.

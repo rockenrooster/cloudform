@@ -328,11 +328,16 @@ so every path is guarded:
   confirmation says how many others stay. The PC's copies go to its Trash; then Android asks
   before the phone's own copies go to the phone's trash. Account → Trash on the phone lists what
   the account deleted and puts it back. Free up space removes only phone copies the PC has just
-  re-verified.
+  re-verified: 200 files or 1 GB per request, so there's a count and a way to stop. Android's own
+  question can't hold more than about 5,000 files (it then never appears, and the app isn't told),
+  so it's asked about 2,000 at a time.
 - Folders on the phone lists the PC's libraries and the phone's own folders (MediaStore buckets),
   backed up or not. A phone folder can start or stop backing up, or picked photos in it can back
   up on their own (queued like a scan would queue them, with their folder as `source`, so a
-  `{year}/{source}` template keeps each phone folder apart on the PC). The phone's photos and
+  `{year}/{source}` template keeps each phone folder apart on the PC). A folder that comes later and
+  would have been ticked at the start (another camera app's, screenshots, WhatsApp) brings one
+  notice, and Backup asks whether to back it up or leave it out: nothing starts by itself, and
+  nothing stays only on the phone unnoticed (`PhoneMedia.lookAtFolders`). The phone's photos and
   videos (in its photo folders, and pictures in picked document folders) open in the app's own
   viewer: swipe, zoom, play, Share, Info, and Back up for one not in Cloud yet; its ⋮ opens one in
   another app.
