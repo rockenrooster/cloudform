@@ -19,6 +19,8 @@
 	const tl = new TimelineSource();
 	const selection = new SvelteMap<string, ItemSummary>();
 	let scroller = $state<HTMLElement | null>(null);
+	let grid = $state<ReturnType<typeof MediaGrid>>();
+	const filling = $derived(!!grid?.busy());
 	let phase = $state<'loading' | 'ready' | 'empty' | 'error'>('loading');
 	let err = $state('');
 
@@ -52,15 +54,18 @@
 		{:else if phase === 'empty'}
 			<EmptyState icon="images" title="No photos yet" body="Photos show up here after a phone backs up or you add a library folder." />
 		{:else if scroller}
-			<MediaGrid sections={tl.sections} onneed={tl.need} {selection} {scroller} pick label="Pick photos" />
+			<MediaGrid bind:this={grid} sections={tl.sections} onneed={tl.need} load={tl.load} {selection} {scroller} pick label="Pick photos" />
 		{/if}
 	</div>
 	{#snippet footer()}
-		<p class="mr-auto self-center text-muted">{selection.size ? plural(selection.size, 'photo') + ' picked' : 'Tap photos to pick them'}</p>
+		<p class="mr-auto self-center text-muted">
+			{filling ? 'Loading the photos in between…' : selection.size ? plural(selection.size, 'photo') + ' picked' : 'Tap photos to pick them'}
+		</p>
 		<button type="button" class="btn btn-ghost" onclick={() => (open = false)}>Cancel</button>
 		<button
 			type="button"
 			class="btn btn-primary"
+			disabled={filling}
 			onclick={() => {
 				onpick([...selection.values()]);
 				open = false;

@@ -5,7 +5,7 @@
 	// and an optional date scrubber.
 	import { flushSync } from 'svelte';
 	import type { SvelteMap } from 'svelte/reactivity';
-	import { prefs, setDensity, isFav } from '#lib/state.svelte.ts';
+	import { prefs, setDensity, isFav, toast } from '#lib/state.svelte.ts';
 	import { fmtDate, fmtDuration } from '#lib/format.ts';
 	import { sectionCount, type Section } from '#lib/timeline.svelte.ts';
 	import type { ItemSummary } from '#lib/types.ts';
@@ -17,6 +17,7 @@
 		selection,
 		onopen,
 		onneed,
+		load,
 		headers = true,
 		scrubber = false,
 		pick = false,
@@ -27,6 +28,8 @@
 		selection: SvelteMap<string, ItemSummary>;
 		onopen?: (f: number) => void;
 		onneed?: (keys: string[]) => void;
+		/** Loads all of these sections; false when one can't be (or `signal` ended it). */
+		load?: (keys: string[], signal: AbortSignal) => Promise<boolean>;
 		headers?: boolean;
 		scrubber?: boolean;
 		/** Picker mode: every click selects. */
@@ -280,25 +283,82 @@
 
 	// ---- Selection ------------------------------------------------------------
 
-	let lastClicked = -1;
+	/** One end of a range: its photo (or, where that isn't loaded, its place in the section). Never a position
+	 * in the whole grid: loading a section can change its count and move everything after it. */
+	type End = { key: string; j: number; uid?: string };
+	let lastClicked: End | null = null;
 	let suppressClick = false;
 	let press: { f: number; x: number; y: number; timer: number } | null = null;
-	let drag: { anchor: number; lo: number; hi: number; add: boolean; base: Map<string, ItemSummary | undefined> } | null =
-		null;
+	let drag: {
+		anchor: number;
+		lo: number;
+		hi: number;
+		from: End;
+		to: End;
+		add: boolean;
+		base: Map<string, ItemSummary | undefined>;
+	} | null = null;
+	/** Set while the sections inside a range are being loaded; aborting it leaves the selection as it is. */
+	let filling = $state.raw<AbortController | null>(null);
+
+	/** Is a range being loaded, to be selected once all of it is there? */
+	export const busy = () => !!filling;
+	/** Gives up on a range that's being loaded. */
+	export function stop() {
+		filling?.abort();
+		filling = null;
+	}
+	$effect(() => stop);
 
 	function toggle(it: ItemSummary) {
 		if (selection.has(it.uid)) selection.delete(it.uid);
 		else selection.set(it.uid, it);
 	}
 
-	function selectRange(a: number, b: number) {
-		for (let f = Math.min(a, b); f <= Math.max(a, b); f++) {
-			const it = itemAt(f);
-			if (it) selection.set(it.uid, it);
+	function endAt(f: number): End {
+		const i = search(layout.starts, f);
+		const j = f - layout.starts[i];
+		return { key: sections[i].key, j, uid: sections[i].items?.[j]?.uid };
+	}
+
+	/** Where an end is now; -1 when its photo is gone. */
+	function flatOf(e: End) {
+		const place = (s: Section) => (e.uid ? (s.items?.findIndex((it) => it.uid === e.uid) ?? -1) : Math.min(e.j, sectionCount(s) - 1));
+		let i = sections.findIndex((s) => s.key === e.key);
+		if (e.uid && (i < 0 || place(sections[i]) < 0)) i = sections.findIndex((s) => place(s) >= 0);
+		return i < 0 || place(sections[i]) < 0 ? -1 : layout.starts[i] + place(sections[i]);
+	}
+
+	/** Selects (or lets go of) everything from one end to the other. Sections in between that aren't loaded, or
+	 * changed since, are loaded first; until all of them are there, nothing changes. */
+	async function pickRange(from: End, to: End, add = true) {
+		stop();
+		const ctl = new AbortController();
+		for (;;) {
+			const [lo, hi] = [flatOf(from), flatOf(to)].sort((a, b) => a - b);
+			const between = lo < 0 ? [] : sections.slice(search(layout.starts, lo), search(layout.starts, hi) + 1);
+			const gaps = between.filter((s) => !s.items || s.stale).map((s) => s.key);
+			if (lo >= 0 && !gaps.length) {
+				for (let f = lo; f <= hi; f++) {
+					const it = itemAt(f)!;
+					if (add) selection.set(it.uid, it);
+					else selection.delete(it.uid);
+				}
+				filling = null;
+				return true;
+			}
+			filling = ctl;
+			const there = lo >= 0 && !!(await load?.(gaps, ctl.signal));
+			if (ctl.signal.aborted) return false;
+			if (there) continue;
+			filling = null;
+			toast("Couldn't load all the photos in between, so your selection stays as it was. Try again.", { kind: 'error' });
+			return false;
 		}
 	}
 
 	function selectSection(i: number) {
+		stop();
 		const items = sections[i].items ?? [];
 		const all = items.length > 0 && items.every((it) => selection.has(it.uid));
 		for (const it of items) {
@@ -310,7 +370,9 @@
 	function startDrag(f: number) {
 		const it = itemAt(f);
 		if (!it) return;
-		drag = { anchor: f, lo: f, hi: f, add: !selection.has(it.uid), base: new Map() };
+		stop();
+		const from = endAt(f);
+		drag = { anchor: f, lo: f, hi: f, from, to: from, add: !selection.has(it.uid), base: new Map() };
 		mark(f);
 	}
 
@@ -338,6 +400,7 @@
 		for (let k = lo; k <= hi; k++) mark(k);
 		drag.lo = lo;
 		drag.hi = hi;
+		drag.to = endAt(f);
 	}
 
 	function pointerdown(e: PointerEvent) {
@@ -349,7 +412,7 @@
 			press.timer = window.setTimeout(() => {
 				if (!press) return;
 				startDrag(press.f);
-				lastClicked = press.f;
+				lastClicked = endAt(press.f);
 				navigator.vibrate?.(10);
 			}, 450);
 		}
@@ -380,21 +443,30 @@
 			// The click that follows a drag or long-press must not toggle again.
 			suppressClick = true;
 			setTimeout(() => (suppressClick = false), 400);
+			// What it marked on the way was a preview, without whatever wasn't loaded: now the whole range.
+			for (const [uid, it] of drag.base) {
+				if (it) selection.set(uid, it);
+				else selection.delete(uid);
+			}
+			pickRange(drag.from, drag.to, drag.add);
 		}
 		drag = null;
 		press = null;
 	}
 
-	function click(e: MouseEvent, c: Cell) {
+	async function click(e: MouseEvent, c: Cell) {
 		if (suppressClick) {
 			suppressClick = false;
 			return;
 		}
+		stop();
 		if (!c.it) return;
-		if (e.shiftKey && lastClicked >= 0 && selecting) selectRange(lastClicked, c.f);
-		else if (selecting || (e.target as Element).closest('.chk')) toggle(c.it);
+		const here = endAt(c.f);
+		if (e.shiftKey && lastClicked && selecting && flatOf(lastClicked) >= 0) {
+			if (!(await pickRange(lastClicked, here))) return;
+		} else if (selecting || (e.target as Element).closest('.chk')) toggle(c.it);
 		else onopen?.(c.f);
-		lastClicked = c.f;
+		lastClicked = here;
 	}
 
 	// ---- Keyboard -------------------------------------------------------------
@@ -432,8 +504,9 @@
 		else if (e.key === 'End') t = layout.total - 1;
 		else if (e.key === ' ' || e.key === 'x') {
 			const it = itemAt(f);
+			stop();
 			if (it) toggle(it);
-			lastClicked = f;
+			lastClicked = endAt(f);
 			e.preventDefault();
 			return;
 		} else return;
@@ -504,6 +577,16 @@
 		if (t >= 0 && t < sections.length) scrollToY(top0 + layout.tops[t] - STICKY);
 	}
 </script>
+
+<svelte:window
+	onkeydowncapture={(e) => {
+		// Escape ends only this: the selection stays, and so does a dialog the grid is in.
+		if (e.key !== 'Escape' || !filling) return;
+		e.preventDefault();
+		e.stopPropagation();
+		stop();
+	}}
+/>
 
 <!-- The cells are the interactive elements; the container only delegates drag-select and arrow keys. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

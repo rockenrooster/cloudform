@@ -70,7 +70,7 @@
 	{/if}
 {:else}
 	<div class="px-0.5 pt-1 sm:px-3">
-		<Gallery bind:this={gallery} sections={tl.sections} onneed={tl.need} needFlat={tl.needFlat} scrubber label="Timeline" />
+		<Gallery bind:this={gallery} sections={tl.sections} onneed={tl.need} load={tl.load} needFlat={tl.needFlat} scrubber label="Timeline" />
 	</div>
 {/if}
 

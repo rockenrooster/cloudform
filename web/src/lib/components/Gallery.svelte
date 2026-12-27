@@ -17,6 +17,7 @@
 	let {
 		sections,
 		onneed,
+		load,
 		needFlat,
 		scrubber = false,
 		headers = true,
@@ -26,6 +27,8 @@
 	}: {
 		sections: Section[];
 		onneed?: (keys: string[]) => void;
+		/** Loads all of these sections (pages that load as you scroll). */
+		load?: (keys: string[], signal: AbortSignal) => Promise<boolean>;
 		needFlat?: (f: number) => void;
 		scrubber?: boolean;
 		headers?: boolean;
@@ -55,10 +58,15 @@
 			rotating = false;
 		}
 	}
-	const clear = () => selection.clear();
+	/** A long range is being loaded; what's selected changes once it's there. */
+	const filling = $derived(!!grid?.busy());
+	function clear() {
+		grid?.stop();
+		selection.clear();
+	}
 
 	export const zoom = (d: number) => grid?.zoom(d);
-	export const clearSelection = () => selection.clear();
+	export const clearSelection = clear;
 
 	$effect(() => {
 		onselect?.(selection.size);
@@ -78,58 +86,67 @@
 	}}
 />
 
-{#if selection.size}
+{#if selection.size || filling}
 	<div class="selbar" role="toolbar" aria-label="Selected items">
-		<button type="button" class="icon-btn" aria-label="Clear selection" onclick={clear}><Icon name="x" /></button>
-		<span class="font-semibold whitespace-nowrap">{fmtNum(selection.size)} selected</span>
-		<span class="flex-1"></span>
-		{@render actions?.(selected, clear)}
-		<button type="button" class="btn btn-ghost px-2.5 lg:px-3" aria-label="Add to album" title="Add to album" onclick={() => (albumOpen = true)}>
-			<Icon name="image-plus" /><span class="max-lg:hidden">Add to album</span>
-		</button>
-		<button type="button" class="btn btn-ghost px-2.5 lg:px-3" aria-label="Share" title="Share" onclick={() => (shareOpen = true)}>
-			<Icon name="share" /><span class="max-lg:hidden">Share</span>
-		</button>
-		<button
-			type="button"
-			class="btn btn-ghost px-2.5 lg:px-3"
-			aria-label={allFav ? 'Remove from favorites' : 'Add to favorites'}
-			title={allFav ? 'Remove from favorites' : 'Add to favorites'}
-			onclick={() => setFavorite(selected, !allFav)}
-		>
-			<Icon name="heart" filled={allFav} /><span class="max-lg:hidden">{allFav ? 'Unfavorite' : 'Favorite'}</span>
-		</button>
-		{#if turnable}
-			<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate left" title="Rotate left" disabled={rotating} onclick={() => rotateSelected(270)}>
-				<Icon name="rotate-ccw" />
-			</button>
-			<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate right" title="Rotate right" disabled={rotating} onclick={() => rotateSelected(90)}>
-				<Icon name="rotate-cw" />
-			</button>
+		{#if filling}
+			<button type="button" class="icon-btn" aria-label="Stop loading" title="Stop loading (Esc)" onclick={() => grid?.stop()}><Icon name="x" /></button>
+			<span class="spinner shrink-0"></span>
+			<span class="truncate font-semibold" role="status">Loading the photos in between…</span>
+		{:else}
+			<button type="button" class="icon-btn" aria-label="Clear selection" onclick={clear}><Icon name="x" /></button>
+			<span class="font-semibold whitespace-nowrap">{fmtNum(selection.size)} selected</span>
 		{/if}
-		<button
-			type="button"
-			class="btn btn-ghost px-2.5 lg:px-3"
-			aria-label="Download"
-			title="Download originals"
-			onclick={() => download(selected.map((it) => originalUrl(it.uid, true, latest(it).thumb_v)))}
-		>
-			<Icon name="download" /><span class="max-lg:hidden">Download</span>
-		</button>
-		{#if canDelete}
-			<span class="mx-1 h-6 w-px shrink-0 bg-outline lg:mx-2" aria-hidden="true"></span>
+		<span class="flex-1"></span>
+		<!-- Nothing acts on half a range. -->
+		<fieldset class="contents" disabled={filling}>
+			{@render actions?.(selected, clear)}
+			<button type="button" class="btn btn-ghost px-2.5 lg:px-3" aria-label="Add to album" title="Add to album" onclick={() => (albumOpen = true)}>
+				<Icon name="image-plus" /><span class="max-lg:hidden">Add to album</span>
+			</button>
+			<button type="button" class="btn btn-ghost px-2.5 lg:px-3" aria-label="Share" title="Share" onclick={() => (shareOpen = true)}>
+				<Icon name="share" /><span class="max-lg:hidden">Share</span>
+			</button>
 			<button
 				type="button"
-				class="btn btn-ghost px-2.5 text-danger lg:px-3"
-				aria-label="Move to Trash"
-				title="Move to Trash"
-				onclick={async () => {
-					if (await trashItems(selected)) clear();
-				}}
+				class="btn btn-ghost px-2.5 lg:px-3"
+				aria-label={allFav ? 'Remove from favorites' : 'Add to favorites'}
+				title={allFav ? 'Remove from favorites' : 'Add to favorites'}
+				onclick={() => setFavorite(selected, !allFav)}
 			>
-				<Icon name="trash" /><span class="max-lg:hidden">Delete</span>
+				<Icon name="heart" filled={allFav} /><span class="max-lg:hidden">{allFav ? 'Unfavorite' : 'Favorite'}</span>
 			</button>
-		{/if}
+			{#if turnable}
+				<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate left" title="Rotate left" disabled={rotating} onclick={() => rotateSelected(270)}>
+					<Icon name="rotate-ccw" />
+				</button>
+				<button type="button" class="btn btn-ghost px-2.5" aria-label="Rotate right" title="Rotate right" disabled={rotating} onclick={() => rotateSelected(90)}>
+					<Icon name="rotate-cw" />
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="btn btn-ghost px-2.5 lg:px-3"
+				aria-label="Download"
+				title="Download originals"
+				onclick={() => download(selected.map((it) => originalUrl(it.uid, true, latest(it).thumb_v)))}
+			>
+				<Icon name="download" /><span class="max-lg:hidden">Download</span>
+			</button>
+			{#if canDelete}
+				<span class="mx-1 h-6 w-px shrink-0 bg-outline lg:mx-2" aria-hidden="true"></span>
+				<button
+					type="button"
+					class="btn btn-ghost px-2.5 text-danger lg:px-3"
+					aria-label="Move to Trash"
+					title="Move to Trash"
+					onclick={async () => {
+						if (await trashItems(selected)) clear();
+					}}
+				>
+					<Icon name="trash" /><span class="max-lg:hidden">Delete</span>
+				</button>
+			{/if}
+		</fieldset>
 	</div>
 {/if}
 
@@ -139,6 +156,7 @@
 		{sections}
 		{selection}
 		{onneed}
+		{load}
 		{headers}
 		{scrubber}
 		{label}

@@ -41,11 +41,16 @@ export class TimelineSource {
 	#failedAt = new Map<string, number>();
 	#wanted: string[] = [];
 	#urgent = new Set<string>();
+	/** Who waits for months to be there (`load`): which, and a look at how far they are. */
+	#waiting = new Set<{ keys: string[]; look: (gaveUp?: boolean) => void }>();
 
 	reset(buckets: Bucket[], query: Query) {
 		const same = JSON.stringify(query) === JSON.stringify(this.#query);
 		const old = same ? new Map(this.sections.map((s) => [s.key, s])) : new Map<string, Section>();
-		if (!same) this.#gen++;
+		if (!same) {
+			this.#gen++;
+			for (const w of [...this.#waiting]) w.look(true);
+		}
 		this.#query = query;
 		this.sections = buckets.map((b) => {
 			const o = old.get(b.key);
@@ -55,7 +60,7 @@ export class TimelineSource {
 		});
 		this.#index = new Map(this.sections.map((s, i) => [s.key, i]));
 		this.#urgent.clear();
-		this.#pump();
+		this.#came();
 	}
 
 	/** Grid callback: the months near the viewport that still need items. */
@@ -77,17 +82,49 @@ export class TimelineSource {
 		this.#pump();
 	};
 
+	/** Grid callback: loads all of these months (after the ones on screen). True once every one is there, false as
+	 * soon as one can't be loaded, or `signal` says nobody waits any more. */
+	load = (keys: string[], signal: AbortSignal) =>
+		new Promise<boolean>((resolve) => {
+			const began = Date.now();
+			for (const k of keys) this.#failedAt.delete(k); // asked for anew
+			const w = {
+				keys,
+				look: (gaveUp = signal.aborted) => {
+					const left = keys.filter((k) => !this.#there(k));
+					if (left.length && !gaveUp && !left.some((k) => (this.#failedAt.get(k) ?? 0) >= began)) return;
+					this.#waiting.delete(w);
+					resolve(!left.length);
+				}
+			};
+			this.#waiting.add(w);
+			signal.addEventListener('abort', () => w.look());
+			this.#came();
+		});
+
+	/** A month came, or didn't: whoever waits looks again, and the next ones are loaded. */
+	#came() {
+		for (const w of [...this.#waiting]) w.look();
+		this.#pump();
+	}
+
 	#pump() {
+		const asked = [...this.#waiting].flatMap((w) => w.keys);
 		while (this.#active < 3) {
-			const key = [...this.#urgent, ...this.#wanted].find((k) => this.#loadable(k));
+			const key = [...this.#urgent, ...this.#wanted, ...asked].find((k) => this.#loadable(k));
 			if (!key) return;
 			this.#load(key);
 		}
 	}
 
+	/** Nothing left to load for this month (or it's gone). */
+	#there(key: string) {
+		const s = this.sections[this.#index.get(key) ?? -1];
+		return !s || (!!s.items && !s.stale);
+	}
+
 	#loadable(key: string) {
-		const i = this.#index.get(key);
-		if (i === undefined || (this.sections[i].items && !this.sections[i].stale) || this.#loading.has(key)) return false;
+		if (this.#there(key) || this.#loading.has(key)) return false;
 		return Date.now() - (this.#failedAt.get(key) ?? 0) > 5000;
 	}
 
@@ -111,7 +148,7 @@ export class TimelineSource {
 		} finally {
 			this.#loading.delete(key);
 			this.#active--;
-			this.#pump();
+			this.#came();
 		}
 	}
 }
