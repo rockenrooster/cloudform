@@ -303,7 +303,17 @@ fun BackupStatusScreen() {
                 value = withContext(Dispatchers.IO) { runCatching { PhoneMedia.lookAtFolders(ctx, s).first }.getOrDefault(emptyList()) }
                 Notifications.dropFolders(ctx)
             }
-            folders.filter { it.id in s.openFolders }.forEach { b ->
+            val open = folders.filter { it.id in s.openFolders }
+            if (open.size > 2) {
+                Callout(
+                    open.joinToString(", ") { "“${it.name}”" } + ". What's in them is only on this phone unless you back them up too.",
+                    Tone.Warning, title = "${open.size} phone folders aren't backed up", icon = Icons.Outlined.Folder,
+                    buttons = {
+                        TextButton(onClick = { s.openFolders = emptySet() }) { Text("Leave them out") }
+                        FilledTonalButton(onClick = { nav.navigate(Routes.PHONE_FOLDERS) }) { Text("Choose") }
+                    },
+                )
+            } else open.forEach { b ->
                 Callout(
                     "This phone folder has ${plural(b.count, "photo or video", "photos and videos")}, only on this phone unless you back it up too.",
                     Tone.Warning, title = "“${b.name}” isn't backed up", icon = Icons.Outlined.Folder,
